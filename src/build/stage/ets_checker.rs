@@ -1549,6 +1549,9 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for (at, message) in v2_decorator_on_method_violations(source) {
+            checker.push("ERROR", "10905346", at, message);
+        }
         for (at, code, message) in track_trace_violations(source) {
             checker.push("ERROR", code, at, message);
         }
@@ -9632,10 +9635,38 @@ impl<'a> Visit<'a> for Checker<'_> {
             // 6:4 of `fixtures/ui-v2-decorators`, at the decorator's name).
             // @ObservedV2 class 里的 V2 成员装饰器是合法的：参考侧在
             // fixtures/computed-on-property 一条 10905338 都不报。
+            // 不在 struct 里是 10905337（措辞不带 @ComponentV2），在 struct 但不是 V2 才是
+            // 10905338（fixtures/observed-class-with-local 的参考侧是前者）。
+            let in_struct = self
+                .current_class
+                .as_ref()
+                .is_some_and(|class| self.structs.contains(class));
             let v2_only = self.current_class.as_ref().is_some_and(|class| {
                 !self.v2_classes.contains(class) && !self.observed_v2_classes.contains(class)
             });
-            if v2_only {
+            if !in_struct {
+                for decorator in &it.decorators {
+                    if let Expression::Identifier(name) = &decorator.expression {
+                        // @Computed / @Monitor 不在这个名单里：@ObservedV2 class 里的
+                        // @Computed 走 10905116 那三条（fixtures/computed-on-property）。
+                        if matches!(
+                            name.name.as_str(),
+                            "Param" | "Local" | "Once" | "Event" | "Provider" | "Consumer"
+                        ) {
+                            self.push(
+                                "ERROR",
+                                "10905337",
+                                decorator.span.start as usize + 1,
+                                format!(
+                                    "The '@{}' decorator can only be used with 'struct'.",
+                                    name.name
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            if v2_only && in_struct {
                 for decorator in &it.decorators {
                     if let Expression::Identifier(name) = &decorator.expression {
                         if matches!(
@@ -11316,6 +11347,54 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
     }
     out.reverse();
     Some(out)
+}
+
+/// V2 的成员装饰器挂在方法上（10905346）。
+///
+/// `@Local` 可以独占一行、成员写在下一行（`fixtures/v2-decorator-on-method` 的
+/// 3:3 就是这种），所以按行对扫，而不是走成员循环。锚在装饰器的 `@`。
+fn v2_decorator_on_method_violations(source: &str) -> Vec<(usize, String)> {
+    // @Computed 本来就该挂 getter、@Monitor 挂方法也是正常用法，两者都不在这里判
+    // （fixtures/component-v2 的 12:3 与 15:3 被误报过）。
+    const V2_MEMBER: [&str; 6] = ["Local", "Param", "Once", "Event", "Provider", "Consumer"];
+    let masked = mask_literals(source);
+    let lines: Vec<&str> = masked.split('\n').collect();
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        let Some(tag) = trimmed.strip_prefix('@') else {
+            offset += line.len() + 1;
+            continue;
+        };
+        let name: String = tag
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !V2_MEMBER.contains(&name.as_str()) {
+            offset += line.len() + 1;
+            continue;
+        }
+        let rest = tag[name.len()..].trim_start();
+        let mut subject = rest.to_string();
+        if subject.is_empty() {
+            if let Some(next) = lines.get(index + 1) {
+                subject = next.trim_start().to_string();
+            }
+        }
+        let head: String = subject
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !head.is_empty() && subject[head.len()..].starts_with('(') {
+            found.push((
+                offset + (line.len() - trimmed.len()),
+                format!("'@{name}' can only decorate member property."),
+            ));
+        }
+        offset += line.len() + 1;
+    }
+    found
 }
 
 /// `@Track` / `@Trace` 只能装饰 `@ObservedV2` class 的成员。
@@ -14780,6 +14859,17 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, message) in v2_decorator_on_method_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code: "10905346",
+            file: file.to_string(),
+            line,
+            column,
+            message,
+        });
+    }
     for (at, code, message) in track_trace_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {

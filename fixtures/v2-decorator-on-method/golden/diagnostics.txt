@@ -1,0 +1,1 @@
+ERROR 10905346 ets/pages/Index.ets:3:3 '@Local' can only decorate member property.
