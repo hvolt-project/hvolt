@@ -9074,13 +9074,26 @@ impl<'a> Visit<'a> for Checker<'_> {
                         .count();
                     if all_builtin && states < 2 {
                         if let Some(first) = method.decorators.first() {
+                            // @LocalBuilder 在场时参考侧报的是不带 "built-in" 的那条
+                            // （10905125，实测 fixtures/localbuilder-two-decorators 4:3）；
+                            // 其余内建组合走 10905121（fixtures/method-two-decorators）。
+                            let local_builder = names.contains(&"LocalBuilder");
+                            let (code, message) = if local_builder {
+                                (
+                                    "10905125",
+                                    "The member property or method can not be decorated by multiple decorators.",
+                                )
+                            } else {
+                                (
+                                    "10905121",
+                                    "The member property or method can not be decorated by multiple built-in decorators.",
+                                )
+                            };
                             self.push(
                                 "ERROR",
-                                "10905121",
-                                // 锚在装饰器的 @，不是名字的第一个字母（实测 4:3）。
+                                code,
                                 first.span.start as usize,
-                                "The member property or method can not be decorated by multiple built-in decorators."
-                                    .to_string(),
+                                message.to_string(),
                             );
                         }
                     }
