@@ -1526,6 +1526,15 @@ pub(crate) fn check_with_declarations(
         for (offset, code, message) in global_function_decorator_violations(source) {
             checker.push("ERROR", code, offset, message);
         }
+        // `@Extend` 的参数个数（10905108）。
+        for at in extend_argument_count_violations(source) {
+            checker.push(
+                "ERROR",
+                "10905108",
+                at,
+                "'@Extend' should have one and only one parameter.".to_string(),
+            );
+        }
     }
     checker.visit_program(&parsed.program);
     checker.scan_call_sites();
@@ -10996,6 +11005,35 @@ fn text_number_arguments(source: &str) -> Vec<usize> {
     found
 }
 
+/// `@Extend` 的参数必须恰好一个（10905108）。
+///
+/// 参考侧 `CHECK_EXTEND_DECORATORS.includes(name) && 1 !== arguments.length` 报
+/// `'@Extend' should have one and only one parameter.`，锚在装饰器名的第一个字母
+/// （实测 `fixtures/extend-no-args` 1:2）。参数个数不对时参考侧不再往下判 target，
+/// 所以 `extend_target_violations` 对这两种形状直接跳过。
+fn extend_argument_count_violations(source: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut from = 0usize;
+    while let Some(at) = source[from..].find("@Extend(") {
+        let start = from + at;
+        let rest = &source[start + "@Extend(".len()..];
+        let Some(close) = rest.find(')') else {
+            break;
+        };
+        let inner = rest[..close].trim();
+        from = start + "@Extend(".len();
+        let count = if inner.is_empty() {
+            0
+        } else {
+            inner.split(',').count()
+        };
+        if count != 1 {
+            found.push(start + 1);
+        }
+    }
+    found
+}
+
 /// An `@Extend(<component>)` whose target no component answers leaves its body as written, and the
 /// parser then trips over the attribute chain: `Declaration or statement expected.` at the `.` and
 /// `Cannot find name '<member>'.` at the member (measured 2:3 and 2:4 of
@@ -11018,6 +11056,10 @@ fn extend_target_violations(
         };
         let target = rest[..close].trim();
         from = start + "@Extend(".len();
+        // 参数个数不对由 10905108 判，这里不再补 target 的 WARN。
+        if target.is_empty() || target.contains(',') {
+            continue;
+        }
         if components.contains(target) {
             continue;
         }
@@ -13408,6 +13450,17 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for at in extend_argument_count_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code: "10905108",
+            file: file.to_string(),
+            line,
+            column,
+            message: "'@Extend' should have one and only one parameter.".to_string(),
+        });
+    }
     for (offset, code, message) in global_function_decorator_violations(source) {
         let (line, column) = position_of(source, offset);
         out.push(Diagnostic {

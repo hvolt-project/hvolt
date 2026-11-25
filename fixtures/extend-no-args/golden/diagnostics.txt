@@ -1,0 +1,1 @@
+ERROR 10905108 ets/pages/Index.ets:1:2 '@Extend' should have one and only one parameter.
