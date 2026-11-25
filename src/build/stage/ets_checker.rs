@@ -1549,6 +1549,15 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for at in resource_format_violations(source) {
+            checker.push(
+                "ERROR",
+                "10905332",
+                at,
+                "Invalid resource file parameter. Enter a value in the format of 'xxx.yyy.zzz'."
+                    .to_string(),
+            );
+        }
         for (at, name, property, decorator, code) in forbidden_initialization_violations(source) {
             checker.push(
                 "ERROR",
@@ -11426,6 +11435,35 @@ fn v2_decorator_on_method_violations(source: &str) -> Vec<(usize, String)> {
     found
 }
 
+/// `$r(...)` 的实参必须是 `xxx.yyy.zzz` 三段（10905332）。
+///
+/// 实测 `fixtures/resource-two-segments`（`app.string`）与
+/// `fixtures/resource-one-segment`（`app`）都是 6:15，锚在字符串的起始引号上。
+fn resource_format_violations(source: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    for line in source.split('\n') {
+        let mut from = 0usize;
+        while let Some(at) = line[from..].find("$r(") {
+            let call = from + at + 3;
+            from = call;
+            let rest = line[call..].trim_start();
+            let skipped = line[call..].len() - rest.len();
+            let Some(quoted) = rest.strip_prefix('\'') else {
+                continue;
+            };
+            let Some(close) = quoted.find('\'') else {
+                continue;
+            };
+            if quoted[..close].split('.').count() != 3 {
+                found.push(offset + call + skipped);
+            }
+        }
+        offset += line.len() + 1;
+    }
+    found
+}
+
 /// 父组件给子组件的 `@Consume` 这类属性传了值（10905317）。
 ///
 /// 实测 `fixtures/child-consume-passed` 19:28：`ConsumeChildPassed({ consumed: 1 })`
@@ -15241,6 +15279,19 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for at in resource_format_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code: "10905332",
+            file: file.to_string(),
+            line,
+            column,
+            message:
+                "Invalid resource file parameter. Enter a value in the format of 'xxx.yyy.zzz'."
+                    .to_string(),
+        });
+    }
     for (at, name, property, decorator, code) in forbidden_initialization_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {
