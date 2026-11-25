@@ -11370,7 +11370,39 @@ fn member_multi_decorator_violations(
                 format!("Regular variable '{property}' can not be decorated with '@Watch'."),
             ));
         }
-        // V2 struct 里 `@Require` 只能配 `@Param` / `@BuilderParam`（10905325，锚在 `@Require` 的 `@`）。
+        // 内建装饰器与自定义（V2）装饰器不能叠在同一个成员上（10905312，锚在第一个装饰器的 @，
+        // 实测 fixtures/member-multi-builtin 4:3：@State @Local value）。
+        {
+            const V1: [&str; 10] = [
+                "State",
+                "Prop",
+                "Link",
+                "Provide",
+                "Consume",
+                "ObjectLink",
+                "StorageLink",
+                "StorageProp",
+                "LocalStorageLink",
+                "LocalStorageProp",
+            ];
+            const V2_DECOR: [&str; 8] = [
+                "Local", "Param", "Once", "Event", "Provider", "Consumer", "Monitor", "Computed",
+            ];
+            let v1_first = names.first().is_some_and(|n| V1.contains(&n.as_str()));
+            let has_v2 = names.iter().any(|n| V2_DECOR.contains(&n.as_str()));
+            if v1_first && has_v2 {
+                let inner = names.first().cloned().unwrap_or_default();
+                found.push((
+                    this_line + indent,
+                    "ERROR",
+                    "10905312",
+                    format!(
+                        "The inner decorator '@{inner}' cannot be used together with custom decorator."
+                    ),
+                ));
+            }
+        }
+        // V2 struct 里 `@Require` 只能配 `@Param` / `@BuilderParam`（10905325，锚在 `@Require` 的 @）。
         if in_component_v2
             && names.iter().any(|n| n == "Require")
             && !names.iter().any(|n| n == "Param" || n == "BuilderParam")
