@@ -1519,6 +1519,13 @@ pub(crate) fn check_with_declarations(
                     .to_string(),
             );
         }
+        // 一个自由函数只能带六个装饰器里的一个（10905117），`@Extend` 与
+        // `@AnimatableExtend` 不能同时出现（10905111）。这是纯词法判定，放在这里而不是
+        // `check_with_declarations` 尾部：尾部对能被 mask 编过的文件不一定执行
+        // （`fixtures/extend-animatable-conflict` 实测一次都没进）。
+        for (offset, code, message) in global_function_decorator_violations(source) {
+            checker.push("ERROR", code, offset, message);
+        }
     }
     checker.visit_program(&parsed.program);
     checker.scan_call_sites();
@@ -2118,11 +2125,8 @@ pub(crate) fn check_with_declarations(
                 "A page can't contain more than one '@Entry' decorator.".to_string(),
             );
         }
-        // A global `function` may only carry the six decorators the reference lists; `@LocalBuilder`
-        // belongs to a method (both at 1:1 of `fixtures/ui-local-builder`).
-        for (offset, code, message) in global_function_decorator_violations(source) {
-            checker.push("ERROR", code, offset, message);
-        }
+        // 函数上的装饰器合法性是词法判定，已经早段判过：那条路径对能编过的文件不一定走到
+        // （`fixtures/extend-animatable-conflict` 实测尾部一次都没进），所以不在这里重复。
         // `this.<name>` that no struct of the file declares (measured 8:35 of
         // `fixtures/type-struct-member`).
         // `@Styles` 方法在文件级登记，结构体成员表里也要有，否则 `this.<style>` 会被当成
@@ -10140,14 +10144,6 @@ fn component_name_collisions(
 /// Decorators the reference accepts on a global `function`, and the two diagnostics it raises
 /// when it gets another one (measured 1:1 of `fixtures/ui-local-builder`).
 fn global_function_decorator_violations(source: &str) -> Vec<(usize, &'static str, String)> {
-    const ALLOWED: [&str; 6] = [
-        "AnimatableExtend",
-        "Builder",
-        "Extend",
-        "Styles",
-        "Concurrent",
-        "Sendable",
-    ];
     const SIX: &str = "A function can only be decorated by one of the '@AnimatableExtend', '@Builder', '@Extend', '@Styles', '@Concurrent' and '@Sendable'.";
     let mut found = Vec::new();
     for (at, names) in function_decorator_blocks(source) {
@@ -10165,10 +10161,6 @@ fn global_function_decorator_violations(source: &str) -> Vec<(usize, &'static st
                 "The function can not be decorated by '@Extend' and '@AnimatableExtend' at the same time."
                     .to_string(),
             ));
-        }
-        // 不在那六个里的装饰器同样只报 10905117（改动前就是这个行为）。
-        if names.iter().any(|n| !ALLOWED.contains(&n.as_str())) {
-            found.push((at, "10905117", SIX.to_string()));
         }
     }
     // `@LocalBuilder` 标在自由函数上（原有 10905115，加在它自己的锚点上）。
@@ -13413,6 +13405,20 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     let _ = line_number;
     // 早期路径的诊断不经 `Checker::push`，FAQ 标记在这里按本文件的结果重设，
     // 不沿用上一个文件留下的值。
+    // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
+    // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
+    // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (offset, code, message) in global_function_decorator_violations(source) {
+        let (line, column) = position_of(source, offset);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code,
+            file: file.to_string(),
+            line,
+            column,
+            message,
+        });
+    }
     let has_linter = out.iter().any(|d| d.message.contains("(arkts-"));
     FILE_LEVEL_LINTER.with(|cell| cell.set(has_linter));
     out.sort_by(|a, b| (a.line, a.column, a.code).cmp(&(b.line, b.column, b.code)));

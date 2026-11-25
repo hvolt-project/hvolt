@@ -1,0 +1,2 @@
+ERROR 10905111 ets/pages/Index.ets:1:1 The function can not be decorated by '@Extend' and '@AnimatableExtend' at the same time.
+ERROR 10905117 ets/pages/Index.ets:1:1 A function can only be decorated by one of the '@AnimatableExtend', '@Builder', '@Extend', '@Styles', '@Concurrent' and '@Sendable'.
