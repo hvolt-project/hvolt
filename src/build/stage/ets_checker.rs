@@ -11522,13 +11522,14 @@ fn forbidden_initialization_violations(
 /// `@Require @Prop value`，锚在构造调用的组件名上。
 fn required_not_initialized_violations(source: &str) -> Vec<(usize, String, String, &'static str)> {
     let masked = mask_literals(source);
-    let lines: Vec<&str> = masked.split('\n').collect();
-    // struct 名 -> 它的 @Require 属性名。
+    let lines: Vec<&str> = masked.split("\n").collect();
+    // struct 名 -> (属性名, 码)。码取决于这个 struct 是不是 @ComponentV2：
+    // V2 里 @Require 是 10905321，V1 里是 10905359（各有 fixture）。
     let mut required: std::collections::HashMap<String, (String, &'static str)> =
         std::collections::HashMap::new();
     let mut struct_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut current: Option<String> = None;
-    for line in &lines {
+    for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix("struct ") {
             let name: String = rest
@@ -11538,42 +11539,82 @@ fn required_not_initialized_violations(source: &str) -> Vec<(usize, String, Stri
             struct_names.insert(name.clone());
             current = Some(name);
         }
+        // @Require 走 10905359/10905321；@Link 与 @ObjectLink 走 10905316。
+        let mut entry_code: Option<&'static str> = None;
+        let mut matched_tag = "";
         for (tag, code) in [
             ("@Require", "10905359"),
             ("@Link", "10905316"),
             ("@ObjectLink", "10905316"),
         ] {
-            let Some(rest) = trimmed.strip_prefix(tag) else {
-                continue;
-            };
-            let Some(struct_name) = current.clone() else {
-                continue;
-            };
-            // `@Require @Prop value` 有两个装饰器，`@Link value` 只有一个：先把后面的
-            // 装饰器（连同可能的实参）吃掉，剩下的才是属性名。
-            let mut cursor_text = rest.trim_start();
-            while let Some(inner) = cursor_text.strip_prefix('@') {
-                let inner_name: String = inner
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
-                cursor_text = inner[inner_name.len()..].trim_start();
-                if let Some(paren) = cursor_text.strip_prefix('(') {
-                    if let Some(close) = paren.find(')') {
-                        cursor_text = paren[close + 1..].trim_start();
-                    }
-                }
-            }
-            let property: String = cursor_text
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-                .collect();
-            if !property.is_empty() {
-                required.entry(struct_name).or_insert((property, code));
+            if trimmed.starts_with(tag) {
+                matched_tag = tag;
+                entry_code = Some(code);
+                break;
             }
         }
+        let Some(default_code) = entry_code else {
+            continue;
+        };
+        let rest = &trimmed[matched_tag.len()..];
+        let Some(struct_name) = current.clone() else {
+            continue;
+        };
+        let mut cursor_text = rest.trim_start();
+        while let Some(inner) = cursor_text.strip_prefix('@') {
+            let inner_name: String = inner
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            cursor_text = inner[inner_name.len()..].trim_start();
+            if let Some(paren) = cursor_text.strip_prefix('(') {
+                if let Some(close) = paren.find(')') {
+                    cursor_text = paren[close + 1..].trim_start();
+                }
+            }
+        }
+        let property: String = cursor_text
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect();
+        if property.is_empty() {
+            continue;
+        }
+        // 往上几行找这个 struct 的装饰器，判断是不是 V2。
+        let mut is_v2 = false;
+        let mut cursor_index = index;
+        let mut struct_index = None;
+        while cursor_index > 0 {
+            cursor_index -= 1;
+            if lines[cursor_index].trim_start().starts_with("struct ") {
+                struct_index = Some(cursor_index);
+                break;
+            }
+            if index - cursor_index > 6 {
+                break;
+            }
+        }
+        if let Some(si) = struct_index {
+            let mut j = si;
+            while j > 0 {
+                j -= 1;
+                let decorated = lines[j].trim_start();
+                if decorated.starts_with("@ComponentV2") {
+                    is_v2 = true;
+                    break;
+                }
+                if !decorated.starts_with('@') {
+                    break;
+                }
+            }
+        }
+        let code = if default_code == "10905359" && is_v2 {
+            "10905321"
+        } else {
+            default_code
+        };
+        required.entry(struct_name).or_insert((property, code));
     }
-    // 组件构造调用：`Name()` 无参。
     let mut found = Vec::new();
     let mut offset = 0usize;
     for line in &lines {
