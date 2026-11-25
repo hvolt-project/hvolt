@@ -9355,6 +9355,33 @@ impl<'a> Visit<'a> for Checker<'_> {
                     continue;
                 };
                 let oxc_ast::ast::Argument::StringLiteral(literal) = argument else {
+                    // `@Watch(1)`：参考侧在同一个位置出两条 —— TS 的实参类型不匹配（10505001）
+                    // 与 ArkTS 的规则（10905311）。实测 `fixtures/watch-non-string` 4:17，
+                    // 10505001 在前。
+                    let oxc_ast::ast::Argument::NumericLiteral(number) = argument else {
+                        continue;
+                    };
+                    let span = number.span.start as usize;
+                    self.push(
+                        "ERROR",
+                        "10505001",
+                        span,
+                        "Argument of type 'number' is not assignable to parameter of type 'string'."
+                            .to_string(),
+                    );
+                    let printed = if number.value.fract() == 0.0 {
+                        format!("{}", number.value as i64)
+                    } else {
+                        format!("{}", number.value)
+                    };
+                    self.push(
+                        "ERROR",
+                        "10905311",
+                        span,
+                        format!(
+                            "'@Watch' cannot be used with '{printed}'. Apply it only to 'string' parameters."
+                        ),
+                    );
                     continue;
                 };
                 let Some(class) = self.current_class.clone() else {
