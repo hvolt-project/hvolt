@@ -1548,6 +1548,14 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for at in computed_setter_violations(source) {
+            checker.push(
+                "ERROR",
+                "10905130",
+                at,
+                "A property decorated by '@Computed' cannot define a set method.".to_string(),
+            );
+        }
         for at in kit_namespace_import_violations(source) {
             checker.push(
                 "ERROR",
@@ -11140,6 +11148,47 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
     Some(out)
 }
 
+/// `@Computed` 属性不能再定义 set 方法（10905130）。
+///
+/// `@Computed get doubled()` 旁边的 `set doubled(…)` 报
+/// `A property decorated by '@Computed' cannot define a set method.`，锚在 `set` 的 `s`
+/// （实测 `fixtures/computed-setter` 10:3）。
+fn computed_setter_violations(source: &str) -> Vec<usize> {
+    let masked = mask_literals(source);
+    let mut found = Vec::new();
+    let bytes = masked.as_bytes();
+    let mut from = 0usize;
+    while let Some(at) = masked[from..].find("@Computed") {
+        let start = from + at;
+        from = start + "@Computed".len();
+        let after = masked[from..].trim_start();
+        let Some(get_rest) = after.strip_prefix("get ") else {
+            continue;
+        };
+        let name: String = get_rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        let set_pattern = format!("set {name}");
+        let mut pos = from;
+        while let Some(hit) = masked[pos..].find(&set_pattern) {
+            let abs = pos + hit;
+            pos = abs + set_pattern.len();
+            if abs > 0 {
+                let prev = bytes[abs - 1];
+                if !(prev == b' ' || prev == b'\t' || prev == b'\n' || prev == b'}') {
+                    continue;
+                }
+            }
+            found.push(abs);
+        }
+    }
+    found
+}
+
 /// Kit 的 namespace 导入不被支持（10311007）。
 ///
 /// `import * as NS from '@kit.ArkUI'` 报
@@ -14176,6 +14225,17 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for at in computed_setter_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code: "10905130",
+            file: file.to_string(),
+            line,
+            column,
+            message: "A property decorated by '@Computed' cannot define a set method.".to_string(),
+        });
+    }
     for at in kit_namespace_import_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {
