@@ -1554,9 +1554,15 @@ pub(crate) fn check_with_declarations(
                 "ERROR",
                 code,
                 at,
-                format!(
-                    "The '@{decorator}' property '{property}' in the custom component '{name}' cannot be initialized here (forbidden to specify)."
-                ),
+                if decorator == "regular" {
+                    format!(
+                        "The 'regular' property '{property}' in the custom component '{name}' cannot be initialized here (forbidden to specify)."
+                    )
+                } else {
+                    format!(
+                        "The '@{decorator}' property '{property}' in the custom component '{name}' cannot be initialized here (forbidden to specify)."
+                    )
+                },
             );
         }
         for (at, name, property, code) in required_not_initialized_violations(source) {
@@ -11424,6 +11430,26 @@ fn v2_decorator_on_method_violations(source: &str) -> Vec<(usize, String)> {
 ///
 /// 实测 `fixtures/child-consume-passed` 19:28：`ConsumeChildPassed({ consumed: 1 })`
 /// 里 `consumed` 是子组件的 `@Consume`，锚在构造调用里那个属性名上。
+/// 从 struct 体里的一行往上找到它所属 `struct` 行的字节偏移。
+fn struct_offset_of(lines: &[&str], index: usize) -> usize {
+    let mut fallback = 0usize;
+    for line in lines.iter().take(index + 1) {
+        fallback += line.len() + 1;
+    }
+    let mut cursor = index;
+    while cursor > 0 {
+        cursor -= 1;
+        if lines[cursor].trim_start().starts_with("struct ") {
+            let mut head = 0usize;
+            for line in lines.iter().take(cursor) {
+                head += line.len() + 1;
+            }
+            return head;
+        }
+    }
+    fallback
+}
+
 fn forbidden_initialization_violations(
     source: &str,
 ) -> Vec<(usize, String, String, String, &'static str)> {
@@ -11437,7 +11463,7 @@ fn forbidden_initialization_violations(
         std::collections::HashMap::new();
     let mut struct_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut current: Option<String> = None;
-    for line in &lines {
+    for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix("struct ") {
             let name: String = rest
@@ -11446,6 +11472,29 @@ fn forbidden_initialization_violations(
                 .collect();
             struct_names.insert(name.clone());
             current = Some(name);
+        }
+        // 无装饰器的普通属性：V2 组件的这类属性同样不能被父组件传值，措辞是
+        // The 'regular' property ...（实测 fixtures/v2-plain-prop-passed 19:26）。
+        if !trimmed.starts_with('@') && !trimmed.starts_with("struct ") && !trimmed.is_empty() {
+            if let Some(struct_name) = current.clone() {
+                let is_v2 = decorators_before(&masked, struct_offset_of(&lines, index))
+                    .is_some_and(|list| {
+                        list.iter().any(|(_, decorator)| decorator == "ComponentV2")
+                    });
+                if is_v2 {
+                    let plain: String = trimmed
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                        .collect();
+                    if !plain.is_empty() && trimmed[plain.len()..].trim_start().starts_with(':') {
+                        forbidden.entry(struct_name).or_insert((
+                            plain,
+                            "regular".to_string(),
+                            "10905324",
+                        ));
+                    }
+                }
+            }
         }
         for tag in FORBIDDEN {
             let needle = format!("@{tag}");
