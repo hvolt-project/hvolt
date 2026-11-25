@@ -1529,6 +1529,9 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for (at, severity, code, message) in member_multi_decorator_violations(source) {
+            checker.push(severity, code, at, message);
+        }
         for (at, code, message) in anonymous_struct_violations(source) {
             checker.push("ERROR", code, at, message);
         }
@@ -11067,6 +11070,119 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
     Some(out)
 }
 
+/// 成员属性上的状态管理装饰器：多个就报 10905302，`@Entry` 组件里的 `@Prop` 另报一条 WARN。
+///
+/// 参考侧锚都在属性名上（实测 `fixtures/member-multi-decorator` 4:16）。
+fn member_multi_decorator_violations(
+    source: &str,
+) -> Vec<(usize, &'static str, &'static str, String)> {
+    // 只数真正的状态管理装饰器：`@Watch` 是回调挂载、`@Track` 是跟踪标记，它们与 `@State`
+    // 一起出现是合法的（`@State @Watch('cb') value`），参考侧不报 10905302。
+    const STATE: [&str; 10] = [
+        "State",
+        "Prop",
+        "Link",
+        "Provide",
+        "Consume",
+        "ObjectLink",
+        "StorageLink",
+        "StorageProp",
+        "LocalStorageLink",
+        "LocalStorageProp",
+    ];
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    let mut is_entry = false;
+    let mut struct_name = String::new();
+    for line in source.lines() {
+        let this_line = offset;
+        offset += line.len() + 1;
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        if trimmed == "@Entry" {
+            is_entry = true;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("struct ") {
+            struct_name = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            continue;
+        }
+        if !trimmed.starts_with('@') {
+            continue;
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut cursor = trimmed;
+        let mut consumed = 0usize;
+        while let Some(rest) = cursor.strip_prefix('@') {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if name.is_empty() {
+                break;
+            }
+            let mut after = &rest[name.len()..];
+            let mut advance = 1 + name.len();
+            if after.starts_with('(') {
+                let Some(close) = after.find(')') else {
+                    break;
+                };
+                after = &after[close + 1..];
+                advance += close + 1;
+            }
+            names.push(name);
+            consumed += advance;
+            cursor = after.trim_start();
+            consumed += after.len() - cursor.len();
+        }
+        let states: Vec<&String> = names
+            .iter()
+            .filter(|n| STATE.contains(&n.as_str()))
+            .collect();
+        if states.is_empty() {
+            continue;
+        }
+        let property: String = cursor
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect();
+        if property.is_empty() {
+            continue;
+        }
+        let at = this_line + indent + consumed;
+        if states.len() > 1 {
+            found.push((
+                at,
+                "ERROR",
+                "10905302",
+                format!(
+                    "The property '{property}' cannot have multiple state management decorators."
+                ),
+            ));
+        }
+        // 这条 WARN 与 10905302 同生：只有在成员真的挂了多个状态管理装饰器时才跟着报
+        // （`fixtures/member-modifiers`、`prop-link` 里单个 `@Prop` 的参考侧一条都不报）。
+        if states.len() > 1
+            && is_entry
+            && names.iter().any(|n| n == "Prop")
+            && !struct_name.is_empty()
+        {
+            found.push((
+                at,
+                "WARN",
+                "-",
+                format!(
+                    "The '@Entry' component '{struct_name}' cannot have the '@Prop' property '{property}'."
+                ),
+            ));
+        }
+    }
+    found
+}
+
 /// 匿名 `struct {}` 的诊断（10905232 / 10905238 / 10905337）。
 ///
 /// 参考侧对一个没有名字的 struct 同时报「必须有名」（两条，锚在它第一个装饰器的 @）和
@@ -13655,6 +13771,17 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, severity, code, message) in member_multi_decorator_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity,
+            code,
+            file: file.to_string(),
+            line,
+            column,
+            message,
+        });
+    }
     for (at, code, message) in anonymous_struct_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {

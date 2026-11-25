@@ -1,0 +1,2 @@
+ERROR 10905302 ets/pages/Index.ets:4:16 The property 'value' cannot have multiple state management decorators.
+WARN - ets/pages/Index.ets:4:16 The '@Entry' component 'MemberMultiDecorator' cannot have the '@Prop' property 'value'.
