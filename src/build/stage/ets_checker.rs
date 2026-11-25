@@ -1529,6 +1529,15 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for at in concurrent_on_method_violations(source) {
+            checker.push(
+                "ERROR",
+                "10905123",
+                at,
+                "'@Concurrent' can not be used on method, please use it on function declaration."
+                    .to_string(),
+            );
+        }
         for (at, code, message) in declaration_decorator_violations(source) {
             checker.push("ERROR", code, at, message);
         }
@@ -11073,6 +11082,32 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
     Some(out)
 }
 
+/// `@Concurrent` 只能挂在自由函数上（10905123）。
+///
+/// 挂在类的方法上时报 `'@Concurrent' can not be used on method, please use it on function
+/// declaration.`，锚在**类体开始**处（实测 `fixtures/concurrent-on-method` 1:15）。
+fn concurrent_on_method_violations(source: &str) -> Vec<usize> {
+    let masked = mask_literals(source);
+    let mut found = Vec::new();
+    let mut from = 0usize;
+    while let Some(at) = masked[from..].find("@Concurrent") {
+        let start = from + at;
+        from = start + "@Concurrent".len();
+        let head = masked[from..].trim_start();
+        if head.starts_with("function") || head.is_empty() {
+            continue;
+        }
+        let Some(class_at) = masked[..start].rfind("class ") else {
+            continue;
+        };
+        let Some(brace) = masked[class_at..].find('{') else {
+            continue;
+        };
+        found.push(class_at + brace + 1);
+    }
+    found
+}
+
 /// 声明级装饰器组合：`@Extend` 只能全局（10905113）、`@Observed` 与 `@ObservedV2` 不能同用
 /// （10905226）、`@ComponentV2` 不能与 `@Component`/`@Reusable`/`@CustomDialog` 同用（10905229）。
 ///
@@ -11247,19 +11282,53 @@ fn member_multi_decorator_violations(
             .iter()
             .filter(|n| STATE.contains(&n.as_str()))
             .collect();
-        // `@Once` / `@Watch` 不在状态装饰器表里，但它们自己的规则（10905326 / 10905310）
-        // 也要走到下面，所以空表不能直接跳过。
-        if states.is_empty() && !names.iter().any(|n| n == "Once" || n == "Watch") {
-            continue;
-        }
-        let property: String = cursor
+        // 这里不再按「有没有状态装饰器」提前跳过：10905327 / 10905328 / 10905326 / 10905310
+        // 判的是 `@Param`、`@Local`、`@Once`、`@Watch` 这些不在状态表里的装饰器。
+        // `@Entry` 这类不带属性名的行仍然会在下面被空属性名挡掉。
+        let mut property: String = cursor
             .chars()
             .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
             .collect();
+        let mut after_property = cursor[property.len()..].to_string();
+        // 成员可以带修饰符与访问器关键字（`@Event public onCountChanged: …`、
+        // `@Computed get total()`），跳过它们再拿真正要判的成员名。
+        const PREFIX: [&str; 9] = [
+            "public",
+            "private",
+            "protected",
+            "readonly",
+            "static",
+            "get",
+            "set",
+            "async",
+            "declare",
+        ];
+        while PREFIX.contains(&property.as_str()) {
+            let trimmed = after_property.trim_start();
+            let next: String = trimmed
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            property = next.clone();
+            after_property = trimmed[next.len()..].to_string();
+        }
         if property.is_empty() {
             continue;
         }
         let at = this_line + indent + consumed;
+        // 属性的类型注解与初始化值（10905327 / 10905328 都要看这两项）。
+        let head_after = after_property.trim_start();
+        // `@Monitor('count') onCountChanged(mon: IMonitor): void {` 是方法，不是成员属性：
+        // 下面那几条规则都只判属性（`fixtures/component-v2` 的 15:21 被误报过）。
+        if head_after.starts_with('(') {
+            continue;
+        }
+        let has_type = head_after.starts_with(':');
+        let declaration_end = after_property.split(';').next().unwrap_or(&after_property);
+        let has_initializer = declaration_end.contains('=');
         // 裸 `@Watch`：成员只挂了它一个（10905310，锚在属性名）。
         if names.len() == 1 && names[0] == "Watch" {
             found.push((
@@ -11268,6 +11337,43 @@ fn member_multi_decorator_violations(
                 "10905310",
                 format!("Regular variable '{property}' can not be decorated with '@Watch'."),
             ));
+        }
+        // `@Param` 没有默认值时必须同时是 `@Require`（10905327，锚在 `@Param` 的 `@`）。
+        if names.iter().any(|n| n == "Param")
+            && !has_initializer
+            && !names.iter().any(|n| n == "Require")
+        {
+            found.push((
+                this_line + indent,
+                "ERROR",
+                "10905327",
+                "When a variable decorated with '@Param' is not assigned a default value, it must also be decorated with '@Require'."
+                    .to_string(),
+            ));
+        }
+        // V2 的成员属性必须写类型（10905328，锚在属性名）。
+        {
+            const V2: [&str; 9] = [
+                "Param", "Local", "Once", "Event", "Provider", "Consumer", "Monitor", "Computed",
+                "Require",
+            ];
+            if names.iter().any(|n| V2.contains(&n.as_str())) && !has_type {
+                // 没有类型注解等于隐式 any，参考侧同时报 10605008（锚在装饰器的 `@`，
+                // 实测 `fixtures/v2-member-no-type` 3:3）与 10905328（锚在属性名 3:10）。
+                found.push((
+                    this_line + indent,
+                    "ERROR",
+                    "10605008",
+                    "Use explicit types instead of \"any\", \"unknown\" (arkts-no-any-unknown)"
+                        .to_string(),
+                ));
+                found.push((
+                    at,
+                    "ERROR",
+                    "10905328",
+                    format!("The property '{property}' must specify a type."),
+                ));
+            }
         }
         // `@Once` 必须同时是 `@Param`（10905326，锚在 `@Once` 的 `@`）。
         if names.iter().any(|n| n == "Once") && !names.iter().any(|n| n == "Param") {
@@ -13897,6 +14003,19 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for at in concurrent_on_method_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code: "10905123",
+            file: file.to_string(),
+            line,
+            column,
+            message:
+                "'@Concurrent' can not be used on method, please use it on function declaration."
+                    .to_string(),
+        });
+    }
     for (at, code, message) in declaration_decorator_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {

@@ -1,0 +1,1 @@
+ERROR 10905327 ets/pages/Index.ets:3:3 When a variable decorated with '@Param' is not assigned a default value, it must also be decorated with '@Require'.
