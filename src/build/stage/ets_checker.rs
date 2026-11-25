@@ -1529,6 +1529,9 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for (at, code, message) in declaration_decorator_violations(source) {
+            checker.push("ERROR", code, at, message);
+        }
         for (at, severity, code, message) in member_multi_decorator_violations(source) {
             checker.push(severity, code, at, message);
         }
@@ -11070,6 +11073,108 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
     Some(out)
 }
 
+/// 声明级装饰器组合：`@Extend` 只能全局（10905113）、`@Observed` 与 `@ObservedV2` 不能同用
+/// （10905226）、`@ComponentV2` 不能与 `@Component`/`@Reusable`/`@CustomDialog` 同用（10905229）。
+///
+/// 三个锚点都是实测的：`fixtures/extend-in-method` 2:4（装饰器名的第一个字母）、
+/// `fixtures/observed-both-v2` 1:1（第一个装饰器的 @）、
+/// `fixtures/componentv2-and-v1` 3:7（`struct` 关键字结束处）。
+fn declaration_decorator_violations(source: &str) -> Vec<(usize, &'static str, String)> {
+    const COMPONENT_ONLY: [&str; 3] = ["Component", "Reusable", "CustomDialog"];
+    // 注释与字符串里的 `@Extend` / `struct` / `class` 不算（`fixtures/extend-after-export-default`
+    // 的注释里就有 `@Extend`，按原文扫会误报 10905113）。`mask_literals` 等长替换，偏移不变。
+    let masked = mask_literals(source);
+    let mut found = Vec::new();
+    // 10905113：`@Extend` / `@AnimatableExtend` 后面跟的不是 `function`。
+    for tag in ["@Extend", "@AnimatableExtend"] {
+        let mut from = 0usize;
+        while let Some(at) = masked[from..].find(tag) {
+            let start = from + at;
+            let after_tag = start + tag.len();
+            from = after_tag;
+            let mut rest = &masked[after_tag..];
+            if let Some(inner) = rest.trim_start().strip_prefix('(') {
+                let Some(close) = inner.find(')') else {
+                    continue;
+                };
+                rest = &inner[close + 1..];
+            }
+            let head = rest.trim_start();
+            if head.starts_with("function") || head.starts_with('@') || head.is_empty() {
+                continue;
+            }
+            found.push((
+                start + 1,
+                "10905113",
+                format!("Use the '{tag}' decorator only in the global scope."),
+            ));
+        }
+    }
+    // 10905229：`struct` 前面同时有 `@ComponentV2` 和 V1 那三个之一。
+    let mut from = 0usize;
+    while let Some(at) = masked[from..].find("struct") {
+        let start = from + at;
+        from = start + "struct".len();
+        if start > 0
+            && masked[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let name: String = source[from..]
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let Some(decorators) = decorators_before(&masked, start) else {
+            continue;
+        };
+        let names: Vec<&str> = decorators.iter().map(|(_, n)| n.as_str()).collect();
+        if !name.is_empty()
+            && names.contains(&"ComponentV2")
+            && COMPONENT_ONLY.iter().any(|n| names.contains(n))
+        {
+            found.push((
+                start + "struct".len(),
+                "10905229",
+                format!(
+                    "The struct '{name}' can not be decorated with '@ComponentV2' and '@Component', '@Reusable', '@CustomDialog' at the same time."
+                ),
+            ));
+        }
+    }
+    // 10905226：同一个 `class` 前面同时有 `@Observed` 与 `@ObservedV2`。
+    let mut from = 0usize;
+    while let Some(at) = masked[from..].find("class") {
+        let start = from + at;
+        from = start + "class".len();
+        if start > 0
+            && masked[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let Some(decorators) = decorators_before(&masked, start) else {
+            continue;
+        };
+        let names: Vec<&str> = decorators.iter().map(|(_, n)| n.as_str()).collect();
+        if names.contains(&"Observed") && names.contains(&"ObservedV2") {
+            let anchor = decorators.first().map(|(at, _)| *at).unwrap_or(start);
+            found.push((
+                anchor,
+                "10905226",
+                "A class can not be decorated by '@Observed' and '@ObservedV2' at the same time."
+                    .to_string(),
+            ));
+        }
+    }
+    found
+}
+
 /// 成员属性上的状态管理装饰器：多个就报 10905302，`@Entry` 组件里的 `@Prop` 另报一条 WARN。
 ///
 /// 参考侧锚都在属性名上（实测 `fixtures/member-multi-decorator` 4:16）。
@@ -11142,7 +11247,9 @@ fn member_multi_decorator_violations(
             .iter()
             .filter(|n| STATE.contains(&n.as_str()))
             .collect();
-        if states.is_empty() {
+        // `@Once` / `@Watch` 不在状态装饰器表里，但它们自己的规则（10905326 / 10905310）
+        // 也要走到下面，所以空表不能直接跳过。
+        if states.is_empty() && !names.iter().any(|n| n == "Once" || n == "Watch") {
             continue;
         }
         let property: String = cursor
@@ -11153,6 +11260,25 @@ fn member_multi_decorator_violations(
             continue;
         }
         let at = this_line + indent + consumed;
+        // 裸 `@Watch`：成员只挂了它一个（10905310，锚在属性名）。
+        if names.len() == 1 && names[0] == "Watch" {
+            found.push((
+                at,
+                "ERROR",
+                "10905310",
+                format!("Regular variable '{property}' can not be decorated with '@Watch'."),
+            ));
+        }
+        // `@Once` 必须同时是 `@Param`（10905326，锚在 `@Once` 的 `@`）。
+        if names.iter().any(|n| n == "Once") && !names.iter().any(|n| n == "Param") {
+            found.push((
+                this_line + indent,
+                "ERROR",
+                "10905326",
+                "When a variable decorated with '@Once', it must also be decorated with '@Param'."
+                    .to_string(),
+            ));
+        }
         if states.len() > 1 {
             found.push((
                 at,
@@ -13771,6 +13897,17 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, code, message) in declaration_decorator_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code,
+            file: file.to_string(),
+            line,
+            column,
+            message,
+        });
+    }
     for (at, severity, code, message) in member_multi_decorator_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {

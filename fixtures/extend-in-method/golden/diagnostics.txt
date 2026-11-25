@@ -1,0 +1,1 @@
+ERROR 10905113 ets/pages/Index.ets:2:4 Use the '@Extend' decorator only in the global scope.

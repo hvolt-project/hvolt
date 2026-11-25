@@ -1,0 +1,1 @@
+ERROR 10905226 ets/pages/Index.ets:1:1 A class can not be decorated by '@Observed' and '@ObservedV2' at the same time.
