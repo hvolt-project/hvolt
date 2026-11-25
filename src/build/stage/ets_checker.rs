@@ -1529,6 +1529,17 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for (at, code, message) in anonymous_struct_violations(source) {
+            checker.push("ERROR", code, at, message);
+        }
+        if has_anonymous_struct(source) {
+            checker.push_file_level(
+                "ERROR",
+                "10905402",
+                "A page configured in 'main_pages.json or build-profile.json5' must have one and only one '@Entry' decorator."
+                    .to_string(),
+            );
+        }
         // `@Extend` 的参数个数（10905108）。
         for at in extend_argument_count_violations(source) {
             checker.push(
@@ -8846,12 +8857,20 @@ impl<'a> Visit<'a> for Checker<'_> {
         // `const A = class { … }`: 类字面量，参考侧锚在 `class` 关键字
         // （`fixtures/arkts-prototype-and-class-literal` 的 7:19）。
         if self.lints && class.id.is_none() {
-            self.push(
-                "ERROR",
-                "10605050",
-                class.span.start as usize,
-                "Class literals are not supported (arkts-no-class-literals)".to_string(),
-            );
+            // 匿名 `struct {}` 经 mask 后也是一个无 id 的 class，但它不是类字面量：参考侧对它
+            // 报 10905232/10905238/10905337，不报 10605050（`fixtures/struct-unnamed`）。
+            // `parser_view` 是等长改写：`class.span.start` 处就是原文的 `struct` 关键字。
+            // 匿名 struct 的 class span 从它第一个装饰器的 `@` 开始（实测 AT=0、
+            // tail="@Entry\n@Component\nst"），单看 span 起点认不出 struct，所以直接问文件。
+            let declared_as_struct = has_anonymous_struct(self.source);
+            if !declared_as_struct {
+                self.push(
+                    "ERROR",
+                    "10605050",
+                    class.span.start as usize,
+                    "Class literals are not supported (arkts-no-class-literals)".to_string(),
+                );
+            }
         }
         let previous_class = self.current_class.clone();
         if let Some(id) = &class.id {
@@ -11006,6 +11025,112 @@ fn text_number_arguments(source: &str) -> Vec<usize> {
         from = argument_at;
     }
     found
+}
+
+/// `struct` 前面那串装饰器（跳过空行）：`(装饰器的 @ 偏移, 名字)`，按源码顺序。
+fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
+    let head = &source[..at];
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut offset = 0usize;
+    for line in head.split_inclusive('\n') {
+        lines.push((offset, line));
+        offset += line.len();
+    }
+    let mut out = Vec::new();
+    for (start, line) in lines.iter().rev() {
+        let text = line.trim_end();
+        let trimmed = text.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix('@') else {
+            break;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() {
+            return None;
+        }
+        // 一行里除了装饰器名（和它的参数表）还有别的东西，就不是一列干净的装饰器：
+        // `@Entry @@@ struct {` 这种跳过的源不判（单测
+        // `an_unparseable_source_is_skipped_rather_than_judged`）。
+        let rest_after = rest[name.len()..].trim_start();
+        if !(rest_after.is_empty() || rest_after.starts_with('(')) {
+            return None;
+        }
+        let indent = text.len() - trimmed.len();
+        out.push((start + indent, name));
+    }
+    out.reverse();
+    Some(out)
+}
+
+/// 匿名 `struct {}` 的诊断（10905232 / 10905238 / 10905337）。
+///
+/// 参考侧对一个没有名字的 struct 同时报「必须有名」（两条，锚在它第一个装饰器的 @）和
+/// 「装饰器只能用于 struct」（每条装饰器一个 10905337，锚在装饰器名），实测
+/// `fixtures/struct-unnamed` 的 1:1、1:1、1:2、2:2。
+fn anonymous_struct_violations(source: &str) -> Vec<(usize, &'static str, String)> {
+    let mut found = Vec::new();
+    let mut from = 0usize;
+    while let Some(at) = source[from..].find("struct") {
+        let start = from + at;
+        from = start + "struct".len();
+        if start > 0
+            && source[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        if !source[from..].trim_start().starts_with('{') {
+            continue;
+        }
+        let Some(decorators) = decorators_before(source, start) else {
+            continue;
+        };
+        let anchor = decorators.first().map(|(at, _)| *at).unwrap_or(start);
+        found.push((anchor, "10905232", "A struct must have a name.".to_string()));
+        found.push((
+            anchor,
+            "10905238",
+            "A struct declaration without the 'default' modifier must have a name.".to_string(),
+        ));
+        for (at, name) in decorators {
+            if name == "Entry" || name == "Component" {
+                found.push((
+                    at + 1,
+                    "10905337",
+                    format!("The '@{name}' decorator can only be used with 'struct'."),
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// 文件里是否有匿名 `struct {}`（10905402 用：它的 @Entry 不算数）。
+fn has_anonymous_struct(source: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(at) = source[from..].find("struct") {
+        let start = from + at;
+        from = start + "struct".len();
+        if start > 0
+            && source[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        if source[from..].trim_start().starts_with('{') {
+            return true;
+        }
+    }
+    false
 }
 
 /// 带 `@Observed` / `@ObservedV2` 的类声明：`(装饰器锚点, 类名, 父类名, 是否 V2)`。
@@ -13530,6 +13655,28 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, code, message) in anonymous_struct_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code,
+            file: file.to_string(),
+            line,
+            column,
+            message,
+        });
+    }
+    if has_anonymous_struct(source) {
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code: "10905402",
+            file: file.to_string(),
+            line: 0,
+            column: 0,
+            message: "A page configured in 'main_pages.json or build-profile.json5' must have one and only one '@Entry' decorator."
+                .to_string(),
+        });
+    }
     for (at, code, message) in observed_heritage_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {
