@@ -9098,14 +9098,19 @@ impl<'a> Visit<'a> for Checker<'_> {
                     continue;
                 };
                 for statement in &body.statements {
-                    let oxc_ast::ast::Statement::VariableDeclaration(declaration) = statement
-                    else {
-                        continue;
+                    // 变量声明与 return 都不是 UI 语法（fixtures/builder-dollar-ref 的 6:5
+                    // 是 let，fixtures/builder-with-return 的 6:5 是 return）。
+                    let span_start = match statement {
+                        oxc_ast::ast::Statement::VariableDeclaration(declaration) => {
+                            declaration.span.start
+                        }
+                        oxc_ast::ast::Statement::ReturnStatement(statement) => statement.span.start,
+                        _ => continue,
                     };
                     self.push(
                         "ERROR",
                         "10905209",
-                        declaration.span.start as usize,
+                        span_start as usize,
                         "Only UI component syntax can be written here.".to_string(),
                     );
                 }
