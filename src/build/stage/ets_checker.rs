@@ -1548,6 +1548,28 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for at in computed_on_field_violations(source) {
+            checker.push(
+                "ERROR",
+                "10505001",
+                at,
+                "Decorator function return type is 'void | TypedPropertyDescriptor<unknown>' but is expected to be 'void' or 'any'. Type 'TypedPropertyDescriptor<unknown>' is not assignable to type 'void'."
+                    .to_string(),
+            );
+            checker.push(
+                "ERROR",
+                "10505001",
+                at,
+                "Unable to resolve signature of property decorator when called as an expression."
+                    .to_string(),
+            );
+            checker.push(
+                "ERROR",
+                "10905116",
+                at,
+                "'@Computed' can only decorate 'GetAccessor'.".to_string(),
+            );
+        }
         for at in computed_setter_violations(source) {
             checker.push(
                 "ERROR",
@@ -11182,6 +11204,44 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
     Some(out)
 }
 
+/// `@Computed` 只能装饰 getter（10905116），连同它必然带的两条装饰器签名诊断。
+///
+/// 实测 `fixtures/computed-on-field` 3:3，三条都锚在装饰器的 `@`，顺序固定：
+/// 10505001 Decorator function return type ... / 10505001 Unable to resolve signature ... /
+/// 10905116 '@Computed' can only decorate 'GetAccessor'.
+///
+/// 第一条不是通用的类型推断：`@Computed` 装饰在字段上时返回类型恒为
+/// `void | TypedPropertyDescriptor<unknown>`，所以按形状给固定文案。
+fn computed_on_field_violations(source: &str) -> Vec<usize> {
+    let masked = mask_literals(source);
+    let mut found = Vec::new();
+    let mut inside_struct = false;
+    let mut offset = 0usize;
+    for line in masked.split('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("struct ") {
+            inside_struct = true;
+        } else if trimmed.starts_with('}') && inside_struct {
+            inside_struct = false;
+        }
+        // 只有 struct 体里的字段才是 10905116 的对象：`@ObservedV2 class` 里的
+        // `@Computed` 是合法的（`fixtures/computed-on-property` 的参考侧没有这条）。
+        if inside_struct && trimmed.starts_with("@Computed") {
+            let rest = trimmed.trim_start_matches("@Computed").trim_start();
+            let is_accessor = rest.starts_with("get ");
+            let is_field = rest
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
+            if is_field && !is_accessor {
+                found.push(offset + (line.len() - trimmed.len()));
+            }
+        }
+        offset += line.len() + 1;
+    }
+    found
+}
+
 /// `@Computed` 属性不能再定义 set 方法（10905130）。
 ///
 /// `@Computed get doubled()` 旁边的 `set doubled(…)` 报
@@ -14259,6 +14319,30 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for at in computed_on_field_violations(source) {
+        let (line, column) = position_of(source, at);
+        let messages = [
+            (
+                "10505001",
+                "Decorator function return type is 'void | TypedPropertyDescriptor<unknown>' but is expected to be 'void' or 'any'. Type 'TypedPropertyDescriptor<unknown>' is not assignable to type 'void'.",
+            ),
+            (
+                "10505001",
+                "Unable to resolve signature of property decorator when called as an expression.",
+            ),
+            ("10905116", "'@Computed' can only decorate 'GetAccessor'."),
+        ];
+        for (code, message) in messages {
+            out.push(Diagnostic {
+                severity: "ERROR",
+                code,
+                file: file.to_string(),
+                line,
+                column,
+                message: message.to_string(),
+            });
+        }
+    }
     for at in computed_setter_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {
