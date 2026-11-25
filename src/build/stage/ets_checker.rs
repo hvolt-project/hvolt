@@ -1455,6 +1455,7 @@ pub(crate) fn check_with_declarations(
         entries: entry_classes(&parsed.program),
         structs: struct_names(&parsed.program, source),
         v2_classes: v2_classes(&parsed.program),
+        observed_v2_classes: observed_v2_classes(&parsed.program),
         current_class: None,
         class_locals: std::collections::HashMap::new(),
         assignment_targets: std::collections::HashSet::new(),
@@ -6559,6 +6560,7 @@ struct Checker<'a> {
     entries: std::collections::HashSet<String>,
     structs: std::collections::HashSet<String>,
     v2_classes: std::collections::HashSet<String>,
+    observed_v2_classes: std::collections::HashSet<String>,
     /// Which class the walk is inside, for `this.<static>`.
     current_class: Option<String>,
     /// Locals and parameters annotated with a class of this file: `name -> class name`.
@@ -9517,10 +9519,11 @@ impl<'a> Visit<'a> for Checker<'_> {
             }
             // `10905338`: a V2-only decorator belongs to an `@ComponentV2` struct (measured 4:4 and
             // 6:4 of `fixtures/ui-v2-decorators`, at the decorator's name).
-            let v2_only = self
-                .current_class
-                .as_ref()
-                .is_some_and(|class| !self.v2_classes.contains(class));
+            // @ObservedV2 class 里的 V2 成员装饰器是合法的：参考侧在
+            // fixtures/computed-on-property 一条 10905338 都不报。
+            let v2_only = self.current_class.as_ref().is_some_and(|class| {
+                !self.v2_classes.contains(class) && !self.observed_v2_classes.contains(class)
+            });
             if v2_only {
                 for decorator in &it.decorators {
                     if let Expression::Identifier(name) = &decorator.expression {
@@ -11214,20 +11217,24 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
 /// `void | TypedPropertyDescriptor<unknown>`，所以按形状给固定文案。
 fn computed_on_field_violations(source: &str) -> Vec<usize> {
     let masked = mask_literals(source);
+    let lines: Vec<&str> = masked.split('\n').collect();
     let mut found = Vec::new();
-    let mut inside_struct = false;
     let mut offset = 0usize;
-    for line in masked.split('\n') {
+    for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("struct ") {
-            inside_struct = true;
-        } else if trimmed.starts_with('}') && inside_struct {
-            inside_struct = false;
-        }
-        // 只有 struct 体里的字段才是 10905116 的对象：`@ObservedV2 class` 里的
-        // `@Computed` 是合法的（`fixtures/computed-on-property` 的参考侧没有这条）。
-        if inside_struct && trimmed.starts_with("@Computed") {
-            let rest = trimmed.trim_start_matches("@Computed").trim_start();
+        // 不限于 struct 体：@ObservedV2 class 里的 @Computed value: number = 1 同样出这三条
+        // （fixtures/computed-on-property 与 fixtures/computed-on-field 的参考侧输出一致）。
+        if trimmed.starts_with("@Computed") {
+            let mut rest = trimmed.trim_start_matches("@Computed").trim_start();
+            // 装饰器可以单独占一行，成员写在下一行（fixtures/computed-on-property 的
+            // @Computed 与 value: number = 1; 就是分开的两行）。
+            if rest.is_empty() {
+                let Some(next) = lines.get(index + 1) else {
+                    offset += line.len() + 1;
+                    continue;
+                };
+                rest = next.trim_start();
+            }
             let is_accessor = rest.starts_with("get ");
             let is_field = rest
                 .chars()
@@ -13068,6 +13075,30 @@ fn v2_classes(program: &Program<'_>) -> std::collections::HashSet<String> {
         fn visit_class(&mut self, it: &Class<'a>) {
             let v2 = it.decorators.iter().any(|decorator| {
                 matches!(&decorator.expression, Expression::Identifier(name) if name.name.as_str() == "ComponentV2")
+            });
+            if v2 {
+                if let Some(id) = &it.id {
+                    self.0.insert(id.name.to_string());
+                }
+            }
+            oxc_ast_visit::walk::walk_class(self, it);
+        }
+    }
+    let mut collect = Collect(std::collections::HashSet::new());
+    collect.visit_program(program);
+    collect.0
+}
+
+/// Classes decorated with `@ObservedV2`.
+///
+/// A V2-only member decorator is legal inside one of these, so `10905338` must not answer
+/// for it (the reference says nothing at `fixtures/computed-on-property`).
+fn observed_v2_classes(program: &Program<'_>) -> std::collections::HashSet<String> {
+    struct Collect(std::collections::HashSet<String>);
+    impl<'a> Visit<'a> for Collect {
+        fn visit_class(&mut self, it: &Class<'a>) {
+            let v2 = it.decorators.iter().any(|decorator| {
+                matches!(&decorator.expression, Expression::Identifier(name) if name.name.as_str() == "ObservedV2")
             });
             if v2 {
                 if let Some(id) = &it.id {
