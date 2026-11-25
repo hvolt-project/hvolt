@@ -11349,8 +11349,19 @@ fn track_trace_violations(source: &str) -> Vec<(usize, &'static str, String)> {
                 )),
                 Some((false, container_start)) => {
                     // 只有 @Trace 要求 @ObservedV2；@Track 在 @Observed class 里合法
-                    // （fixtures/track-on-observed-v1 的参考侧一条不报）。
+                    // （fixtures/track-on-observed-v1 的参考侧一条不报）。但 @Track 出现在
+                    // @ObservedV2 class 里是 10905344（fixtures/track-in-observedv2 3:4）。
                     if tag != "@Trace" {
+                        let is_v2 = decorators_before(&masked, container_start)
+                            .is_some_and(|list| list.iter().any(|(_, name)| name == "ObservedV2"));
+                        if is_v2 {
+                            found.push((
+                                name_start,
+                                "10905344",
+                                "'@Track' cannot be used with classes decorated by '@ObservedV2.' Use the '@Trace' decorator instead."
+                                    .to_string(),
+                            ));
+                        }
                         continue;
                     }
                     let is_v2 = decorators_before(&masked, container_start)
