@@ -1,0 +1,1 @@
+ERROR 10905348 ets/pages/Index.ets:9:4 The type of the '@State' property can not be a class decorated with '@ObservedV2'.

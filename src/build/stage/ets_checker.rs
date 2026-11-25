@@ -1549,6 +1549,9 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for (at, message) in v1_property_of_v2_violations(source) {
+            checker.push("ERROR", "10905348", at, message);
+        }
         for (at, message) in v2_decorator_on_method_violations(source) {
             checker.push("ERROR", "10905346", at, message);
         }
@@ -11397,6 +11400,79 @@ fn v2_decorator_on_method_violations(source: &str) -> Vec<(usize, String)> {
     found
 }
 
+/// V1 组件的状态属性类型不能是 `@ObservedV2` 的类（10905348）。
+///
+/// 实测 `fixtures/state-of-observedv2-type` 9:4：`@State model: V2Model = new V2Model();`
+/// 里 `V2Model` 被 `@ObservedV2` 装饰，锚在装饰器名的第一个字母。
+fn v1_property_of_v2_violations(source: &str) -> Vec<(usize, String)> {
+    const V1: [&str; 4] = ["State", "Prop", "Link", "Provide"];
+    let masked = mask_literals(source);
+    // 本文件里被 @ObservedV2 装饰的类名，就地扫出来，调用点不必带 self。
+    let mut observed_v2: std::collections::HashSet<String> = std::collections::HashSet::new();
+    {
+        let mut scan_offset = 0usize;
+        for line in masked.split('\n') {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("class ") {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let is_v2 = decorators_before(&masked, scan_offset).is_some_and(|list| {
+                    list.iter().any(|(_, decorator)| decorator == "ObservedV2")
+                });
+                if is_v2 {
+                    observed_v2.insert(name);
+                }
+            }
+            scan_offset += line.len() + 1;
+        }
+    }
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    for line in masked.split('\n') {
+        let trimmed = line.trim_start();
+        let Some(tag) = trimmed.strip_prefix('@') else {
+            offset += line.len() + 1;
+            continue;
+        };
+        let name: String = tag
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !V1.contains(&name.as_str()) {
+            offset += line.len() + 1;
+            continue;
+        }
+        let rest = tag[name.len()..].trim_start();
+        let head: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect();
+        let after_head = &rest[head.len()..];
+        let Some(annotation) = after_head.trim_start().strip_prefix(':') else {
+            offset += line.len() + 1;
+            continue;
+        };
+        let type_name: String = annotation
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+            .collect();
+        let type_name = type_name.split('.').next_back().unwrap_or("").to_string();
+        if !type_name.is_empty() && observed_v2.contains(&type_name) {
+            found.push((
+                offset + (line.len() - trimmed.len()) + 1,
+                format!(
+                    "The type of the '@{name}' property can not be a class decorated with '@ObservedV2'."
+                ),
+            ));
+        }
+        offset += line.len() + 1;
+    }
+    found
+}
+
 /// `@Track` / `@Trace` 只能装饰 `@ObservedV2` class 的成员。
 ///
 /// 实测两条：用在 struct 里是 10905345（`fixtures/track-in-struct` 与
@@ -11414,6 +11490,22 @@ fn track_trace_violations(source: &str) -> Vec<(usize, &'static str, String)> {
             container = Some((true, offset));
         } else if trimmed.starts_with("class ") {
             container = Some((false, offset));
+        }
+        // @Computed 在不是 @ObservedV2 的 class 里用的是另一种措辞（member 'method'，
+        // 实测 fixtures/observe-class-with-computed 5:4）。
+        if trimmed.starts_with("@Computed") {
+            if let Some((false, container_start)) = container {
+                let is_v2 = decorators_before(&masked, container_start)
+                    .is_some_and(|list| list.iter().any(|(_, name)| name == "ObservedV2"));
+                if !is_v2 {
+                    found.push((
+                        offset + (line.len() - trimmed.len()) + 1,
+                        "10905343",
+                        "The '@Computed' can decorate only member 'method' within a 'class' decorated with '@ObservedV2'."
+                            .to_string(),
+                    ));
+                }
+            }
         }
         for tag in ["@Track", "@Trace"] {
             if !trimmed.starts_with(tag) {
@@ -14859,6 +14951,17 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, message) in v1_property_of_v2_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code: "10905348",
+            file: file.to_string(),
+            line,
+            column,
+            message,
+        });
+    }
     for (at, message) in v2_decorator_on_method_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {
