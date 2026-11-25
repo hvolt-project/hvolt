@@ -1,0 +1,1 @@
+ERROR 10905212 ets/pages/Index.ets:7:21 Structs are not allowed to inherit from classes or implement interfaces.

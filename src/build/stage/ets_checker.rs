@@ -177,6 +177,43 @@ pub(crate) fn set_resource_names(
         .unwrap_or_else(|e| e.into_inner()) = Some((table, rawfiles));
 }
 
+/// `struct X extends Base` / `struct X implements I` 的锚点（10905212）。
+///
+/// 参考侧在 struct 名结束的位置报，实测 `fixtures/struct-inherit` 7:21 —— `StructInherit`
+/// 的 span 结束处，不含 `extends` 关键字本身。
+fn struct_heritage_violations(program: &Program<'_>, source: &str) -> Vec<(usize, String)> {
+    struct Collect<'s> {
+        source: &'s str,
+        found: Vec<(usize, String)>,
+    }
+    impl<'a> Visit<'a> for Collect<'_> {
+        fn visit_class(&mut self, it: &Class<'a>) {
+            let Some(id) = &it.id else {
+                return;
+            };
+            // 只判 `struct`：`export default class EntryAbility extends UIAbility` 是普通类，
+            // 参考侧一条都不报（`fixtures/struct-inherit` 的 golden 只有 pages 那一条）。
+            if !self.source[..id.span.start as usize]
+                .trim_end()
+                .ends_with("struct")
+            {
+                return;
+            }
+            if it.super_class.is_none() && it.implements.is_empty() {
+                return;
+            }
+            self.found.push((id.span.end as usize, id.name.to_string()));
+            oxc_ast_visit::walk::walk_class(self, it);
+        }
+    }
+    let mut collect = Collect {
+        source,
+        found: Vec::new(),
+    };
+    collect.visit_program(program);
+    collect.found
+}
+
 /// `@BuilderParam` 属性的初始化表达式：`(装饰器锚点, 初始值里被引用的名字)`。
 ///
 /// 参考侧 `judgeBuilderParamAssignedByBuilder`（`process_component_member.js`）只看
@@ -1435,6 +1472,17 @@ pub(crate) fn check_with_declarations(
                 );
             }
         }
+        // `struct` 不带继承：`extends` 与 `implements` 都非法（10905212，实测
+        // `fixtures/struct-inherit` 7:21，锚点在 struct 名结束处）。
+        for (at, _) in struct_heritage_violations(&parsed.program, source) {
+            checker.push(
+                "ERROR",
+                "10905212",
+                at,
+                "Structs are not allowed to inherit from classes or implement interfaces."
+                    .to_string(),
+            );
+        }
     }
     checker.visit_program(&parsed.program);
     checker.scan_call_sites();
@@ -2051,7 +2099,15 @@ pub(crate) fn check_with_declarations(
         }
         // 注释与字符串里的 `this.<name>` 不是成员读取（`fixtures/configuration-page` 的 864:42）。
         let masked = mask_literals(source);
-        for (offset, message) in struct_member_violations(&masked, &members_with_styles) {
+        // 带 `extends`/`implements` 的 struct 已经在 10905212 判过，参考侧不再看它的成员
+        // （`fixtures/struct-inherit` 的 golden 只有 7:21 那一条，`this.tag` 不报）。
+        let inherited: std::collections::HashSet<String> =
+            struct_heritage_violations(&parsed.program, source)
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect();
+        for (offset, message) in struct_member_violations(&masked, &members_with_styles, &inherited)
+        {
             checker.push("ERROR", "10505001", offset, message);
         }
         // A child instantiation that hands a literal of the wrong type to a declared member
@@ -11495,6 +11551,7 @@ fn field_assignment_violations(
 fn struct_member_violations(
     source: &str,
     members: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    inherited: &std::collections::HashSet<String>,
 ) -> Vec<(usize, String)> {
     let mut found = Vec::new();
     let mut from = 0usize;
@@ -11515,6 +11572,10 @@ fn struct_member_violations(
         let Some(known) = members.get(&owner) else {
             continue;
         };
+        // 带 `extends`/`implements` 的 struct 不再判成员。
+        if inherited.contains(&owner) {
+            continue;
+        }
         if known.contains(member.as_str()) {
             continue;
         }
