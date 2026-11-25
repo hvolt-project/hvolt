@@ -1,0 +1,2 @@
+ERROR 10505001 ets/pages/Index.ets:17:31 Cannot find name '$missing'.
+ERROR 10905314 ets/pages/Index.ets:17:31 Property 'received' cannot initialize using '$' to create a reference to a variable.

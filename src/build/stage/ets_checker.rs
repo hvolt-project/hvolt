@@ -1549,6 +1549,26 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for (at, property) in dollar_reference_violations(source) {
+            let name: String = source[at + 1..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            checker.push(
+                "ERROR",
+                "10505001",
+                at,
+                format!("Cannot find name '${name}'."),
+            );
+            checker.push(
+                "ERROR",
+                "10905314",
+                at,
+                format!(
+                    "Property '{property}' cannot initialize using '$' to create a reference to a variable."
+                ),
+            );
+        }
         for at in computed_on_field_violations(source) {
             checker.push(
                 "ERROR",
@@ -11292,6 +11312,65 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
     Some(out)
 }
 
+/// 父组件把一个不存在的 `$name` 传给子组件（10505001 + 10905314）。
+///
+/// 实测 `fixtures/child-dollar-arg` 17:31：`ChildDollar({ received: $missing })` 里的
+/// `$missing` 在文件里没有声明。判据是「这个 `$name` 在遮蔽后的全文里只出现这一次」——
+/// 有声明时至少会出现两次（声明处与引用处）。参考侧的条件是
+/// `!getSymbolAtLocation(initializer) && hasDollar(initializer)`，与这个判据同效。
+fn dollar_reference_violations(source: &str) -> Vec<(usize, String)> {
+    let masked = mask_literals(source);
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    for line in masked.split('\n') {
+        let mut from = 0usize;
+        while let Some(at) = line[from..].find(": $") {
+            let dollar = from + at + 2;
+            from = dollar + 1;
+            let name: String = line[dollar + 1..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if name.is_empty() {
+                continue;
+            }
+            // $r / $rawfile 是内建资源函数，不是 $ 变量引用
+            // （fixtures/same-name-with-resource 的 icon: $r(...)）。
+            if line[dollar + 1 + name.len()..].starts_with('(') {
+                continue;
+            }
+            // 名字在别处以裸形式声明过就合法：`LinkChild({ total: $count })` 里的
+            // `$count` 指向父组件的 `@State count`，参考侧按符号解析，符号存在就不报。
+            let bare = name.as_str();
+            let declared = masked.match_indices(bare).any(|(at, _)| {
+                let before = masked[..at].chars().next_back();
+                let after = masked[at + bare.len()..].chars().next();
+                let left_ok = before.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'));
+                let right_ok = after.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+                left_ok && right_ok
+            });
+            if declared {
+                continue;
+            }
+            let property: String = line[..from - 3]
+                .trim_end()
+                .chars()
+                .rev()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            if property.is_empty() {
+                continue;
+            }
+            found.push((offset + dollar, property));
+        }
+        offset += line.len() + 1;
+    }
+    found
+}
+
 /// `@Computed` 只能装饰 getter（10905116），连同它必然带的两条装饰器签名诊断。
 ///
 /// 实测 `fixtures/computed-on-field` 3:3，三条都锚在装饰器的 `@`，顺序固定：
@@ -14435,6 +14514,32 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, property) in dollar_reference_violations(source) {
+        let (line, column) = position_of(source, at);
+        let name: String = source[at + 1..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let messages = [
+            ("10505001", format!("Cannot find name '${name}'.")),
+            (
+                "10905314",
+                format!(
+                    "Property '{property}' cannot initialize using '$' to create a reference to a variable."
+                ),
+            ),
+        ];
+        for (code, message) in messages {
+            out.push(Diagnostic {
+                severity: "ERROR",
+                code,
+                file: file.to_string(),
+                line,
+                column,
+                message,
+            });
+        }
+    }
     for at in computed_on_field_violations(source) {
         let (line, column) = position_of(source, at);
         let messages = [
