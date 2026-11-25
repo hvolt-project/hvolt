@@ -1,0 +1,1 @@
+ERROR 10905359 ets/pages/Index.ets:17:7 '@Require' decorated 'value' must be initialized through the component constructor.

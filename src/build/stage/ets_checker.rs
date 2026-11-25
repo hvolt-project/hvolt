@@ -1549,6 +1549,17 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for (at, name, property) in required_not_initialized_violations(source) {
+            let _ = &name;
+            checker.push(
+                "ERROR",
+                "10905359",
+                at,
+                format!(
+                    "'@Require' decorated '{property}' must be initialized through the component constructor."
+                ),
+            );
+        }
         for (at, message) in v1_property_of_v2_violations(source) {
             checker.push("ERROR", "10905348", at, message);
         }
@@ -11400,6 +11411,71 @@ fn v2_decorator_on_method_violations(source: &str) -> Vec<(usize, String)> {
     found
 }
 
+/// 子组件的 `@Require` 属性没有被父组件通过构造器初始化（10905359）。
+///
+/// 实测 `fixtures/child-required-not-passed` 17:7：`RequiredChild()` 没传
+/// `@Require @Prop value`，锚在构造调用的组件名上。
+fn required_not_initialized_violations(source: &str) -> Vec<(usize, String, String)> {
+    let masked = mask_literals(source);
+    let lines: Vec<&str> = masked.split('\n').collect();
+    // struct 名 -> 它的 @Require 属性名。
+    let mut required: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut struct_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut current: Option<String> = None;
+    for line in &lines {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("struct ") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            struct_names.insert(name.clone());
+            current = Some(name);
+        }
+        if let Some(rest) = trimmed.strip_prefix("@Require") {
+            if let Some(struct_name) = current.clone() {
+                let rest = rest.trim_start();
+                let decorator: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '@')
+                    .collect();
+                let property: String = rest[decorator.len()..]
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                    .collect();
+                if !property.is_empty() {
+                    required.entry(struct_name).or_insert(property);
+                }
+            }
+        }
+    }
+    // 组件构造调用：`Name()` 无参。
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    for line in &lines {
+        let trimmed = line.trim_start();
+        let head: String = trimmed
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !head.is_empty() && struct_names.contains(&head) {
+            let after = &trimmed[head.len()..];
+            if after.starts_with("()") {
+                if let Some(property) = required.get(&head) {
+                    found.push((
+                        offset + (line.len() - trimmed.len()),
+                        head.clone(),
+                        property.clone(),
+                    ));
+                }
+            }
+        }
+        offset += line.len() + 1;
+    }
+    found
+}
+
 /// V1 组件的状态属性类型不能是 `@ObservedV2` 的类（10905348）。
 ///
 /// 实测 `fixtures/state-of-observedv2-type` 9:4：`@State model: V2Model = new V2Model();`
@@ -14951,6 +15027,20 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, name, property) in required_not_initialized_violations(source) {
+        let _ = &name;
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code: "10905359",
+            file: file.to_string(),
+            line,
+            column,
+            message: format!(
+                "'@Require' decorated '{property}' must be initialized through the component constructor."
+            ),
+        });
+    }
     for (at, message) in v1_property_of_v2_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {
