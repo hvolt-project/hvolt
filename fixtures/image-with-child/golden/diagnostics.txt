@@ -1,0 +1,1 @@
+ERROR 10905222 ets/pages/Index.ets:6:7 The component 'Image' can't have any child.

@@ -1549,6 +1549,9 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for (at, code, message) in child_count_violations(source) {
+            checker.push("ERROR", code, at, message);
+        }
         for (at, property) in dollar_reference_violations(source) {
             let name: String = source[at + 1..]
                 .chars()
@@ -11312,6 +11315,167 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
     Some(out)
 }
 
+/// 组件能带几个子组件。
+///
+/// 两组名单直接取自参考侧 `component_map.js` 的 `AUTOMIC_COMPONENT`（55 个原子组件，
+/// 一个子都不能有 → 10905222）与 `SINGLE_CHILD_COMPONENT`（18 个，只能有一个子 →
+/// 10905220）。实测 `fixtures/image-with-child` 与 `fixtures/refresh-with-two` 都是 6:7，
+/// 锚在组件名上。
+const ATOMIC_COMPONENTS: [&str; 55] = [
+    "AbilityComponent",
+    "AlphabetIndexer",
+    "Animator",
+    "ArcAlphabetIndexer",
+    "Blank",
+    "CalendarPicker",
+    "Camera",
+    "Circle",
+    "Component3D",
+    "ContentSlot",
+    "Divider",
+    "DotMatrix",
+    "Ellipse",
+    "EmbeddedComponent",
+    "FormComponent",
+    "FrictionMotion",
+    "GeometryView",
+    "Image",
+    "ImageAnimator",
+    "ImageSpan",
+    "IndicatorComponent",
+    "Line",
+    "LoadingProgress",
+    "LocationButton",
+    "Marquee",
+    "MediaCachedImage",
+    "NodeContainer",
+    "PageTransitionEnter",
+    "PageTransitionExit",
+    "Particle",
+    "PasteButton",
+    "Path",
+    "PatternLock",
+    "Polygon",
+    "Polyline",
+    "Progress",
+    "Radio",
+    "Rect",
+    "RemoteWindow",
+    "RichEditor",
+    "RichText",
+    "SaveButton",
+    "ScrollMotion",
+    "Search",
+    "Slider",
+    "Span",
+    "SpringMotion",
+    "SpringProp",
+    "SymbolGlyph",
+    "SymbolSpan",
+    "TextArea",
+    "TextInput",
+    "UIExtensionComponent",
+    "Video",
+    "Web",
+];
+
+const SINGLE_CHILD_COMPONENTS: [&str; 18] = [
+    "ArcListItem",
+    "ArcScrollBar",
+    "Button",
+    "DistortionComponent",
+    "FlowItem",
+    "FormLink",
+    "Gauge",
+    "GridCol",
+    "GridItem",
+    "ListItem",
+    "Navigator",
+    "Refresh",
+    "Scroll",
+    "ScrollBar",
+    "StepperItem",
+    "TabContent",
+    "ToolBarItem",
+    "WithTheme",
+];
+
+/// 子组件数超过上限的组件（10905220）与一个子都不能有的组件（10905222）。
+fn child_count_violations(source: &str) -> Vec<(usize, &'static str, String)> {
+    let masked = mask_literals(source);
+    let lines: Vec<&str> = masked.split('\n').collect();
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        // `Name(...) {` 或 `Name {`：组件头。
+        let Some(paren) = trimmed.find('(').filter(|_| trimmed.ends_with('{')) else {
+            let Some(brace) = trimmed.find('{') else {
+                offset += line.len() + 1;
+                continue;
+            };
+            let _ = brace;
+            offset += line.len() + 1;
+            continue;
+        };
+        let name = trimmed[..paren].trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            offset += line.len() + 1;
+            continue;
+        }
+        let start = offset + (line.len() - trimmed.len());
+        let atomic = ATOMIC_COMPONENTS.contains(&name);
+        let single = SINGLE_CHILD_COMPONENTS.contains(&name);
+        if !atomic && !single {
+            offset += line.len() + 1;
+            continue;
+        }
+        // 数块内的直接子组件：组件头的 `{` 已开一层，逐行看第一层里以 `Name(` 开头的行。
+        let mut depth = 1usize;
+        let mut children = 0usize;
+        let mut cursor = index + 1;
+        while cursor < lines.len() {
+            let current = lines[cursor];
+            let trimmed_line = current.trim_start();
+            if depth == 1 {
+                let head: String = trimmed_line
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                if !head.is_empty() && trimmed_line[head.len()..].starts_with('(') {
+                    children += 1;
+                }
+            }
+            for ch in current.chars() {
+                if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+            if depth == 0 {
+                break;
+            }
+            cursor += 1;
+        }
+        if atomic && children > 0 {
+            found.push((
+                start,
+                "10905222",
+                format!("The component '{name}' can't have any child."),
+            ));
+        } else if single && children > 1 {
+            found.push((
+                start,
+                "10905220",
+                format!("The '{name}' component can have only one child component."),
+            ));
+        }
+        offset += line.len() + 1;
+    }
+    found
+}
+
 /// 父组件把一个不存在的 `$name` 传给子组件（10505001 + 10905314）。
 ///
 /// 实测 `fixtures/child-dollar-arg` 17:31：`ChildDollar({ received: $missing })` 里的
@@ -14514,6 +14678,17 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, code, message) in child_count_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code,
+            file: file.to_string(),
+            line,
+            column,
+            message,
+        });
+    }
     for (at, property) in dollar_reference_violations(source) {
         let (line, column) = position_of(source, at);
         let name: String = source[at + 1..]

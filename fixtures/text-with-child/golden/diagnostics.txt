@@ -1,0 +1,1 @@
+ERROR 10905219 ets/pages/Index.ets:6:7 The component 'Text' can only have the child component 'Span,ImageSpan,ContainerSpan,SymbolSpan'.

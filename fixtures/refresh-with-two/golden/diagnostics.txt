@@ -1,0 +1,1 @@
+ERROR 10905220 ets/pages/Index.ets:6:7 The 'Refresh' component can have only one child component.
