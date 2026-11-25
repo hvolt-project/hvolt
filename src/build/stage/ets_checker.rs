@@ -1549,16 +1549,15 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
-        for (at, name, property) in required_not_initialized_violations(source) {
-            let _ = &name;
-            checker.push(
-                "ERROR",
-                "10905359",
-                at,
+        for (at, name, property, code) in required_not_initialized_violations(source) {
+            let message = if code == "10905316" {
+                format!("The property '{property}' in the custom component '{name}' is missing (mandatory to specify).")
+            } else {
                 format!(
                     "'@Require' decorated '{property}' must be initialized through the component constructor."
-                ),
-            );
+                )
+            };
+            checker.push("ERROR", code, at, message);
         }
         for (at, message) in v1_property_of_v2_violations(source) {
             checker.push("ERROR", "10905348", at, message);
@@ -11415,11 +11414,12 @@ fn v2_decorator_on_method_violations(source: &str) -> Vec<(usize, String)> {
 ///
 /// 实测 `fixtures/child-required-not-passed` 17:7：`RequiredChild()` 没传
 /// `@Require @Prop value`，锚在构造调用的组件名上。
-fn required_not_initialized_violations(source: &str) -> Vec<(usize, String, String)> {
+fn required_not_initialized_violations(source: &str) -> Vec<(usize, String, String, &'static str)> {
     let masked = mask_literals(source);
     let lines: Vec<&str> = masked.split('\n').collect();
     // struct 名 -> 它的 @Require 属性名。
-    let mut required: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut required: std::collections::HashMap<String, (String, &'static str)> =
+        std::collections::HashMap::new();
     let mut struct_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut current: Option<String> = None;
     for line in &lines {
@@ -11432,21 +11432,38 @@ fn required_not_initialized_violations(source: &str) -> Vec<(usize, String, Stri
             struct_names.insert(name.clone());
             current = Some(name);
         }
-        if let Some(rest) = trimmed.strip_prefix("@Require") {
-            if let Some(struct_name) = current.clone() {
-                let rest = rest.trim_start();
-                let decorator: String = rest
+        for (tag, code) in [
+            ("@Require", "10905359"),
+            ("@Link", "10905316"),
+            ("@ObjectLink", "10905316"),
+        ] {
+            let Some(rest) = trimmed.strip_prefix(tag) else {
+                continue;
+            };
+            let Some(struct_name) = current.clone() else {
+                continue;
+            };
+            // `@Require @Prop value` 有两个装饰器，`@Link value` 只有一个：先把后面的
+            // 装饰器（连同可能的实参）吃掉，剩下的才是属性名。
+            let mut cursor_text = rest.trim_start();
+            while let Some(inner) = cursor_text.strip_prefix('@') {
+                let inner_name: String = inner
                     .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '@')
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
                     .collect();
-                let property: String = rest[decorator.len()..]
-                    .trim_start()
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-                    .collect();
-                if !property.is_empty() {
-                    required.entry(struct_name).or_insert(property);
+                cursor_text = inner[inner_name.len()..].trim_start();
+                if let Some(paren) = cursor_text.strip_prefix('(') {
+                    if let Some(close) = paren.find(')') {
+                        cursor_text = paren[close + 1..].trim_start();
+                    }
                 }
+            }
+            let property: String = cursor_text
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                .collect();
+            if !property.is_empty() {
+                required.entry(struct_name).or_insert((property, code));
             }
         }
     }
@@ -11462,11 +11479,12 @@ fn required_not_initialized_violations(source: &str) -> Vec<(usize, String, Stri
         if !head.is_empty() && struct_names.contains(&head) {
             let after = &trimmed[head.len()..];
             if after.starts_with("()") {
-                if let Some(property) = required.get(&head) {
+                if let Some((property, code)) = required.get(&head) {
                     found.push((
                         offset + (line.len() - trimmed.len()),
                         head.clone(),
                         property.clone(),
+                        *code,
                     ));
                 }
             }
@@ -15027,18 +15045,22 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
-    for (at, name, property) in required_not_initialized_violations(source) {
-        let _ = &name;
+    for (at, name, property, code) in required_not_initialized_violations(source) {
         let (line, column) = position_of(source, at);
+        let message = if code == "10905316" {
+            format!("The property '{property}' in the custom component '{name}' is missing (mandatory to specify).")
+        } else {
+            format!(
+                "'@Require' decorated '{property}' must be initialized through the component constructor."
+            )
+        };
         out.push(Diagnostic {
             severity: "ERROR",
-            code: "10905359",
+            code,
             file: file.to_string(),
             line,
             column,
-            message: format!(
-                "'@Require' decorated '{property}' must be initialized through the component constructor."
-            ),
+            message,
         });
     }
     for (at, message) in v1_property_of_v2_violations(source) {
