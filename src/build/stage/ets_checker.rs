@@ -6654,6 +6654,10 @@ impl Checker<'_> {
         {
             return;
         }
+        // `@kit.*` 不在这里判定：KIT_TABLE 只装了带 `@kit.*.json` 配置的 kit，SDK 里真实存在
+        // 但没有配置文件的 kit（`@kit.ShareKit`）会被它判成不存在，`fixtures/configuration-page`
+        // 因此多出 10505001。要判就得看 `ets/kits/@kit.<Name>.d.ts` 是否存在，那是文件系统，
+        // 不属于这个纯文本 pass。
         if !request.starts_with("@kit.") && system_module_declared(request) == Some(false) {
             self.push(
                 "ERROR",
