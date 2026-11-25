@@ -177,6 +177,38 @@ pub(crate) fn set_resource_names(
         .unwrap_or_else(|e| e.into_inner()) = Some((table, rawfiles));
 }
 
+/// `@BuilderParam` 属性的初始化表达式：`(装饰器锚点, 初始值里被引用的名字)`。
+///
+/// 参考侧 `judgeBuilderParamAssignedByBuilder`（`process_component_member.js`）只看
+/// initializer 是不是 `@Builder` 函数名或 `@LocalBuilder` 方法名：裸标识符取它自己，
+/// `this.method` 这类属性访问取最后一段。没有 `=` 的声明不进这里。
+fn builder_param_initialisers(source: &str) -> Vec<(usize, String)> {
+    const TAG: &str = "@BuilderParam";
+    let mut found = Vec::new();
+    let mut from = 0usize;
+    while let Some(offset) = source[from..].find(TAG) {
+        let at = from + offset;
+        from = at + TAG.len();
+        let Some(semi) = source[from..].find(';') else {
+            break;
+        };
+        let decl = &source[from..from + semi];
+        let Some(eq) = decl.find('=') else {
+            continue;
+        };
+        // 从右往左取第一个非空段：就是初始值里最后被引用的那个名字。
+        let name: String = decl[eq + 1..]
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .find(|part| !part.is_empty())
+            .unwrap_or("")
+            .to_string();
+        if !name.is_empty() {
+            found.push((at, name));
+        }
+    }
+    found
+}
+
 /// `$r('app.<kind>.<name>')` / `$rawfile('<name>')` 的缺失诊断。
 ///
 /// 参考侧：`Unknown resource name 'not_exist'.`（10903329，锚点在字符串起始 6:15）、
@@ -1383,6 +1415,25 @@ pub(crate) fn check_with_declarations(
             // Its call stays in the page as `.styledColumn(100)`, and that is a style call, not an
             // attribute the component lacks.
             checker.style_names.insert(style.name.clone());
+        }
+        // `@BuilderParam` 只能由 `@Builder` 函数或 `@LocalBuilder` 方法初始化（10905101，实测
+        // `fixtures/builderparam-init` 6:3，锚点在装饰器、不在初始化表达式上）。参考侧
+        // `judgeBuilderParamAssignedByBuilder` 认两种写法：裸标识符，以及 `a.b` 属性访问取最后
+        // 一个名字；没写初始化表达式的一条都不判。
+        let mut builder_names: std::collections::HashSet<String> =
+            masked.builders.iter().cloned().collect();
+        builder_names.extend(masked.locals.iter().cloned());
+        for (at, name) in builder_param_initialisers(source) {
+            if !builder_names.contains(&name) {
+                checker.push(
+                    "ERROR",
+                    "10905101",
+                    at,
+                    "'@BuilderParam' property can only initialized by '@Builder' function or \
+                     '@LocalBuilder' method in struct."
+                        .to_string(),
+                );
+            }
         }
     }
     checker.visit_program(&parsed.program);

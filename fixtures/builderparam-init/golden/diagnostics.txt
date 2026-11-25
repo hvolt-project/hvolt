@@ -1,0 +1,1 @@
+ERROR 10905101 ets/pages/Index.ets:6:3 '@BuilderParam' property can only initialized by '@Builder' function or '@LocalBuilder' method in struct.
