@@ -98,6 +98,19 @@ fn mask(source: &str) -> Masked {
         }
         match name.text {
             "Extend" | "Styles" => {
+                // 一个 `function` 可以叠着两个装饰器（`@Extend(Text)` 下面是
+                // `@AnimatableExtend(Text)`）。这时本装饰器不做声明处理，只把自己抹掉：
+                // 留着的话 TS 不接受装饰函数声明，整个文件解析失败
+                // （`fixtures/extend-animatable-conflict` 实测 line 3 卡在 `function`）。
+                if tokens.get(after).is_some_and(|t| t.is_punct('@')) {
+                    edits.push((
+                        tokens[index].start,
+                        decorator_end,
+                        " ".repeat(decorator_end - tokens[index].start),
+                    ));
+                    index = after;
+                    continue;
+                }
                 let Some(function) = tokens.get(after) else {
                     index = after;
                     continue;
@@ -446,10 +459,21 @@ fn read_function<'a>(
     }
     let open = tokens.iter().skip(at + 2).find(|t| t.is_punct('('))?;
     let close = matching_delimiter(source, open.start)?;
-    let brace = tokens.iter().find(|t| t.start > close)?;
-    if !brace.is_punct('{') {
-        return None;
-    }
+    // `)` 与函数体之间可以有返回类型注解（`function f(x: number): void {}`）。原来只认紧跟
+    // 的 `{`，带返回类型的声明读不出来，`@AnimatableExtend` 因此整段不替换、留在源码里，
+    // 而 TS 不接受装饰函数声明，整个文件解析失败（`fixtures/extend-animatable-conflict`
+    // 实测卡在 `function` 这个 token）。碰到 `;`/`}` 说明越过了语句边界，仍然放弃。
+    let mut cursor = tokens.iter().position(|t| t.start > close)?;
+    let brace = loop {
+        let token = tokens.get(cursor)?;
+        if token.is_punct('{') {
+            break token;
+        }
+        if token.is_punct(';') || token.is_punct('}') {
+            return None;
+        }
+        cursor += 1;
+    };
     let body_end = matching_delimiter(source, brace.start)?;
     let params_text = source[open.end..close].trim().to_string();
     let body = &source[brace.end..body_end];

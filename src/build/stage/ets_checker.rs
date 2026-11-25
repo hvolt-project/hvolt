@@ -10148,49 +10148,115 @@ fn global_function_decorator_violations(source: &str) -> Vec<(usize, &'static st
         "Concurrent",
         "Sendable",
     ];
+    const SIX: &str = "A function can only be decorated by one of the '@AnimatableExtend', '@Builder', '@Extend', '@Styles', '@Concurrent' and '@Sendable'.";
     let mut found = Vec::new();
-    let mut from = 0usize;
-    while let Some(at) = source[from..].find('@') {
-        let start = from + at;
-        let rest = &source[start + 1..];
-        let name_len = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-            .count();
-        if name_len == 0 {
-            from = start + 1;
-            continue;
+    for (at, names) in function_decorator_blocks(source) {
+        // 参考侧 `validate_ui_syntax.js`：一个函数只能带这六个装饰器中的一个，超过一个或带上
+        // `@LocalBuilder` 都报 10905117，锚点是第一个装饰器的 `@`
+        // （`fixtures/extend-animatable-conflict` 1:1）。
+        if names.len() > 1 || names.iter().any(|n| n == "LocalBuilder") {
+            found.push((at, "10905117", SIX.to_string()));
         }
-        let name = &rest[..name_len];
-        // Past an optional argument list, the next word decides whether this decorates a function.
-        let mut after = rest[name_len..].trim_start();
-        if let Some(inner) = after.strip_prefix('(') {
-            if let Some(close) = inner.find(')') {
-                after = inner[close + 1..].trim_start();
-            }
-        }
-        if !after.starts_with("function") {
-            from = start + 1;
-            continue;
-        }
-        if !ALLOWED.contains(&name) {
+        // `@Extend` 与 `@AnimatableExtend` 不能同时出现在一个函数上（10905111，同一锚点）。
+        if names.iter().any(|n| n == "Extend") && names.iter().any(|n| n == "AnimatableExtend") {
             found.push((
-                start,
-                "10905117",
-                "A function can only be decorated by one of the '@AnimatableExtend', '@Builder', '@Extend', '@Styles', '@Concurrent' and '@Sendable'."
+                at,
+                "10905111",
+                "The function can not be decorated by '@Extend' and '@AnimatableExtend' at the same time."
                     .to_string(),
             ));
         }
-        if name == "LocalBuilder" {
+        // 不在那六个里的装饰器同样只报 10905117（改动前就是这个行为）。
+        if names.iter().any(|n| !ALLOWED.contains(&n.as_str())) {
+            found.push((at, "10905117", SIX.to_string()));
+        }
+    }
+    // `@LocalBuilder` 标在自由函数上（原有 10905115，加在它自己的锚点上）。
+    let mut from = 0usize;
+    while let Some(at) = source[from..].find("@LocalBuilder") {
+        let start = from + at;
+        from = start + 1;
+        let after = source[start + "@LocalBuilder".len()..].trim_start();
+        if after.starts_with("function") {
             found.push((
                 start,
                 "10905115",
                 "'@LocalBuilder' can only decorate method.".to_string(),
             ));
         }
-        from = start + 1 + name_len;
     }
+    found.sort_by_key(|(at, code, _)| (*at, *code));
+    found.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
     found
+}
+
+/// 一个 `function` 声明前面那一串装饰器：`(第一个装饰器的锚点, 装饰器名列表)`。
+///
+/// 装饰器之间允许换行与参数列表：`@Extend(Text)\n@AnimatableExtend(Text)\nfunction f()`
+/// 算一个块，三个名字都进列表。
+fn function_decorator_blocks(source: &str) -> Vec<(usize, Vec<String>)> {
+    let bytes = source.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'@' {
+            i += 1;
+            continue;
+        }
+        let block_start = i;
+        let mut names: Vec<String> = Vec::new();
+        let mut j = i;
+        loop {
+            if j >= bytes.len() || bytes[j] != b'@' {
+                break;
+            }
+            let mut k = j + 1;
+            while k < bytes.len()
+                && (bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_' || bytes[k] == b'$')
+            {
+                k += 1;
+            }
+            if k == j + 1 {
+                break;
+            }
+            names.push(source[j + 1..k].to_string());
+            let mut m = k;
+            while m < bytes.len() && (bytes[m] as char).is_whitespace() {
+                m += 1;
+            }
+            if m < bytes.len() && bytes[m] == b'(' {
+                let mut depth = 0usize;
+                while m < bytes.len() {
+                    match bytes[m] {
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                m += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    m += 1;
+                }
+            }
+            while m < bytes.len() && (bytes[m] as char).is_whitespace() {
+                m += 1;
+            }
+            if m < bytes.len() && bytes[m] == b'@' {
+                j = m;
+                continue;
+            }
+            if source[m..].starts_with("function") {
+                out.push((block_start, names.clone()));
+            }
+            j = m;
+            break;
+        }
+        i = j.max(block_start + 1);
+    }
+    out
 }
 
 thread_local! {
