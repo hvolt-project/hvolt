@@ -1549,10 +1549,10 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
-        for (at, name, property, decorator) in forbidden_initialization_violations(source) {
+        for (at, name, property, decorator, code) in forbidden_initialization_violations(source) {
             checker.push(
                 "ERROR",
-                "10905317",
+                code,
                 at,
                 format!(
                     "The '@{decorator}' property '{property}' in the custom component '{name}' cannot be initialized here (forbidden to specify)."
@@ -11424,12 +11424,16 @@ fn v2_decorator_on_method_violations(source: &str) -> Vec<(usize, String)> {
 ///
 /// 实测 `fixtures/child-consume-passed` 19:28：`ConsumeChildPassed({ consumed: 1 })`
 /// 里 `consumed` 是子组件的 `@Consume`，锚在构造调用里那个属性名上。
-fn forbidden_initialization_violations(source: &str) -> Vec<(usize, String, String, String)> {
-    const FORBIDDEN: [&str; 3] = ["Consume", "LocalStorageProp", "LocalStorageLink"];
+fn forbidden_initialization_violations(
+    source: &str,
+) -> Vec<(usize, String, String, String, &'static str)> {
+    // @Consume 一族是 10905317；@Local 是 V2 的 10905324，措辞相同、码不同
+    // （实测 fixtures/v2-local-passed-from-parent 19:26）。
+    const FORBIDDEN: [&str; 4] = ["Consume", "LocalStorageProp", "LocalStorageLink", "Local"];
     let masked = mask_literals(source);
     let lines: Vec<&str> = masked.split('\n').collect();
     // struct 名 -> (属性名, 装饰器名)
-    let mut forbidden: std::collections::HashMap<String, (String, String)> =
+    let mut forbidden: std::collections::HashMap<String, (String, String, &'static str)> =
         std::collections::HashMap::new();
     let mut struct_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut current: Option<String> = None;
@@ -11469,9 +11473,14 @@ fn forbidden_initialization_violations(source: &str) -> Vec<(usize, String, Stri
                 .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
                 .collect();
             if !property.is_empty() {
+                let code = if tag == "Local" {
+                    "10905324"
+                } else {
+                    "10905317"
+                };
                 forbidden
                     .entry(struct_name)
-                    .or_insert((property, tag.to_string()));
+                    .or_insert((property, tag.to_string(), code));
             }
         }
     }
@@ -11486,7 +11495,7 @@ fn forbidden_initialization_violations(source: &str) -> Vec<(usize, String, Stri
         if !head.is_empty() && struct_names.contains(&head) {
             let after = &trimmed[head.len()..];
             if let Some(args) = after.strip_prefix("({") {
-                if let Some((property, decorator)) = forbidden.get(&head) {
+                if let Some((property, decorator, code)) = forbidden.get(&head) {
                     // 构造调用的属性列表里出现过这个名字才报。
                     let needle = format!("{property}:");
                     if let Some(at) = args.find(needle.as_str()) {
@@ -11496,6 +11505,7 @@ fn forbidden_initialization_violations(source: &str) -> Vec<(usize, String, Stri
                             head.clone(),
                             property.clone(),
                             decorator.clone(),
+                            *code,
                         ));
                     }
                 }
@@ -15141,11 +15151,11 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
-    for (at, name, property, decorator) in forbidden_initialization_violations(source) {
+    for (at, name, property, decorator, code) in forbidden_initialization_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {
             severity: "ERROR",
-            code: "10905317",
+            code,
             file: file.to_string(),
             line,
             column,

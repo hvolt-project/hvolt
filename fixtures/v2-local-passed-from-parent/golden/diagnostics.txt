@@ -1,0 +1,1 @@
+ERROR 10905324 ets/pages/Index.ets:19:26 The '@Local' property 'local' in the custom component 'LocalChildPassed' cannot be initialized here (forbidden to specify).
