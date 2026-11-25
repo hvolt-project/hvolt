@@ -177,6 +177,31 @@ pub(crate) fn set_resource_names(
         .unwrap_or_else(|e| e.into_inner()) = Some((table, rawfiles));
 }
 
+/// `@LocalBuilder` 标在 static 方法上的锚点（10905104）。
+///
+/// 参考侧 `checkDecoratorMethod`（`process_component_class.js`）在装饰器与方法头之间找
+/// `static`：`@LocalBuilder` 下面跟 `static helper()` 就是这个形状。锚点是装饰器的 `@`，
+/// 实测 `fixtures/static-localbuilder` 4:3。
+fn static_local_builder_violations(source: &str) -> Vec<usize> {
+    const TAG: &str = "@LocalBuilder";
+    let mut found = Vec::new();
+    let mut from = 0usize;
+    while let Some(offset) = source[from..].find(TAG) {
+        let at = from + offset;
+        from = at + TAG.len();
+        let rest = &source[from..];
+        // 方法头到第一个 `(` 为止；中间出现 `static` 就是被标在静态方法上。
+        let head = &rest[..rest.find('(').unwrap_or(rest.len())];
+        if head
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .any(|word| word == "static")
+        {
+            found.push(at);
+        }
+    }
+    found
+}
+
 /// `struct X extends Base` / `struct X implements I` 的锚点（10905212）。
 ///
 /// 参考侧在 struct 名结束的位置报，实测 `fixtures/struct-inherit` 7:21 —— `StructInherit`
@@ -1480,6 +1505,17 @@ pub(crate) fn check_with_declarations(
                 "10905212",
                 at,
                 "Structs are not allowed to inherit from classes or implement interfaces."
+                    .to_string(),
+            );
+        }
+        // `@LocalBuilder` 不能标在 static 方法上（10905104，实测 `fixtures/static-localbuilder`
+        // 4:3，锚点在装饰器的 `@`）。
+        for at in static_local_builder_violations(source) {
+            checker.push(
+                "ERROR",
+                "10905104",
+                at,
+                "Static methods in custom components cannot be decorated by '@LocalBuilder'."
                     .to_string(),
             );
         }
