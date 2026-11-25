@@ -9018,6 +9018,73 @@ impl<'a> Visit<'a> for Checker<'_> {
                 let ClassElement::MethodDefinition(method) = element else {
                     continue;
                 };
+                // 方法与成员一样，不能叠多个内建装饰器（10905121，锚在第一个装饰器的 @，
+                // 实测 fixtures/method-two-decorators 4:3 的 @Builder @Styles）。
+                // 多个状态装饰器的情形归 10905302，两者不重叠。
+                if self.lints && method.decorators.len() > 1 {
+                    const BUILTIN: [&str; 20] = [
+                        "Builder",
+                        "Styles",
+                        "BuilderParam",
+                        "LocalBuilder",
+                        "Extend",
+                        "AnimatableExtend",
+                        "Watch",
+                        "Track",
+                        "Require",
+                        "State",
+                        "Prop",
+                        "Link",
+                        "Provide",
+                        "Consume",
+                        "ObjectLink",
+                        "StorageLink",
+                        "StorageProp",
+                        "LocalStorageLink",
+                        "LocalStorageProp",
+                        "Computed",
+                    ];
+                    let names: Vec<&str> = method
+                        .decorators
+                        .iter()
+                        .filter_map(|decorator| match &decorator.expression {
+                            Expression::Identifier(name) => Some(name.name.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    let all_builtin =
+                        !names.is_empty() && names.iter().all(|name| BUILTIN.contains(name));
+                    let states = names
+                        .iter()
+                        .filter(|name| {
+                            matches!(
+                                **name,
+                                "State"
+                                    | "Prop"
+                                    | "Link"
+                                    | "Provide"
+                                    | "Consume"
+                                    | "ObjectLink"
+                                    | "StorageLink"
+                                    | "StorageProp"
+                                    | "LocalStorageLink"
+                                    | "LocalStorageProp"
+                            )
+                        })
+                        .count();
+                    if all_builtin && states < 2 {
+                        if let Some(first) = method.decorators.first() {
+                            self.push(
+                                "ERROR",
+                                "10905121",
+                                // 锚在装饰器的 @，不是名字的第一个字母（实测 4:3）。
+                                first.span.start as usize,
+                                "The member property or method can not be decorated by multiple built-in decorators."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                }
                 let is_builder = method.decorators.iter().any(|decorator| {
                     matches!(
                         &decorator.expression,
