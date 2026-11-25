@@ -1526,6 +1526,9 @@ pub(crate) fn check_with_declarations(
         for (offset, code, message) in global_function_decorator_violations(source) {
             checker.push("ERROR", code, offset, message);
         }
+        for (at, code, message) in observed_heritage_violations(source) {
+            checker.push("ERROR", code, at, message);
+        }
         // `@Extend` 的参数个数（10905108）。
         for at in extend_argument_count_violations(source) {
             checker.push(
@@ -11005,6 +11008,83 @@ fn text_number_arguments(source: &str) -> Vec<usize> {
     found
 }
 
+/// 带 `@Observed` / `@ObservedV2` 的类声明：`(装饰器锚点, 类名, 父类名, 是否 V2)`。
+fn observed_class_heritage(source: &str) -> Vec<(usize, String, Option<String>, bool)> {
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(at) = source[from..].find('@') {
+        let start = from + at;
+        from = start + 1;
+        let rest = &source[start + 1..];
+        let (is_v2, name_len) = if rest.starts_with("ObservedV2") {
+            (true, "ObservedV2".len())
+        } else if rest.starts_with("Observed") {
+            (false, "Observed".len())
+        } else {
+            continue;
+        };
+        let after = source[start + 1 + name_len..].trim_start();
+        let Some(body) = after.strip_prefix("class ") else {
+            continue;
+        };
+        let name: String = body
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        let tail = body[name.len()..].trim_start();
+        let parent = tail.strip_prefix("extends ").map(|rest| {
+            rest.chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+                .collect::<String>()
+        });
+        out.push((start, name, parent, is_v2));
+    }
+    out
+}
+
+/// `@Observed` 与 `@ObservedV2` 两个方向都不能互相继承（10905224 / 10905225）。
+///
+/// 参考侧两条，锚都在子类自己的装饰器上（实测 `fixtures/observed-inherit-v2` 6:1）。
+fn observed_heritage_violations(source: &str) -> Vec<(usize, &'static str, String)> {
+    let classes = observed_class_heritage(source);
+    let v2: std::collections::HashSet<&str> = classes
+        .iter()
+        .filter(|(_, _, _, is_v2)| *is_v2)
+        .map(|(_, name, _, _)| name.as_str())
+        .collect();
+    let v1: std::collections::HashSet<&str> = classes
+        .iter()
+        .filter(|(_, _, _, is_v2)| !*is_v2)
+        .map(|(_, name, _, _)| name.as_str())
+        .collect();
+    let mut found = Vec::new();
+    for (at, _, parent, is_v2) in &classes {
+        let Some(parent) = parent else {
+            continue;
+        };
+        if !*is_v2 && v2.contains(parent.as_str()) {
+            found.push((
+                *at,
+                "10905224",
+                "A class decorated by '@Observed' cannot inherit from a class decorated by '@ObservedV2'."
+                    .to_string(),
+            ));
+        }
+        if *is_v2 && v1.contains(parent.as_str()) {
+            found.push((
+                *at,
+                "10905225",
+                "A class decorated by '@ObservedV2' cannot inherit from a class decorated by '@Observed'."
+                    .to_string(),
+            ));
+        }
+    }
+    found
+}
+
 /// `@Extend` 的参数必须恰好一个（10905108）。
 ///
 /// 参考侧 `CHECK_EXTEND_DECORATORS.includes(name) && 1 !== arguments.length` 报
@@ -13450,6 +13530,17 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, code, message) in observed_heritage_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code,
+            file: file.to_string(),
+            line,
+            column,
+            message,
+        });
+    }
     for at in extend_argument_count_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {
