@@ -1,0 +1,1 @@
+ERROR 10905221 ets/pages/Index.ets:6:7 When the component 'Toggle' set 'type' as 'Button', it can only have a single child component.

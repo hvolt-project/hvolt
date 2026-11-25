@@ -11424,8 +11424,25 @@ fn child_count_violations(source: &str) -> Vec<(usize, &'static str, String)> {
             continue;
         }
         let start = offset + (line.len() - trimmed.len());
-        let atomic = ATOMIC_COMPONENTS.contains(&name);
-        let single = SINGLE_CHILD_COMPONENTS.contains(&name);
+        // Toggle 带参时按参数改判（实测 fixtures/toggle-switch-one-child 的 10905223 与
+        // fixtures/toggle-button-two-children 的 10905221，锚都在 6:7）。
+        let toggle_kind: Option<String> = if name == "Toggle" {
+            trimmed
+                .find("ToggleType.")
+                .map(|at| {
+                    trimmed[at + "ToggleType.".len()..]
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                })
+                .filter(|kind| !kind.is_empty())
+        } else {
+            None
+        };
+        let atomic = ATOMIC_COMPONENTS.contains(&name)
+            || matches!(toggle_kind.as_deref(), Some("Switch") | Some("Checkbox"));
+        let single = SINGLE_CHILD_COMPONENTS.contains(&name)
+            || matches!(toggle_kind.as_deref(), Some("Button"));
         if !atomic && !single {
             offset += line.len() + 1;
             continue;
@@ -11459,17 +11476,33 @@ fn child_count_violations(source: &str) -> Vec<(usize, &'static str, String)> {
             cursor += 1;
         }
         if atomic && children > 0 {
-            found.push((
-                start,
-                "10905222",
-                format!("The component '{name}' can't have any child."),
-            ));
+            let (code, message) = match toggle_kind.as_deref() {
+                Some(kind) => (
+                    "10905223",
+                    format!(
+                        "When the component '{name}' set 'type' as '{kind}', it can't have any child."
+                    ),
+                ),
+                None => (
+                    "10905222",
+                    format!("The component '{name}' can't have any child."),
+                ),
+            };
+            found.push((start, code, message));
         } else if single && children > 1 {
-            found.push((
-                start,
-                "10905220",
-                format!("The '{name}' component can have only one child component."),
-            ));
+            let (code, message) = match toggle_kind.as_deref() {
+                Some(kind) => (
+                    "10905221",
+                    format!(
+                        "When the component '{name}' set 'type' as '{kind}', it can only have a single child component."
+                    ),
+                ),
+                None => (
+                    "10905220",
+                    format!("The '{name}' component can have only one child component."),
+                ),
+            };
+            found.push((start, code, message));
         }
         offset += line.len() + 1;
     }
