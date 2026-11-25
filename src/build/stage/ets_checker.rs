@@ -1549,6 +1549,16 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for (at, name, property, decorator) in forbidden_initialization_violations(source) {
+            checker.push(
+                "ERROR",
+                "10905317",
+                at,
+                format!(
+                    "The '@{decorator}' property '{property}' in the custom component '{name}' cannot be initialized here (forbidden to specify)."
+                ),
+            );
+        }
         for (at, name, property, code) in required_not_initialized_violations(source) {
             let message = if code == "10905316" {
                 format!("The property '{property}' in the custom component '{name}' is missing (mandatory to specify).")
@@ -11410,6 +11420,92 @@ fn v2_decorator_on_method_violations(source: &str) -> Vec<(usize, String)> {
     found
 }
 
+/// 父组件给子组件的 `@Consume` 这类属性传了值（10905317）。
+///
+/// 实测 `fixtures/child-consume-passed` 19:28：`ConsumeChildPassed({ consumed: 1 })`
+/// 里 `consumed` 是子组件的 `@Consume`，锚在构造调用里那个属性名上。
+fn forbidden_initialization_violations(source: &str) -> Vec<(usize, String, String, String)> {
+    const FORBIDDEN: [&str; 3] = ["Consume", "LocalStorageProp", "LocalStorageLink"];
+    let masked = mask_literals(source);
+    let lines: Vec<&str> = masked.split('\n').collect();
+    // struct 名 -> (属性名, 装饰器名)
+    let mut forbidden: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    let mut struct_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut current: Option<String> = None;
+    for line in &lines {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("struct ") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            struct_names.insert(name.clone());
+            current = Some(name);
+        }
+        for tag in FORBIDDEN {
+            let needle = format!("@{tag}");
+            let Some(rest) = trimmed.strip_prefix(needle.as_str()) else {
+                continue;
+            };
+            let Some(struct_name) = current.clone() else {
+                continue;
+            };
+            let mut cursor_text = rest.trim_start();
+            while let Some(inner) = cursor_text.strip_prefix('@') {
+                let inner_name: String = inner
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                cursor_text = inner[inner_name.len()..].trim_start();
+                if let Some(paren) = cursor_text.strip_prefix('(') {
+                    if let Some(close) = paren.find(')') {
+                        cursor_text = paren[close + 1..].trim_start();
+                    }
+                }
+            }
+            let property: String = cursor_text
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                .collect();
+            if !property.is_empty() {
+                forbidden
+                    .entry(struct_name)
+                    .or_insert((property, tag.to_string()));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    for line in &lines {
+        let trimmed = line.trim_start();
+        let head: String = trimmed
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !head.is_empty() && struct_names.contains(&head) {
+            let after = &trimmed[head.len()..];
+            if let Some(args) = after.strip_prefix("({") {
+                if let Some((property, decorator)) = forbidden.get(&head) {
+                    // 构造调用的属性列表里出现过这个名字才报。
+                    let needle = format!("{property}:");
+                    if let Some(at) = args.find(needle.as_str()) {
+                        let base = line.len() - trimmed.len() + head.len() + 2 + at;
+                        found.push((
+                            offset + base,
+                            head.clone(),
+                            property.clone(),
+                            decorator.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        offset += line.len() + 1;
+    }
+    found
+}
+
 /// 子组件的 `@Require` 属性没有被父组件通过构造器初始化（10905359）。
 ///
 /// 实测 `fixtures/child-required-not-passed` 17:7：`RequiredChild()` 没传
@@ -15045,6 +15141,19 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, name, property, decorator) in forbidden_initialization_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code: "10905317",
+            file: file.to_string(),
+            line,
+            column,
+            message: format!(
+                "The '@{decorator}' property '{property}' in the custom component '{name}' cannot be initialized here (forbidden to specify)."
+            ),
+        });
+    }
     for (at, name, property, code) in required_not_initialized_violations(source) {
         let (line, column) = position_of(source, at);
         let message = if code == "10905316" {

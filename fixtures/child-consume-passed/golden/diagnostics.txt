@@ -1,0 +1,1 @@
+ERROR 10905317 ets/pages/Index.ets:19:28 The '@Consume' property 'consumed' in the custom component 'ConsumeChildPassed' cannot be initialized here (forbidden to specify).
