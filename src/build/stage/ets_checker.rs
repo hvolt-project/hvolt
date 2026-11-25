@@ -213,12 +213,36 @@ fn missing_resource_refs(source: &str) -> Vec<(usize, &'static str, String)> {
             continue;
         }
         let resource_at = start + 3 + (after.len() - after.trim_start().len());
-        let Some(rest) = value.strip_prefix("app.") else {
+        // 参考侧 `resourceCheck`（`validate_ui_syntax.js`）按 source -> type -> name 三层判，
+        // 哪一层先缺就报哪一层的码：`$r('nosource.string.x')` 报 10903331、`$r('app.notatype.x')`
+        // 报 10903330、只有 source 与 type 都在表里时才轮到 10903329
+        // （`fixtures/resource-unknown-type` 的实跑 golden 就是这两条）。
+        let Some((source_name, rest)) = value.split_once('.') else {
             continue;
         };
+        // `sys` 资源来自 SDK，hvolt 没有它的名字表，与改动前一样不判。
+        if source_name == "sys" {
+            continue;
+        }
+        if source_name != "app" {
+            found.push((
+                resource_at,
+                "10903331",
+                format!("Unknown resource source '{source_name}'."),
+            ));
+            continue;
+        }
         let Some((kind, name)) = rest.split_once('.') else {
             continue;
         };
+        if !names.iter().any(|(k, _)| k == kind) {
+            found.push((
+                resource_at,
+                "10903330",
+                format!("Unknown resource type '{kind}'."),
+            ));
+            continue;
+        }
         if names.contains(&(kind.to_string(), name.to_string())) {
             continue;
         }

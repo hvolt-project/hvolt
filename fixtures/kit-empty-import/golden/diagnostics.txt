@@ -1,0 +1,1 @@
+ERROR 10311008 ets/pages/Index.ets:1:1 Can not use empty import(side-effect import) statement with Kit '@kit.ArkUI'.

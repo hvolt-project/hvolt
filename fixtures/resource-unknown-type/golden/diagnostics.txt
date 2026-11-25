@@ -1,0 +1,2 @@
+ERROR 10903330 ets/pages/Index.ets:6:15 Unknown resource type 'notatype'.
+ERROR 10903331 ets/pages/Index.ets:7:15 Unknown resource source 'nosource'.
