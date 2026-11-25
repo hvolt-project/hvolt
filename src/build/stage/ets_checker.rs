@@ -11426,7 +11426,11 @@ fn member_multi_decorator_violations(
         if head_after.starts_with('(') {
             continue;
         }
-        let has_type = head_after.starts_with(':');
+        // 可选属性写成 `opt?: number` —— `?` 后面才是类型注解，不能拿 `?` 当「没有类型」。
+        let head_unopt = head_after
+            .strip_prefix('?')
+            .map_or(head_after, |rest| rest.trim_start());
+        let has_type = head_unopt.starts_with(':');
         let declaration_end = after_property.split(';').next().unwrap_or(&after_property);
         let has_initializer = declaration_end.contains('=');
         // 裸 `@Watch`：成员只挂了它一个（10905310，锚在属性名）。
@@ -11437,6 +11441,30 @@ fn member_multi_decorator_violations(
                 "10905310",
                 format!("Regular variable '{property}' can not be decorated with '@Watch'."),
             ));
+        }
+        // V1 的成员属性也必须写类型（10905305，锚在属性名，实测 fixtures/prop-no-type 4:10：
+        // `@State value = 0;` 没有 `:` 注解）。
+        {
+            const V1_FOR_TYPE: [&str; 10] = [
+                "State",
+                "Prop",
+                "Link",
+                "Provide",
+                "Consume",
+                "ObjectLink",
+                "StorageLink",
+                "StorageProp",
+                "LocalStorageLink",
+                "LocalStorageProp",
+            ];
+            if names.iter().any(|n| V1_FOR_TYPE.contains(&n.as_str())) && !has_type {
+                found.push((
+                    at,
+                    "ERROR",
+                    "10905305",
+                    format!("The property '{property}' must specify a type."),
+                ));
+            }
         }
         // 内建装饰器与自定义（V2）装饰器不能叠在同一个成员上（10905312，锚在第一个装饰器的 @，
         // 实测 fixtures/member-multi-builtin 4:3：@State @Local value）。
