@@ -8986,6 +8986,40 @@ impl<'a> Visit<'a> for Checker<'_> {
                 .id
                 .as_ref()
                 .is_some_and(|id| self.structs.contains(id.name.as_str()));
+        // @Builder 的方法体里只能写 UI 语法（10905209，锚在语句开头，实测
+        // fixtures/builder-dollar-ref 6:5 的 let）。这里走 AST 的 FunctionBody，
+        // 纯文本 pass 无法判定方法体的边界。
+        if self.lints && declared_as_struct {
+            for element in &class.body.body {
+                let ClassElement::MethodDefinition(method) = element else {
+                    continue;
+                };
+                let is_builder = method.decorators.iter().any(|decorator| {
+                    matches!(
+                        &decorator.expression,
+                        Expression::Identifier(name) if name.name.as_str() == "Builder"
+                    )
+                });
+                if !is_builder {
+                    continue;
+                }
+                let Some(body) = &method.value.body else {
+                    continue;
+                };
+                for statement in &body.statements {
+                    let oxc_ast::ast::Statement::VariableDeclaration(declaration) = statement
+                    else {
+                        continue;
+                    };
+                    self.push(
+                        "ERROR",
+                        "10905209",
+                        declaration.span.start as usize,
+                        "Only UI component syntax can be written here.".to_string(),
+                    );
+                }
+            }
+        }
         if self.lints && !component && !v2 && !declared_as_struct {
             // `10905337`: a state decorator belongs to a `struct`, and this class is not one
             // (measured 2:4 of `fixtures/ui-decorator-on-class`, at the decorator's name).
