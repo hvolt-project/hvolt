@@ -1,0 +1,1 @@
+ERROR 10311007 ets/pages/Index.ets:1:1 Namespace import or export of Kit is not supported currently.

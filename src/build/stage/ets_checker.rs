@@ -1548,6 +1548,14 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for at in kit_namespace_import_violations(source) {
+            checker.push(
+                "ERROR",
+                "10311007",
+                at,
+                "Namespace import or export of Kit is not supported currently.".to_string(),
+            );
+        }
         for at in concurrent_on_method_violations(source) {
             checker.push(
                 "ERROR",
@@ -11128,6 +11136,35 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
     Some(out)
 }
 
+/// Kit 的 namespace 导入不被支持（10311007）。
+///
+/// `import * as NS from '@kit.ArkUI'` 报
+/// `Namespace import or export of Kit is not supported currently.`，锚在 `import` 的 `i`
+/// （实测 `fixtures/kit-namespace` 1:1）。hvt 原来在重写 Kit 导入时直接把这个绑定丢掉、
+/// 不报任何东西。
+fn kit_namespace_import_violations(source: &str) -> Vec<usize> {
+    let masked = mask_literals(source);
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    // `mask_literals` 把字符串内容换成空格，所以「是不是 Kit」要用原文那一行判，
+    // 只有 import 形式从遮蔽后的行看（这样注释里的 `import * as` 不会命中）。
+    let raw_lines: Vec<&str> = source.split('\n').collect();
+    for (index, line) in masked.split('\n').enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("import * as ")
+            || trimmed.starts_with("import type * as ")
+            || trimmed.starts_with("export * as ")
+        {
+            let raw = raw_lines.get(index).copied().unwrap_or("");
+            if raw.contains("'@kit.") || raw.contains("\"@kit.") {
+                found.push(offset + (line.len() - trimmed.len()));
+            }
+        }
+        offset += line.len() + 1;
+    }
+    found
+}
+
 /// `@Concurrent` 只能挂在自由函数上（10905123）。
 ///
 /// 挂在类的方法上时报 `'@Concurrent' can not be used on method, please use it on function
@@ -14107,6 +14144,17 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for at in kit_namespace_import_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code: "10311007",
+            file: file.to_string(),
+            line,
+            column,
+            message: "Namespace import or export of Kit is not supported currently.".to_string(),
+        });
+    }
     for at in concurrent_on_method_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {
