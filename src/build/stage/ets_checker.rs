@@ -1549,6 +1549,9 @@ pub(crate) fn check_with_declarations(
         for (at, code, message) in observed_heritage_violations(source) {
             checker.push("ERROR", code, at, message);
         }
+        for (at, code, message) in track_trace_violations(source) {
+            checker.push("ERROR", code, at, message);
+        }
         for (at, code, message) in child_count_violations(source) {
             checker.push("ERROR", code, at, message);
         }
@@ -11315,6 +11318,61 @@ fn decorators_before(source: &str, at: usize) -> Option<Vec<(usize, String)>> {
     Some(out)
 }
 
+/// `@Track` / `@Trace` 只能装饰 `@ObservedV2` class 的成员。
+///
+/// 实测两条：用在 struct 里是 10905345（`fixtures/track-in-struct` 与
+/// `fixtures/trace-in-struct`，4:4）；用在不是 `@ObservedV2` 的 class 里是 10905343
+/// （`fixtures/observedv2-member-only` 的 8:4）。锚都在装饰器名的第一个字母。
+fn track_trace_violations(source: &str) -> Vec<(usize, &'static str, String)> {
+    let masked = mask_literals(source);
+    let mut found = Vec::new();
+    let mut offset = 0usize;
+    // 往上找最近的容器声明：true 是 struct，false 是 class。
+    let mut container: Option<(bool, usize)> = None;
+    for line in masked.split('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("struct ") {
+            container = Some((true, offset));
+        } else if trimmed.starts_with("class ") {
+            container = Some((false, offset));
+        }
+        for tag in ["@Track", "@Trace"] {
+            if !trimmed.starts_with(tag) {
+                continue;
+            }
+            let name_start = offset + (line.len() - trimmed.len()) + 1;
+            match container {
+                Some((true, _)) => found.push((
+                    name_start,
+                    "10905345",
+                    format!("The '{tag}' decorator can decorate only member variables of a class."),
+                )),
+                Some((false, container_start)) => {
+                    // 只有 @Trace 要求 @ObservedV2；@Track 在 @Observed class 里合法
+                    // （fixtures/track-on-observed-v1 的参考侧一条不报）。
+                    if tag != "@Trace" {
+                        continue;
+                    }
+                    let is_v2 = decorators_before(&masked, container_start)
+                        .is_some_and(|list| list.iter().any(|(_, name)| name == "ObservedV2"));
+                    if !is_v2 {
+                        found.push((
+                            name_start,
+                            "10905343",
+                            format!(
+                                "The '{tag}' can decorate only member 'variables' within a 'class' decorated with '@ObservedV2'."
+                            ),
+                        ));
+                    }
+                }
+                None => {}
+            }
+        }
+        offset += line.len() + 1;
+    }
+    found
+}
+
 /// 组件能带几个子组件。
 ///
 /// 两组名单直接取自参考侧 `component_map.js` 的 `AUTOMIC_COMPONENT`（55 个原子组件，
@@ -14711,6 +14769,17 @@ fn early_text_diagnostics(file: &str, source: &str) -> Vec<Diagnostic> {
     // 函数上的装饰器合法性：`check_with_declarations` 的常规尾段在「两个视图都解析失败」
     // 时到不了（`fixtures/extend-animatable-conflict` 实测入口进了、尾段一次没进），
     // 而这两条规则本身就是纯文本的，所以在这里补上。
+    for (at, code, message) in track_trace_violations(source) {
+        let (line, column) = position_of(source, at);
+        out.push(Diagnostic {
+            severity: "ERROR",
+            code,
+            file: file.to_string(),
+            line,
+            column,
+            message,
+        });
+    }
     for (at, code, message) in child_count_violations(source) {
         let (line, column) = position_of(source, at);
         out.push(Diagnostic {
