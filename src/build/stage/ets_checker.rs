@@ -459,6 +459,25 @@ fn known_components() -> std::collections::HashSet<String> {
     })
 }
 
+/// Every attribute name the SDK knows across all components, plus the common ones.
+///
+/// Used by 10905228: a struct may not be named like a built-in attribute.
+fn known_attributes() -> std::collections::HashSet<String> {
+    COMPONENT_ATTRIBUTES.with(|cell| {
+        let table = cell.borrow();
+        let Some(tables) = table.as_ref() else {
+            return std::collections::HashSet::new();
+        };
+        let mut names: std::collections::HashSet<String> = tables.common.clone();
+        for set in tables.attributes.values() {
+            for name in set {
+                names.insert(name.clone());
+            }
+        }
+        names
+    })
+}
+
 /// The parents a component may be nested in, when the SDK restricts them.
 fn component_parents(component: &str) -> Option<Vec<String>> {
     COMPONENT_ATTRIBUTES.with(|cell| {
@@ -11167,6 +11186,16 @@ fn declaration_decorator_violations(source: &str) -> Vec<(usize, &'static str, S
             continue;
         };
         let names: Vec<&str> = decorators.iter().map(|(_, n)| n.as_str()).collect();
+        // 10905228：struct 名不能与内建属性同名（锚在 `struct` 关键字之后，实测 2:7）。
+        if !name.is_empty() && known_attributes().contains(&name) {
+            found.push((
+                start + "struct".len(),
+                "10905228",
+                format!(
+                    "The struct '{name}' cannot have the same name as the built-in attribute '{name}'."
+                ),
+            ));
+        }
         if !name.is_empty()
             && names.contains(&"ComponentV2")
             && COMPONENT_ONLY.iter().any(|n| names.contains(n))
@@ -11233,6 +11262,7 @@ fn member_multi_decorator_violations(
     let mut found = Vec::new();
     let mut offset = 0usize;
     let mut is_entry = false;
+    let mut in_component_v2 = false;
     let mut struct_name = String::new();
     for line in source.lines() {
         let this_line = offset;
@@ -11248,6 +11278,8 @@ fn member_multi_decorator_violations(
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
                 .collect();
+            in_component_v2 = decorators_before(source, this_line)
+                .is_some_and(|list| list.iter().any(|(_, n)| n == "ComponentV2"));
             continue;
         }
         if !trimmed.starts_with('@') {
@@ -11336,6 +11368,19 @@ fn member_multi_decorator_violations(
                 "ERROR",
                 "10905310",
                 format!("Regular variable '{property}' can not be decorated with '@Watch'."),
+            ));
+        }
+        // V2 struct 里 `@Require` 只能配 `@Param` / `@BuilderParam`（10905325，锚在 `@Require` 的 `@`）。
+        if in_component_v2
+            && names.iter().any(|n| n == "Require")
+            && !names.iter().any(|n| n == "Param" || n == "BuilderParam")
+        {
+            found.push((
+                this_line + indent,
+                "ERROR",
+                "10905325",
+                "In a struct decorated with '@ComponentV2', '@Require' can only be used with '@Param' and '@BuilderParam'."
+                    .to_string(),
             ));
         }
         // `@Param` 没有默认值时必须同时是 `@Require`（10905327，锚在 `@Param` 的 `@`）。

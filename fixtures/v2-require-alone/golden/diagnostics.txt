@@ -1,0 +1,1 @@
+ERROR 10905325 ets/pages/Index.ets:3:3 In a struct decorated with '@ComponentV2', '@Require' can only be used with '@Param' and '@BuilderParam'.
