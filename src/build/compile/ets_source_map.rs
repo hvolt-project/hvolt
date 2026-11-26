@@ -212,12 +212,81 @@ pub(crate) fn plain_anchors(source: &str, content: &str) -> Vec<Anchor> {
             continue;
         }
         let source_line = source_lines[source_index];
+        // The line as a whole is one anchor; the tokens it shares with the source are the rest.
+        // A verbatim line keeps its tokens in order, so walking both sides and pairing equal
+        // tokens places each one without guessing.
+        anchors.extend(align_tokens(
+            line,
+            source_line,
+            generated_line,
+            source_index,
+        ));
+    }
+    anchors
+}
+
+fn align_tokens(
+    generated: &str,
+    source: &str,
+    generated_line: usize,
+    source_line: usize,
+) -> Vec<Anchor> {
+    fn tokens(text: &str) -> Vec<(usize, String)> {
+        let mut out = Vec::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut index = 0usize;
+        while index < chars.len() {
+            let ch = chars[index];
+            if ch.is_alphanumeric() || ch == '_' || ch == '$' {
+                let start = index;
+                while index < chars.len() {
+                    let c = chars[index];
+                    if c.is_alphanumeric() || c == '_' || c == '$' {
+                        index += 1;
+                    } else {
+                        break;
+                    }
+                }
+                out.push((start, chars[start..index].iter().collect()));
+            } else {
+                // Punctuation is not a mapping target: the reference records the identifiers and
+                // literals a line is built from, and pairing braces and commas as well overshot
+                // the reference (EntryAbility: 280 segments against 216).
+                index += 1;
+            }
+        }
+        out
+    }
+    let generated_tokens = tokens(generated);
+    let source_tokens = tokens(source);
+    let mut anchors = Vec::new();
+    let mut cursor = 0usize;
+    for (generated_column, token) in generated_tokens {
+        let Some(offset) = source_tokens[cursor..]
+            .iter()
+            .position(|(_, candidate)| candidate == &token)
+        else {
+            break;
+        };
+        let (source_column, _) = source_tokens[cursor + offset];
+        // Start and end: the reference records both edges of an identifier, which is why its
+        // segment count is close to twice the number of identifiers.
         anchors.push(Anchor {
             generated_line,
-            generated_column: line.chars().count() - line.trim_start().chars().count(),
-            source_line: source_index,
-            source_column: source_line.chars().count() - source_line.trim_start().chars().count(),
+            generated_column,
+            source_line,
+            source_column,
         });
+        let width = token.chars().count();
+        if width > 1 {
+            anchors.push(Anchor {
+                generated_line,
+                generated_column: generated_column + width,
+                source_line,
+                source_column: source_column + width,
+            });
+        }
+        cursor += offset + 1;
     }
     anchors
 }
@@ -529,8 +598,15 @@ mod tests {
         let source = "const a = 1;\nconst b = 2;\nreturn x;\n}\nreturn x;\n";
         let content = "    const a = 1;\n    const b = 2;\n    return x;\n";
         let anchors = plain_anchors(source, content);
-        // `return x;` appears twice in the source, so it is ambiguous and not mapped.
-        assert_eq!(anchors.len(), 2);
+        // Each mapped line contributes one anchor per identifier it shares with the source.
+        let lines: Vec<usize> = anchors.iter().map(|anchor| anchor.source_line).collect();
+        assert!(
+            lines.iter().all(|line| *line <= 1),
+            "`return x;` appears twice in the source, so it is ambiguous and not mapped: {lines:?}"
+        );
+        assert!(!lines.is_empty());
+        // The first identifier of the first line: `const` sits at column 4 of the generated line
+        // and column 0 of the source.
         assert_eq!(anchors[0].generated_line, 0);
         assert_eq!(anchors[0].generated_column, 4);
         assert_eq!(anchors[0].source_line, 0);

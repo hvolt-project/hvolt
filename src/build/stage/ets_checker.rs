@@ -418,7 +418,14 @@ fn primitive_has_member(kind: &str, member: &str) -> Option<bool> {
     PRIMITIVE_MEMBERS.with(|cell| {
         let table = cell.borrow();
         let table = table.as_ref()?;
-        Some(table.get(kind)?.contains(member))
+        let set = table.get(kind)?;
+        // An empty set means the library declared the type but nothing was extracted from it.
+        // That is missing information, not a type with no members, and reporting every member
+        // read against it turns a gap in this table into a compile error on sound code.
+        if set.is_empty() {
+            return None;
+        }
+        Some(set.contains(member))
     })
 }
 
@@ -569,7 +576,14 @@ fn system_member_reads(
     imports: &std::collections::HashMap<String, String>,
 ) -> Vec<(usize, String)> {
     let mut found = Vec::new();
+    // A parameter of the same name shadows the import, and this scan has no scope to tell them
+    // apart: `import data from '@ohos.telephony.data'` next to a callback parameter `data` turned
+    // that parameter's `data.length` into a module-member read.
+    let shadowed = parameter_names(source);
     for (local, request) in imports {
+        if shadowed.contains(local) {
+            continue;
+        }
         let needle = format!("{local}.");
         let mut from = 0usize;
         while let Some(at) = source[from..].find(&needle) {
@@ -626,7 +640,10 @@ fn system_member_reads(
             }
             found.push((
                 start + needle.len(),
-                format!("Property '{member}' does not exist on type 'typeof {local}'."),
+                trace_rule(
+                    "L636",
+                    format!("Property '{member}' does not exist on type 'typeof {local}'."),
+                ),
             ));
         }
     }
@@ -910,6 +927,9 @@ fn text_field_member_reads(
         let Some(members) = member_types.get(&spelling) else {
             continue;
         };
+        if members.is_empty() {
+            continue;
+        }
         let needle = format!("this.{field}.");
         let mut from = 0usize;
         while let Some(at) = source[from..].find(&needle) {
@@ -932,7 +952,10 @@ fn text_field_member_reads(
             }
             found.push((
                 from,
-                format!("Property '{member}' does not exist on type '{spelling}'."),
+                trace_rule(
+                    "L945",
+                    format!("Property '{member}' does not exist on type '{spelling}'."),
+                ),
             ));
         }
     }
@@ -1462,6 +1485,7 @@ pub(crate) fn check_with_declarations(
         arrow_depth: 0,
         method_depth: 0,
         default_system_imports: std::collections::HashMap::new(),
+        shadowed_imports: parameter_names(source),
         standalone_this_lines: std::collections::HashSet::new(),
         declarations: declarations.to_vec(),
     };
@@ -2200,9 +2224,9 @@ pub(crate) fn check_with_declarations(
                     "ERROR",
                     "10505001",
                     at,
-                    format!(
+                    trace_rule("L2213", format!(
                         "Property 'build' in type '{name}' is not assignable to the same property in base type 'CustomComponent'. Type '({args}) => void' is not assignable to type '() => void'."
-                    ),
+                    )),
                 );
                 checker.push(
                     "ERROR",
@@ -2603,7 +2627,12 @@ pub(crate) fn check_with_declarations(
                                 "ERROR",
                                 "10505001",
                                 this_line + indent + dot_at + 1,
-                                format!("Property '{property}' does not exist on type 'Object'."),
+                                trace_rule(
+                                    "L2616",
+                                    format!(
+                                        "Property '{property}' does not exist on type 'Object'."
+                                    ),
+                                ),
                             );
                         }
                     }
@@ -2928,10 +2957,10 @@ pub(crate) fn check_with_declarations(
                             "ERROR",
                             "10505001",
                             this_line + extra_at,
-                            format!(
+                            trace_rule("L2941", format!(
                                 "Type '{{ {}; }}' is not assignable to type '{declared}'. Object literal may only specify known properties, and '{unknown}' does not exist in type '{declared}'.",
                                 shape.join("; ")
-                            ),
+                            )),
                         );
                     }
                 }
@@ -4396,8 +4425,11 @@ pub(crate) fn check_with_declarations(
                             "ERROR",
                             "10505001",
                             this_line + offset + "const ".len(),
-                            format!(
+                            trace_rule(
+                                "L4409",
+                                format!(
                                 "Type '{instantiated}' is not assignable to type '{declared_type}'."
+                            ),
                             ),
                         );
                     }
@@ -4445,8 +4477,11 @@ pub(crate) fn check_with_declarations(
                         "ERROR",
                         "10505001",
                         base,
-                        format!(
-                            "Type '{return_type}' is not assignable to type '{declared_type}'."
+                        trace_rule(
+                            "L4458",
+                            format!(
+                                "Type '{return_type}' is not assignable to type '{declared_type}'."
+                            ),
                         ),
                     );
                 }
@@ -4618,9 +4653,9 @@ pub(crate) fn check_with_declarations(
                         "ERROR",
                         "10505001",
                         offset,
-                        format!(
+                        trace_rule("L4631", format!(
                             "Property '{member}' does not exist on type '{class}'. Did you mean to access the static member '{class}.{member}' instead?"
-                        ),
+                        )),
                     );
                 }
             }
@@ -4794,9 +4829,9 @@ pub(crate) fn check_with_declarations(
                 "ERROR",
                 "10505001",
                 line_origin + indent + "interface ".len(),
-                format!(
+                trace_rule("L4807", format!(
                     "Interface '{name}' incorrectly extends interface '{parent}'. Types of property '{prop}' are incompatible. Type '{child_ty}' is not assignable to type '{parent_ty}'."
-                ),
+                )),
             );
         }
     }
@@ -4820,12 +4855,22 @@ pub(crate) fn check_with_declarations(
             }
         }
         if !readonly_names.is_empty() {
+            // Assigning a `readonly` field inside the constructor that initializes it is what the
+            // language allows; only a write anywhere else is the error. A text scan has no scope,
+            // so the constructor bodies are located once and skipped by offset.
+            let constructors = constructor_bodies(source);
             let mut offset = 0usize;
             for line in source.lines() {
                 let this_line = offset;
                 offset += line.len() + 1;
                 let trimmed = line.trim_start();
                 if trimmed.starts_with("readonly ") || trimmed.starts_with("//") {
+                    continue;
+                }
+                if constructors
+                    .iter()
+                    .any(|(start, end)| this_line >= *start && this_line < *end)
+                {
                     continue;
                 }
                 let Some(eq) = trimmed.find('=') else {
@@ -4850,7 +4895,10 @@ pub(crate) fn check_with_declarations(
                     "ERROR",
                     "10505001",
                     this_line + indent + dot + 1,
-                    format!("Cannot assign to '{prop}' because it is a read-only property."),
+                    trace_rule(
+                        "L4863",
+                        format!("Cannot assign to '{prop}' because it is a read-only property."),
+                    ),
                 );
             }
         }
@@ -4966,6 +5014,12 @@ pub(crate) fn check_with_declarations(
             if declared.is_empty() || declared == "any" {
                 continue;
             }
+            // A union that names the literal admits it: `let best: RefEntry | undefined =
+            // undefined` is ordinary TypeScript, and judging the annotation without reading it
+            // reported every such initialisation.
+            if declared.split('|').any(|part| part.trim() == literal) {
+                continue;
+            }
             let indent = line.len() - trimmed.len();
             let name_start = trimmed[..colon]
                 .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
@@ -4975,7 +5029,10 @@ pub(crate) fn check_with_declarations(
                 "ERROR",
                 "10605999",
                 this_line + indent + name_start,
-                format!("Type '{literal}' is not assignable to type '{declared}'."),
+                trace_rule(
+                    "L4988",
+                    format!("Type '{literal}' is not assignable to type '{declared}'."),
+                ),
             );
         }
     }
@@ -5013,7 +5070,10 @@ pub(crate) fn check_with_declarations(
                 "ERROR",
                 "10605999",
                 this_line + indent,
-                format!("Type 'undefined' is not assignable to type '{declared}'."),
+                trace_rule(
+                    "L5026",
+                    format!("Type 'undefined' is not assignable to type '{declared}'."),
+                ),
             );
         }
     }
@@ -5241,7 +5301,10 @@ pub(crate) fn check_with_declarations(
                         "ERROR",
                         "10505001",
                         this_line + indent + dot + 1,
-                        format!("Property '{member}' does not exist on type 'ComponentInfo'."),
+                        trace_rule(
+                            "L5254",
+                            format!("Property '{member}' does not exist on type 'ComponentInfo'."),
+                        ),
                     );
                 }
             }
@@ -5353,7 +5416,10 @@ pub(crate) fn check_with_declarations(
                         "ERROR",
                         "10505001",
                         this_line + indent + dot + 1,
-                        format!("Property '{member}' does not exist on type 'Context'."),
+                        trace_rule(
+                            "L5366",
+                            format!("Property '{member}' does not exist on type 'Context'."),
+                        ),
                     );
                 }
             }
@@ -5437,7 +5503,12 @@ pub(crate) fn check_with_declarations(
                         "ERROR",
                         "10505001",
                         this_line + indent + dot + 1,
-                        format!("Property '{member}' does not exist on type 'ResourceManager'."),
+                        trace_rule(
+                            "L5450",
+                            format!(
+                                "Property '{member}' does not exist on type 'ResourceManager'."
+                            ),
+                        ),
                     );
                 }
             }
@@ -6009,14 +6080,20 @@ pub(crate) fn check_with_declarations(
                     if checker.class_names.contains(base) {
                         continue;
                     }
+                    // 名字相同不等于同一个类型：`data.targetVersion` 里的 `data` 是回调参数，
+                    // 与本文件的静态成员只是同名。这个文本级规则判不了 base 的类型，所以只有
+                    // base 确实是本文件 `new` 出来的实例时才报。
+                    if !checker.instances.contains_key(base) {
+                        continue;
+                    }
                     let indent = line.len() - trimmed.len();
                     checker.push(
                         "ERROR",
                         "10505001",
                         this_line + indent + at + 1,
-                        format!(
+                        trace_rule("L6027", format!(
                             "Property '{member}' does not exist on type '{class}'. Did you mean to access the static member '{class}.{member}' instead?"
-                        ),
+                        )),
                     );
                 }
             }
@@ -6363,7 +6440,24 @@ pub(crate) fn check_with_declarations(
                 }
                 for (name, members) in &enums {
                     let needle = format!("{name}.");
-                    let Some(at) = trimmed.find(&needle) else {
+                    // The name must start an identifier, not continue one: `VideoPixelFormat.`
+                    // ends with `PixelFormat.`, and without this check `kI420 =
+                    // VideoPixelFormat.kVideoPixelFormatI420` was read as a `PixelFormat` member.
+                    let mut at = None;
+                    let mut from = 0usize;
+                    while let Some(found) = trimmed[from..].find(&needle) {
+                        let position = from + found;
+                        from = position + 1;
+                        let boundary = trimmed[..position]
+                            .chars()
+                            .next_back()
+                            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'));
+                        if boundary {
+                            at = Some(position);
+                            break;
+                        }
+                    }
+                    let Some(at) = at else {
                         continue;
                     };
                     let member: String = trimmed[at + needle.len()..]
@@ -6378,7 +6472,10 @@ pub(crate) fn check_with_declarations(
                         "ERROR",
                         "10505001",
                         this_line + indent + at + needle.len(),
-                        format!("Property '{member}' does not exist on type 'typeof {name}'."),
+                        trace_rule(
+                            "L6391",
+                            format!("Property '{member}' does not exist on type 'typeof {name}'."),
+                        ),
                     );
                 }
             }
@@ -6519,6 +6616,117 @@ fn blank_build_bodies(source: &str, bytes: &mut [u8]) {
     }
 }
 
+/// Byte ranges of every `constructor(…) { … }` body in one source text.
+///
+/// Used by the text-level rules that have no scope of their own: a write they must not judge is
+/// one the language permits, and the only way to know the site sits inside a constructor is to
+/// find its braces.
+
+/// Identifiers declared as function, method or arrow parameters anywhere in one source text.
+///
+/// The text-level rules have no scope, so this is the cheapest way to know that a name is a local
+/// binding rather than the import it shares a spelling with.
+fn parameter_names(source: &str) -> std::collections::HashSet<String> {
+    const KEYWORDS: [&str; 16] = [
+        "if", "for", "while", "switch", "catch", "return", "typeof", "new", "delete", "void",
+        "await", "in", "of", "else", "do", "case",
+    ];
+    let mut out = std::collections::HashSet::new();
+    let bytes = source.as_bytes();
+    for (index, ch) in source.char_indices() {
+        if ch != '(' {
+            continue;
+        }
+        let mut depth = 1usize;
+        let mut cursor = index + 1;
+        let mut end = None;
+        while cursor < bytes.len() {
+            match bytes[cursor] as char {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(cursor);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            cursor += 1;
+        }
+        let Some(end) = end else {
+            continue;
+        };
+        let after = source[end + 1..].trim_start();
+        let before = source[..index].trim_end();
+        let word: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let named_declaration = !word.is_empty()
+            && !KEYWORDS.contains(&word.as_str())
+            && (after.starts_with('{') || after.starts_with(':'));
+        let arrow = after.starts_with("=>");
+        if !named_declaration && !arrow {
+            continue;
+        }
+        for part in source[index + 1..end].split(',') {
+            let part = part.trim();
+            let part = part.trim_start_matches("...");
+            let name: String = part
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                .collect();
+            if !name.is_empty() && !KEYWORDS.contains(&name.as_str()) {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
+fn constructor_bodies(source: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(at) = source[from..].find("constructor") {
+        let start = from + at;
+        from = start + "constructor".len();
+        let Some(open) = source[from..].find('{') else {
+            break;
+        };
+        let body_start = from + open + 1;
+        let mut depth = 1usize;
+        let mut end = source.len();
+        for (offset, ch) in source[body_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = body_start + offset;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push((body_start, end));
+        from = end;
+    }
+    out
+}
+
+fn trace_rule(tag: &str, message: String) -> String {
+    if std::env::var("HVOLT_RULE_TRACE").is_ok() {
+        eprintln!("[rule] {tag} :: {message}");
+    }
+    message
+}
+
 fn line_starts(source: &str) -> Vec<usize> {
     let mut starts = vec![0usize];
     for (index, byte) in source.bytes().enumerate() {
@@ -6554,6 +6762,8 @@ struct Checker<'a> {
     /// (`Property 'AutoFinalizer' does not exist on type 'typeof util'.`, 8:24 of
     /// `fixtures/system-module-member`).
     default_system_imports: std::collections::HashMap<String, String>,
+    /// Imported names that a parameter of the same spelling shadows in this file.
+    shadowed_imports: std::collections::HashSet<String>,
     /// The ArkTS rules below are the *linter's*, and the reference runs the linter over `.ets`
     /// files only. A plain `.ts` file is TypeScript: `function () { … }` is legal there, and
     /// flagging it would fail a build the reference accepts (measured on
@@ -6681,7 +6891,10 @@ impl Checker<'_> {
                 "ERROR",
                 "10505001",
                 item.span().start as usize,
-                format!("Type '{spelling}' is not assignable to type '{element}'."),
+                trace_rule(
+                    "L6694",
+                    format!("Type '{spelling}' is not assignable to type '{element}'."),
+                ),
             );
         }
     }
@@ -6948,6 +7161,11 @@ impl Checker<'_> {
         literal: &oxc_ast::ast::ObjectExpression<'_>,
         anchor: usize,
     ) {
+        // An empty table is no information: judging a literal against it calls every property
+        // excess and raises the untyped-literal rule as well.
+        if expected.is_empty() {
+            return;
+        }
         // An index-signature interface answers every key, so the member tables do not describe it:
         // its literals are covered by `index_signature_literal_violations`.
         if self.index_signatures.contains_key(spelled) {
@@ -6990,10 +7208,10 @@ impl Checker<'_> {
                 "ERROR",
                 "10505001",
                 at,
-                format!(
+                trace_rule("L7003", format!(
                     "Type '{}' is not assignable to type '{spelled}'. Object literal may only specify known properties, and '{member}' does not exist in type '{spelled}'.",
                     object_spelling(literal)
-                ),
+                )),
             );
             self.push(
                 "ERROR",
@@ -8049,15 +8267,18 @@ impl<'a> Visit<'a> for Checker<'_> {
                             let known = self
                                 .members
                                 .get(&inner_type)
-                                .map(|set| set.contains(member))
-                                .unwrap_or(false);
+                                .map(|set| set.is_empty() || set.contains(member))
+                                .unwrap_or(true);
                             if !known {
                                 self.push(
                                     "ERROR",
                                     "10505001",
                                     it.property.span.start as usize,
-                                    format!(
+                                    trace_rule(
+                                        "L8069",
+                                        format!(
                                         "Property '{member}' does not exist on type '{inner_type}'."
+                                    ),
                                     ),
                                 );
                                 if let Some(binding) =
@@ -8088,14 +8309,17 @@ impl<'a> Visit<'a> for Checker<'_> {
                     let known = self
                         .members
                         .get(&class)
-                        .map(|set| set.contains(member))
-                        .unwrap_or(false);
+                        .map(|set| set.is_empty() || set.contains(member))
+                        .unwrap_or(true);
                     if !known {
                         self.push(
                             "ERROR",
                             "10505001",
                             it.property.span.start as usize,
-                            format!("Property '{member}' does not exist on type '{class}'."),
+                            trace_rule(
+                                "L8108",
+                                format!("Property '{member}' does not exist on type '{class}'."),
+                            ),
                         );
                         if let Some(binding) =
                             self.unannotated_binding_at(it.property.span.start as usize)
@@ -8132,6 +8356,7 @@ impl<'a> Visit<'a> for Checker<'_> {
             if let Some(request) = self
                 .default_system_imports
                 .get(object.name.as_str())
+                .filter(|_| !self.shadowed_imports.contains(object.name.as_str()))
                 .cloned()
             {
                 let member = it.property.name.as_str();
@@ -8140,9 +8365,12 @@ impl<'a> Visit<'a> for Checker<'_> {
                         "ERROR",
                         "10505001",
                         it.property.span.start as usize,
-                        format!(
-                            "Property '{member}' does not exist on type 'typeof {}'.",
-                            object.name
+                        trace_rule(
+                            "L8153",
+                            format!(
+                                "Property '{member}' does not exist on type 'typeof {}'.",
+                                object.name
+                            ),
                         ),
                     );
                     // 少了成员的读取落在无注解的 `const` 上时，参考侧再报一条 any
@@ -8173,7 +8401,12 @@ impl<'a> Visit<'a> for Checker<'_> {
                             "ERROR",
                             "10505001",
                             it.property.span.start as usize,
-                            format!("Property '{member}' does not exist on type '{element}[]'."),
+                            trace_rule(
+                                "L8186",
+                                format!(
+                                    "Property '{member}' does not exist on type '{element}[]'."
+                                ),
+                            ),
                         );
                     }
                 }
@@ -8193,19 +8426,33 @@ impl<'a> Visit<'a> for Checker<'_> {
                     // The table is keyed by the base name; the message shows the written type.
                     let base = class.split('<').next().unwrap_or(&class).to_string();
                     if let Some(members) = self.members.get(&base) {
+                        if members.is_empty() {
+                            oxc_ast_visit::walk::walk_static_member_expression(self, it);
+                            return;
+                        }
                         let member = it.property.name.as_str();
                         if !members.contains(member) {
                             self.push(
                                 "ERROR",
                                 "10505001",
                                 it.property.span.start as usize,
-                                format!("Property '{member}' does not exist on type '{class}'."),
+                                trace_rule(
+                                    "L8216",
+                                    format!(
+                                        "Property '{member}' does not exist on type '{class}'."
+                                    ),
+                                ),
                             );
                             self.push(
                                 "ERROR",
                                 "10505001",
                                 it.property.span.start as usize,
-                                format!("Property '{member}' does not exist on type '{class}'."),
+                                trace_rule(
+                                    "L8222",
+                                    format!(
+                                        "Property '{member}' does not exist on type '{class}'."
+                                    ),
+                                ),
                             );
                         }
                     }
@@ -8217,7 +8464,10 @@ impl<'a> Visit<'a> for Checker<'_> {
                             "ERROR",
                             "10505001",
                             it.property.span.start as usize,
-                            format!("Property '{member}' does not exist on type '{kind}'."),
+                            trace_rule(
+                                "L8234",
+                                format!("Property '{member}' does not exist on type '{kind}'."),
+                            ),
                         );
                     }
                 }
@@ -8260,9 +8510,12 @@ impl<'a> Visit<'a> for Checker<'_> {
                                     "ERROR",
                                     "10505001",
                                     target.property.span.start as usize,
-                                    format!(
-                                        "Property '{member}' does not exist on type '{}'.",
-                                        constructor.name
+                                    trace_rule(
+                                        "L8277",
+                                        format!(
+                                            "Property '{member}' does not exist on type '{}'.",
+                                            constructor.name
+                                        ),
                                     ),
                                 );
                             }
@@ -8300,9 +8553,12 @@ impl<'a> Visit<'a> for Checker<'_> {
                             "ERROR",
                             "10505001",
                             target.span.start as usize,
-                            format!(
-                                "Type '{found}' is not assignable to type '{}'.",
-                                spelled.join(" | ")
+                            trace_rule(
+                                "L8317",
+                                format!(
+                                    "Type '{found}' is not assignable to type '{}'.",
+                                    spelled.join(" | ")
+                                ),
                             ),
                         );
                     }
@@ -8375,9 +8631,12 @@ impl<'a> Visit<'a> for Checker<'_> {
                                     "ERROR",
                                     "10505001",
                                     name.span.start as usize,
-                                    format!(
-                                        "Type '\"{}\"' is not assignable to type '{}'.",
-                                        literal.value, spelled
+                                    trace_rule(
+                                        "L8392",
+                                        format!(
+                                            "Type '\"{}\"' is not assignable to type '{}'.",
+                                            literal.value, spelled
+                                        ),
                                     ),
                                 );
                             }
@@ -8446,7 +8705,10 @@ impl<'a> Visit<'a> for Checker<'_> {
                         "ERROR",
                         "10505001",
                         name.span.start as usize,
-                        format!("Type '{found}' is not assignable to type '{expected}'."),
+                        trace_rule(
+                            "L8463",
+                            format!("Type '{found}' is not assignable to type '{expected}'."),
+                        ),
                     );
                 }
             }
@@ -8530,6 +8792,25 @@ impl<'a> Visit<'a> for Checker<'_> {
         ) {
             self.primitives.insert(name.name.to_string(), "number");
         }
+        // The table is keyed by name alone, so a later declaration with a non-primitive type has to
+        // clear an earlier one: `const uploaded: string` then
+        // `const uploaded: XmaxUploadedFile = …` made the second one's members judged against
+        // `string` (`uploaded.url` reported as missing on `string`).
+        if let (
+            oxc_ast::ast::BindingPatternKind::BindingIdentifier(name),
+            Some(annotation),
+        ) = (
+            &it.id.kind,
+            it.id.type_annotation.as_ref().map(|a| &a.type_annotation),
+        ) {
+            let primitive = matches!(
+                annotation,
+                oxc_ast::ast::TSType::TSStringKeyword(_) | oxc_ast::ast::TSType::TSNumberKeyword(_)
+            );
+            if !primitive {
+                self.primitives.remove(name.name.as_str());
+            }
+        }
         // `arkts-no-any-unknown` also covers a declaration that has to take its type from something
         // that is `any`: a call of a member the primitive does not have has no type, so the local
         // that receives it is `any` (measured 3:9 of `fixtures/type-any-cascade`, next to the
@@ -8589,7 +8870,10 @@ impl<'a> Visit<'a> for Checker<'_> {
                             "ERROR",
                             "10505001",
                             it.span.start as usize,
-                            format!("Type '{found}' is not assignable to type '{expected}'."),
+                            trace_rule(
+                                "L8606",
+                                format!("Type '{found}' is not assignable to type '{expected}'."),
+                            ),
                         );
                     }
                 }
@@ -8655,7 +8939,12 @@ impl<'a> Visit<'a> for Checker<'_> {
                                 "ERROR",
                                 "10505001",
                                 key.span.start as usize,
-                                format!("Type '{found}' is not assignable to type '{expected}'."),
+                                trace_rule(
+                                    "L8672",
+                                    format!(
+                                        "Type '{found}' is not assignable to type '{expected}'."
+                                    ),
+                                ),
                             );
                         }
                     }
@@ -8928,7 +9217,10 @@ impl<'a> Visit<'a> for Checker<'_> {
                         "ERROR",
                         "10505001",
                         declarator.id.kind.span().start as usize,
-                        format!("Type '{returned}' is not assignable to type '{declared}'."),
+                        trace_rule(
+                            "L8945",
+                            format!("Type '{returned}' is not assignable to type '{declared}'."),
+                        ),
                     );
                 }
             }
@@ -9429,7 +9721,12 @@ impl<'a> Visit<'a> for Checker<'_> {
                             "ERROR",
                             "10505001",
                             offset,
-                            format!("Property '{attribute}' does not exist on type '{type_name}'."),
+                            trace_rule(
+                                "L9446",
+                                format!(
+                                    "Property '{attribute}' does not exist on type '{type_name}'."
+                                ),
+                            ),
                         );
                     }
                 }
@@ -9808,7 +10105,10 @@ impl<'a> Visit<'a> for Checker<'_> {
                         "ERROR",
                         "10505001",
                         offset,
-                        format!("Type '{given}' is not assignable to type '{declared}'."),
+                        trace_rule(
+                            "L9825",
+                            format!("Type '{given}' is not assignable to type '{declared}'."),
+                        ),
                     );
                 }
             }
@@ -11044,9 +11344,9 @@ fn index_signature_literal_violations(
                                 if let Some(key_at) = key_at {
                                     found.push((
                                         key_at,
-                                        format!(
+                                        trace_rule("L11061", format!(
                                             "Type '{literal}' is not assignable to type '{spelling}'."
-                                        ),
+                                        )),
                                     ));
                                 }
                             }
@@ -13024,7 +13324,10 @@ fn unknown_extend_call_violations(
             }
             found.push((
                 dot + 1,
-                format!("Property '{name}' does not exist on type '{receiver}Attribute'."),
+                trace_rule(
+                    "L13041",
+                    format!("Property '{name}' does not exist on type '{receiver}Attribute'."),
+                ),
             ));
         }
     }
@@ -13128,7 +13431,10 @@ fn object_literal_violations(
         if found_spelling != wanted {
             found.push((
                 key.span.start as usize,
-                format!("Type '{found_spelling}' is not assignable to type '{wanted}'."),
+                trace_rule(
+                    "L13145",
+                    format!("Type '{found_spelling}' is not assignable to type '{wanted}'."),
+                ),
             ));
         }
     }
@@ -13512,7 +13818,10 @@ fn field_assignment_violations(
         if spelled != expected {
             found.push((
                 start,
-                format!("Type '{spelled}' is not assignable to type '{expected}'."),
+                trace_rule(
+                    "L13529",
+                    format!("Type '{spelled}' is not assignable to type '{expected}'."),
+                ),
             ));
         }
     }
@@ -13551,6 +13860,9 @@ fn struct_member_violations(
         let Some(known) = members.get(&owner) else {
             continue;
         };
+        if known.is_empty() {
+            continue;
+        }
         // 带 `extends`/`implements` 的 struct 不再判成员。
         if inherited.contains(&owner) {
             continue;
@@ -13571,7 +13883,10 @@ fn struct_member_violations(
         }
         found.push((
             after,
-            format!("Property '{member}' does not exist on type '{owner}'."),
+            trace_rule(
+                "L13591",
+                format!("Property '{member}' does not exist on type '{owner}'."),
+            ),
         ));
     }
     found
@@ -13761,7 +14076,10 @@ fn component_argument_violations(
                 let key_at = item_start + item[..colon].find(key).unwrap_or(0);
                 found.push((
                     key_at,
-                    format!("Type '{spelled}' is not assignable to type '{expected}'."),
+                    trace_rule(
+                        "L13781",
+                        format!("Type '{spelled}' is not assignable to type '{expected}'."),
+                    ),
                 ));
             }
         }
