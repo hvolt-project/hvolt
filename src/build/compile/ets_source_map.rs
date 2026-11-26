@@ -326,6 +326,24 @@ fn is_token_character(character: char) -> bool {
 /// The JSON document for one build.
 pub(crate) fn document(entry_package: &str, version: &str, entries: &[MapEntry]) -> Value {
     let mut document = Map::new();
+    // The generated resource table is not one of the emitted `.ts` files, but the reference
+    // still gives it an entry with an empty `mappings` (`;`) and no `sourceRoot` -- measured on
+    // all 202 pass fixtures, where hvolt's map was missing exactly this key
+    // (`fixtures/resource-audit/golden/sourceMaps.map`).
+    if !entries.is_empty() {
+        let table = "build/default/generated/r/default/ResourceTable.js";
+        document.insert(
+            format!("{entry_package}|{entry_package}|{version}|{table}"),
+            serde_json::json!({
+                "version": 3,
+                "file": "ResourceTable.ts",
+                "sources": [format!("{entry_package}/build/default/generated/r/default/ResourceTable.ts")],
+                "names": [],
+                "mappings": ";",
+                "entry-package-info": format!("{entry_package}|{version}"),
+            }),
+        );
+    }
     for entry in entries {
         let key = format!(
             "{entry_package}|{}|{version}|{}",
