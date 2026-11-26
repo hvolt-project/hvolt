@@ -64,6 +64,59 @@ fn toml_key(instance_path: &str) -> String {
     }
 }
 
+/// Fields the packaged manifest carries that the SDK schema files describe only in their
+/// source form (description / icon / label). hvigor writes the id form after restool assigns
+/// them, so the packaged document is expected to hold these keys while the schema lists the
+/// source keys. Removing them here keeps the rest of the document under the same strict check.
+const PACKAGED_ONLY: [&str; 15] = [
+    "compileMode",
+    "packageName",
+    "descriptionId",
+    "iconId",
+    "labelId",
+    "startWindowBackgroundId",
+    "startWindowIconId",
+    "reasonId",
+    // app.json: the build stamp written into the packaged document.
+    "buildMode",
+    "compileSdkType",
+    "compileSdkVersion",
+    "minMinorAPIVersion",
+    "minPatchAPIVersion",
+    "targetMinorAPIVersion",
+    "targetPatchAPIVersion",
+];
+
+/// Strips the packaged-only keys so a source-form schema can judge the rest of the document.
+fn strip_packaged_only(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for key in PACKAGED_ONLY {
+                map.remove(key);
+            }
+            // virtualMachine carries the ark version (ark13.0.1.0) in the packaged manifest and
+            // hvigor's golden writes it the same way; the schema only lists the bare name.
+            if let Some(Value::String(text)) = map.get("virtualMachine") {
+                if text.starts_with("ark") && text != "ark" {
+                    map.insert(
+                        "virtualMachine".to_string(),
+                        Value::String("ark".to_string()),
+                    );
+                }
+            }
+            for child in map.values_mut() {
+                strip_packaged_only(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                strip_packaged_only(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Check `instance` against `schema_name` (e.g. `module.json`).
 ///
 /// Fails with every violation at once, each naming the manifest path, the toml key that writes
@@ -85,11 +138,14 @@ pub fn check(
     };
     let schema: Value =
         serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    // The document being judged is the packaged one; the schema describes the source one.
+    let mut judged: Value = instance.clone();
+    strip_packaged_only(&mut judged);
     let validator = jsonschema::validator_for(&schema)
         .map_err(|e| format!("build a validator from {}: {e}", path.display()))?;
 
     let mut problems: Vec<String> = Vec::new();
-    for error in validator.iter_errors(instance) {
+    for error in validator.iter_errors(&judged) {
         let at = error.instance_path().to_string();
         let shown = if at.is_empty() {
             "(root)".to_string()

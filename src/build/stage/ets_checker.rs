@@ -13968,6 +13968,15 @@ fn interface_member_types(
         ) {
             let mut types = std::collections::HashMap::new();
             for element in &it.body.body {
+                // Methods count as members too: a signature-only interface (Uint8Array, Map) names
+                // its whole surface this way, so skipping them reported every call as a missing
+                // property.
+                if let oxc_ast::ast::TSSignature::TSMethodSignature(method) = element {
+                    if let PropertyKey::StaticIdentifier(name) = &method.key {
+                        types.insert(name.name.to_string(), "object".to_string());
+                    }
+                    continue;
+                }
                 let oxc_ast::ast::TSSignature::TSPropertySignature(property) = element else {
                     continue;
                 };
