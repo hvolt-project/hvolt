@@ -595,6 +595,76 @@ pub fn publish_dialog_options() {
     }
 }
 
+/// Every `interface Name { … }` in one standard-library file, name paired with its body text.
+///
+/// The body is found by counting braces, so a member whose type is itself an object literal does
+/// not end the interface early.
+fn standard_library_interfaces(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(at) = text[from..].find("interface ") {
+        let start = from + at + "interface ".len();
+        from = start;
+        let name: String = text[start..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        // Skip the type parameters and the heritage clause to the opening brace.
+        let Some(open) = text[start..].find('{') else {
+            continue;
+        };
+        let body_start = start + open + 1;
+        let mut depth = 1usize;
+        let mut end = body_start;
+        for (offset, ch) in text[body_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = body_start + offset;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if end <= body_start {
+            continue;
+        }
+        out.push((name, text[body_start..end].to_string()));
+        from = end;
+    }
+    out
+}
+
+/// Member names declared in an interface body: properties and methods alike.
+fn standard_library_members(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        let trimmed = trimmed
+            .strip_prefix("readonly ")
+            .or_else(|| trimmed.strip_prefix("static "))
+            .unwrap_or(trimmed);
+        let member: String = trimmed
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect();
+        if member.is_empty() {
+            continue;
+        }
+        let after = &trimmed[member.len()..];
+        if after.starts_with('(') || after.starts_with(':') || after.starts_with('?') {
+            out.push(member);
+        }
+    }
+    out
+}
+
 pub fn publish_primitive_members() {
     use std::collections::{HashMap, HashSet};
     let Some(sdk) = crate::sdk::manage::sdk_root() else {
@@ -620,34 +690,27 @@ pub fn publish_primitive_members() {
                 let Ok(text) = std::fs::read_to_string(file.path()) else {
                     continue;
                 };
-                for (interface, kind) in [
-                    ("interface String {", "string"),
-                    ("interface Number {", "number"),
-                    ("interface Boolean {", "boolean"),
+                // Every interface in the standard library, not only the three primitive ones.
+                // `Uint8Array`, `Map`, `Array` and friends are declared here too, and a member read
+                // on one of them is only decidable against this table: leaving them out made every
+                // `pixels.length` / `set.size` a missing property
+                // (measured on a live project: `Uint8Array` was reported as having no `length`,
+                // `slice`, `subarray`, `set`, `fill` — all of which it declares).
+                for (name, body) in standard_library_interfaces(&text) {
+                    let set = members.entry(name).or_default();
+                    for member in standard_library_members(&body) {
+                        set.insert(member);
+                    }
+                }
+                // The primitive spellings the checker keys on are the lowercase forms; the
+                // library declares `interface String`, so map both to the same set.
+                for (interface_name, kind) in [
+                    ("String", "string"),
+                    ("Number", "number"),
+                    ("Boolean", "boolean"),
                 ] {
-                    let Some(start) = text.find(interface) else {
-                        continue;
-                    };
-                    let rest = &text[start + interface.len()..];
-                    let end = rest.find("\n}").unwrap_or(rest.len());
-                    let set = members.entry(kind.to_string()).or_default();
-                    for line in rest[..end].lines() {
-                        let trimmed = line.trim_start();
-                        let trimmed = trimmed.strip_prefix("readonly ").unwrap_or(trimmed);
-                        let member: String = trimmed
-                            .chars()
-                            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-                            .collect();
-                        if member.is_empty() {
-                            continue;
-                        }
-                        let after = &trimmed[member.len()..];
-                        if after.starts_with('(')
-                            || after.starts_with(':')
-                            || after.starts_with('?')
-                        {
-                            set.insert(member);
-                        }
+                    if let Some(set) = members.get(interface_name).cloned() {
+                        members.insert(kind.to_string(), set);
                     }
                 }
             }
