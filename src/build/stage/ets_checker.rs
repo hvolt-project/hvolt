@@ -11534,6 +11534,44 @@ fn forbidden_initialization_violations(
                 }
             }
         }
+        // V2 组件里的 V1 装饰器属性同样不可被父组件传值，措辞与无装饰器属性一致：
+        // The 'regular' property ...（实测 fixtures/v2-prop-decorator 19:18）。
+        const V1_ONLY: [&str; 7] = [
+            "Prop",
+            "State",
+            "Link",
+            "Provide",
+            "ObjectLink",
+            "Watch",
+            "Track",
+        ];
+        for tag in V1_ONLY {
+            let needle = format!("@{tag}");
+            let Some(rest) = trimmed.strip_prefix(needle.as_str()) else {
+                continue;
+            };
+            let Some(struct_name) = current.clone() else {
+                continue;
+            };
+            let is_v2 = decorators_before(&masked, struct_offset_of(&lines, index))
+                .is_some_and(|list| list.iter().any(|(_, decorator)| decorator == "ComponentV2"));
+            if !is_v2 {
+                continue;
+            }
+            // `@Track` 后面跟的是属性名，与其它一样取到冒号为止。
+            let property: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                .collect();
+            if !property.is_empty() {
+                forbidden.entry(struct_name).or_insert((
+                    property,
+                    "regular".to_string(),
+                    "10905324",
+                ));
+            }
+        }
         for tag in FORBIDDEN {
             let needle = format!("@{tag}");
             let Some(rest) = trimmed.strip_prefix(needle.as_str()) else {
