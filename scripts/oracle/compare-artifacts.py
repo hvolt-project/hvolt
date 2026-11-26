@@ -778,6 +778,7 @@ def main():
         "insight_intent.json",
         "resources.index",
         "modules.abc",
+        "sourceMaps.map",
     ):
         gp, ap = golden / name, actual / name
         golden_present = gp.is_file()
