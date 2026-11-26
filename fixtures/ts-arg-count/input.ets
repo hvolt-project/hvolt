@@ -1,18 +1,17 @@
-
-function add(a: number, b: number): number {
-  return a + b;
-}
-
-function callIt(): number {
-  return add(1);
+function twoArgs(first: number, second: number): void {
+  console.log(`${first}${second}`);
 }
 
 @Entry
 @Component
-struct BatchProbe48 {
+struct ArgCountPage {
+  aboutToAppear(): void {
+    twoArgs(1);
+  }
+
   build() {
     Column() {
-      Text("x")
+      Text('x')
     }
   }
 }
