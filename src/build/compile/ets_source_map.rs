@@ -134,23 +134,29 @@ pub(crate) fn component_anchors(
                 format!("set {name}("),
                 format!("this.{name} = "),
             ];
+            // Every occurrence, not just the first: the backstore of a field is read by its
+            // getter, written by its setter and initialised in the constructor, and the reference
+            // maps each of those back to the field declaration (measured on
+            // fixtures/resource-audit: golden gives `caption` four segments in `get caption()`).
             for pattern in patterns {
-                let Some((line, column)) = find_content_line(&content_lines, 0, &pattern) else {
-                    continue;
-                };
-                let token_offset = match pattern.as_str() {
-                    _ if pattern.starts_with("private ") => "private ".chars().count(),
-                    _ if pattern.starts_with("get ") => "get ".chars().count(),
-                    _ if pattern.starts_with("set ") => "set ".chars().count(),
-                    _ if pattern.starts_with("this.") => "this.".chars().count(),
-                    _ => 0,
-                };
-                anchors.push(Anchor {
-                    generated_line: line,
-                    generated_column: column + token_offset,
-                    source_line: source_position.0,
-                    source_column: source_position.1,
-                });
+                let mut cursor = 0usize;
+                while let Some((line, column)) = find_content_line(&content_lines, cursor, &pattern)
+                {
+                    let token_offset = match pattern.as_str() {
+                        _ if pattern.starts_with("private ") => "private ".chars().count(),
+                        _ if pattern.starts_with("get ") => "get ".chars().count(),
+                        _ if pattern.starts_with("set ") => "set ".chars().count(),
+                        _ if pattern.starts_with("this.") => "this.".chars().count(),
+                        _ => 0,
+                    };
+                    anchors.push(Anchor {
+                        generated_line: line,
+                        generated_column: column + token_offset,
+                        source_line: source_position.0,
+                        source_column: source_position.1,
+                    });
+                    cursor = line + 1;
+                }
             }
         }
         // A component call is emitted as `<Component>.create(…)`; the call order is the source
