@@ -911,9 +911,22 @@ pub(crate) struct PrivateFieldExpression {
 // ---------------------------------------------------------------------------
 
 /// One `@Component` / `@ComponentV2` struct, after its protocol is decided.
+///
+/// The platform facts live here rather than in a front end: `@Entry`, `@CustomDialog` and
+/// `@Reusable` are ArkUI concepts, not syntax, so any source language that can state them
+/// gets the same lowering from `aim2abc`.
 pub(crate) struct Component {
     pub(crate) name: String,
     pub(crate) protocol: ComponentProtocol,
+    /// `@Entry`: the struct is a page root and gets the route footer.
+    pub(crate) is_entry: bool,
+    /// `@CustomDialog`: the class carries the controller setter its call site assigns through.
+    pub(crate) is_dialog: bool,
+    /// `@Reusable`: the struct joins the module's `recycleComponents`.
+    pub(crate) is_reusable: bool,
+    /// Where the declaration starts in the source, decorators included: the emitted class
+    /// stands where its struct stood.
+    pub(crate) declaration_offset: usize,
     pub(crate) decorators: Vec<Decorator>,
     pub(crate) fields: Vec<StateField>,
     pub(crate) methods: Vec<MethodDefinition>,
