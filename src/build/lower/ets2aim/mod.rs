@@ -339,11 +339,22 @@ struct PlainChildPassed {
             .split("class PlainChildPassed extends ViewV2 {")
             .nth(1)
             .expect("the printed block");
-        // Both sides stop where the render body would start: the emitter's is real, the
-        // printer's is not written yet, so the comparison covers the skeleton around it.
-        let actual = actual.split("\trerender()").next().expect("the printed head");
         let actual = actual.split("\tinitialRender()").next().expect("the printed head");
         assert_eq!(actual, expected, "skeleton before initialRender");
+
+        // The render body, too: one frame for `Column() {}`, and the pop that closes it.
+        let render = printed
+            .split("\tinitialRender() {\n")
+            .nth(1)
+            .expect("the render body");
+        let render = render.split("\t}\n\trerender()").next().expect("the body");
+        assert_eq!(
+            render,
+            "\t\tthis.observeComponentCreation2((elmtId, isInitialRender) => {\n\
+             \t\t\tColumn.create();\n\
+             \t\t}, Column);\n\
+             \t\tColumn.pop();\n"
+        );
         assert!(
             printed.contains("\trerender() {\n\t\tthis.updateDirtyElements();\n\t}\n"),
             "{printed}"

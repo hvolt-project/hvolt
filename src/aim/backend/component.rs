@@ -164,6 +164,56 @@ pub(crate) fn print_member(field: &aim::StateField) -> String {
     print_plain_field(field).unwrap_or_default()
 }
 
+/// One frame as the emitter writes it: an `observeComponentCreation2` call whose body creates
+/// the component, then the `pop` that closes it.
+///
+/// ```text
+/// this.observeComponentCreation2((elmtId, isInitialRender) => {
+///     Column.create();
+/// }, Column);
+/// Column.pop();
+/// ```
+///
+/// The children go inside the creation body, before the closing brace, which is why the
+/// recursion happens while that text is being built rather than after it.
+fn print_frame(frame: &aim::Frame, depth: usize) -> String {
+    let pad = "\t".repeat(depth);
+    let view = &frame.view_class;
+    let alloc = oxc_allocator::Allocator::default();
+    let arguments: Vec<String> = frame
+        .construct_params
+        .iter()
+        .map(|parameter| {
+            crate::build::lower::ets_output::print_expression(
+                &crate::aim::backend::expression::print_expression(&alloc, parameter),
+            )
+        })
+        .collect();
+    let mut out = format!(
+        "{pad}this.observeComponentCreation2((elmtId, isInitialRender) => {{\n\
+         {pad}\t{view}.create({});\n",
+        arguments.join(", ")
+    );
+    for child in &frame.children {
+        out.push_str(&print_frame(child, depth + 1));
+    }
+    out.push_str(&format!("{pad}}}, {view});\n{pad}{view}.pop();\n"));
+    out
+}
+
+/// The `initialRender` method a V2 component renders through.
+///
+/// A component whose `build()` was not read has no frame; the emitter still writes the method,
+/// with nothing in it.
+pub(crate) fn print_initial_render(component: &aim::Component) -> String {
+    let mut out = "\tinitialRender() {\n".to_string();
+    if let Some(frame) = &component.build {
+        out.push_str(&print_frame(frame, 2));
+    }
+    out.push_str("\t}\n");
+    out
+}
+
 /// A complete class skeleton: the header, the lifecycle members, the fields, and the render
 /// entry points.
 ///
@@ -218,6 +268,7 @@ pub(crate) fn print_component(component: &aim::Component) -> String {
             type_text(field),
         ));
     }
+    out.push_str(&print_initial_render(component));
     out.push_str("\trerender() {\n\t\tthis.updateDirtyElements();\n\t}\n");
     out.push_str("}\n");
     out
