@@ -300,6 +300,56 @@ struct Page {
         );
     }
 
+    /// The whole skeleton against the emitter's own text for the same struct.
+    ///
+    /// `initialRender` is compared as a marker rather than as content: the printer does not
+    /// write that body yet, so the assertion holds everything around it and says so.
+    #[test]
+    fn the_printed_skeleton_matches_the_emitter_apart_from_the_render_body() {
+        let source = "\
+@ComponentV2
+struct PlainChildPassed {
+  plain: number = 0;
+
+  build() {
+    Column() {}
+  }
+}
+";
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/v2-plain-prop-passed");
+        let full = std::fs::read_to_string(dir.join("input.ets")).expect("input.ets");
+        let opts = crate::build::lower::ets_transpile::TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        };
+        let emitted = crate::build::lower::ets_component::expand_component_file(&full, &opts)
+            .expect("expand");
+        // The emitter's own class block for this struct, up to its render body.
+        let head = emitted
+            .split("class PlainChildPassed extends ViewV2 {")
+            .nth(1)
+            .expect("the class block");
+        let expected = head.split("\tinitialRender()").next().expect("the head");
+
+        let component = lower_components(source).expect("lower").remove(0);
+        let printed = crate::aim::backend::component::print_component(&component);
+        let actual = printed
+            .split("class PlainChildPassed extends ViewV2 {")
+            .nth(1)
+            .expect("the printed block");
+        // Both sides stop where the render body would start: the emitter's is real, the
+        // printer's is not written yet, so the comparison covers the skeleton around it.
+        let actual = actual.split("\trerender()").next().expect("the printed head");
+        let actual = actual.split("\tinitialRender()").next().expect("the printed head");
+        assert_eq!(actual, expected, "skeleton before initialRender");
+        assert!(
+            printed.contains("\trerender() {\n\t\tthis.updateDirtyElements();\n\t}\n"),
+            "{printed}"
+        );
+    }
+
     #[test]
     fn a_file_without_a_struct_has_no_components() {
         let source = "export function helper(): number { return 1; }\n";

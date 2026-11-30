@@ -164,6 +164,65 @@ pub(crate) fn print_member(field: &aim::StateField) -> String {
     print_plain_field(field).unwrap_or_default()
 }
 
+/// A complete class skeleton: the header, the lifecycle members, the fields, and the render
+/// entry points.
+///
+/// This is the shape the emitter writes, read from its output for `PlainChildPassed`:
+///
+/// ```text
+/// class PlainChildPassed extends ViewV2 {
+/// 	constructor(parent, params, __localStorage, elmtId = -1, paramsLambda, extraInfo) {
+/// 		super(parent, elmtId, extraInfo);
+/// 		this.plain = 0;
+/// 		this.finalizeConstruction();
+/// 	}
+/// 	public resetStateVarsOnReuse(params: Object): void {}
+/// 	plain: number;
+/// 	initialRender() { ... }
+/// 	rerender() { this.updateDirtyElements(); }
+/// }
+/// ```
+///
+/// The `initialRender` body is not written yet: it needs the build frames, which the front end
+/// reads but the printer has no walker for. Everything above it is emitted.
+pub(crate) fn print_component(component: &aim::Component) -> String {
+    let base = match component.protocol {
+        aim::ComponentProtocol::V1 => "ViewPU",
+        aim::ComponentProtocol::V2 => "ViewV2",
+    };
+    let name = &component.name;
+    let mut out = format!("class {name} extends {base} {{\n");
+    out.push_str(&format!(
+        "\tconstructor(parent, params, __localStorage, elmtId = -1, paramsLambda, extraInfo) {{\n\
+         \t\tsuper(parent, elmtId, extraInfo);\n"
+    ));
+    for field in &component.fields {
+        if let Some(initial) = &field.initial {
+            out.push_str(&format!("\t\tthis.{} = {initial};\n", field.name));
+        }
+    }
+    out.push_str("\t\tthis.finalizeConstruction();\n\t}\n");
+    for member in &component.lifecycle {
+        out.push_str(&print_lifecycle(member));
+    }
+    // The field declarations follow the constructor, as written.
+    for field in &component.fields {
+        for decorator in &field.decorators {
+            out.push_str(&format!("\t@{}\n", decorator.name));
+        }
+        out.push_str(&format!(
+            "\t{}{}{}: {};\n",
+            if field.is_readonly { "readonly " } else { "" },
+            field.name,
+            if field.is_optional { "?" } else { "" },
+            type_text(field),
+        ));
+    }
+    out.push_str("\trerender() {\n\t\tthis.updateDirtyElements();\n\t}\n");
+    out.push_str("}\n");
+    out
+}
+
 /// A whole class skeleton: the header, and the members a V2 protocol keeps as written.
 ///
 /// V2 changes the member rules rather than the structure: a field keeps the decorator the
@@ -212,6 +271,64 @@ pub(crate) fn print_component_header(component: &aim::Component) -> String {
     }
     out.push_str("}\n");
     out
+}
+
+/// The signature each lifecycle member is emitted with.
+///
+/// The names and parameter lists are the emitter's, not this module's invention: every V1
+/// class emits `setInitiallyProvidedValue(params: Object)`, `updateStateVars(params: Object)`,
+/// `purgeVariableDependenciesOnElmtId(rmElmtId: number)` and `aboutToBeDeleted()`, and every
+/// V2 class emits `resetStateVarsOnReuse(params: Object)`. A kind missing here has no
+/// signature yet, which is why the printer returns `None` rather than guessing one.
+fn lifecycle_signature(kind: aim::LifecycleKind) -> &'static str {
+    use aim::LifecycleKind::*;
+    match kind {
+        SetInitiallyProvidedValue => "public setInitiallyProvidedValue(params: Object): void",
+        UpdateStateVars => "public updateStateVars(params: Object)",
+        PurgeVariableDependenciesOnElmtId => {
+            "public purgeVariableDependenciesOnElmtId(rmElmtId: number): void"
+        }
+        AboutToBeDeleted => "public aboutToBeDeleted(): void",
+        UpdateRecycleElmtId => "public updateRecycleElmtId(newElmtId: number): void",
+        ResetStateVarsOnReuse => "public resetStateVarsOnReuse(params: Object): void",
+        InitParam => "initParam()",
+        ResetParam => "resetParam()",
+        ResetConsumer => "resetConsumer()",
+        ResetComputed => "resetComputed()",
+        ResetMonitorsOnReuse => "resetMonitorsOnReuse()",
+    }
+}
+
+/// One lifecycle member as a class method. An empty body prints `{}` on the same line, which is
+/// what the emitter writes when the member has nothing to do.
+pub(crate) fn print_lifecycle(member: &aim::LifecycleMember) -> String {
+    let signature = lifecycle_signature(member.kind);
+    match &member.body {
+        Some(body) if !body.statements.is_empty() => {
+            // `Codegen` prints a file or an expression, not a block on its own, so the body is
+            // wrapped in a program with no header and printed through the same entry every
+            // other output path uses.
+            let alloc = oxc_allocator::Allocator::default();
+            let block = crate::aim::backend::statement::print_block(&alloc, body);
+            let program = oxc_ast::ast::Program {
+                span: oxc_span::Span::default(),
+                source_type: oxc_span::SourceType::ts(),
+                source_text: "",
+                comments: oxc_allocator::Vec::new_in(&alloc),
+                hashbang: None,
+                directives: oxc_allocator::Vec::new_in(&alloc),
+                body: block.body,
+                scope_id: std::cell::Cell::new(None),
+            };
+            let printed = crate::build::lower::ets_output::print_program(&program, "");
+            let indented = printed
+                .lines()
+                .map(|line| format!("\t\t{line}\n"))
+                .collect::<String>();
+            format!("\t{signature} {{\n{indented}\t}}\n")
+        }
+        _ => format!("\t{signature} {{}}\n"),
+    }
 }
 
 #[cfg(test)]

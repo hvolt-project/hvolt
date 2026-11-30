@@ -1035,6 +1035,7 @@ pub(crate) struct LifecycleMember {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LifecycleKind {
     SetInitiallyProvidedValue,
     UpdateStateVars,
