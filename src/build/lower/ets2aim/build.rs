@@ -336,13 +336,21 @@ fn all_construction_arguments(
             // an attribute, not a frame.
             if name.is_some() {
                 let position = position_of(self.body, call.span.start as usize, self.start_line);
+                // `rewrite_builders` appends the child block as a trailing arrow argument, so
+                // that one is the frame's children rather than a construct parameter. The
+                // check is on the argument's own shape: an earlier version dropped the last
+                // argument unconditionally and therefore erased `Text('x')`'s only parameter
+                // (measured: every child frame printed `create()` with no arguments).
+                let last_is_block = call.arguments.last().is_some_and(|argument| {
+                    matches!(argument, ox::Argument::ArrowFunctionExpression(_))
+                });
                 let count = call.arguments.len();
                 let arguments = call
                     .arguments
                     .iter()
                     .enumerate()
                     .filter_map(|(index, argument)| {
-                        if index + 1 == count {
+                        if last_is_block && index + 1 == count {
                             return None;
                         }
                         match argument {

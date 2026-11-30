@@ -10,6 +10,7 @@
 use oxc_span::Span;
 
 /// A whole file.
+#[derive(Clone)]
 pub(crate) struct AimFile {
     /// File-level directive prologue such as `"use shared"` before any statement.
     pub(crate) directives: Vec<String>,
@@ -26,6 +27,7 @@ pub(crate) struct AimFile {
     pub(crate) comments: Vec<AimComment>,
 }
 
+#[derive(Clone)]
 pub(crate) struct AimComment {
     pub(crate) span: AimSpan,
     /// `true` for `/* … */`, `false` for `// …`.
@@ -39,6 +41,7 @@ pub(crate) type AimSpan = Span;
 // Statements (18) — mirrors `oxc_ast::ast::Statement`
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(crate) enum Statement {
     Block(Block),
     Break(BreakStatement),
@@ -66,6 +69,7 @@ pub(crate) enum Statement {
     ModuleDeclaration(ModuleDeclaration),
 }
 
+#[derive(Clone)]
 pub(crate) struct Block {
     /// "use sendable" and friends. In oxc these live on , not on
     /// the statement list, so they need their own slot or they vanish.
@@ -74,35 +78,42 @@ pub(crate) struct Block {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct BreakStatement {
     pub(crate) label: Option<String>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ContinueStatement {
     pub(crate) label: Option<String>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct DebuggerStatement {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct DoWhileStatement {
     pub(crate) body: Box<Statement>,
     pub(crate) test: Expression,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct EmptyStatement {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ExpressionStatement {
     pub(crate) expression: Expression,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ForInStatement {
     pub(crate) left: ForTarget,
     pub(crate) right: Expression,
@@ -110,6 +121,7 @@ pub(crate) struct ForInStatement {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ForOfStatement {
     pub(crate) left: ForTarget,
     pub(crate) right: Expression,
@@ -119,6 +131,7 @@ pub(crate) struct ForOfStatement {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ForStatement {
     pub(crate) init: Option<ForInit>,
     pub(crate) test: Option<Expression>,
@@ -127,11 +140,13 @@ pub(crate) struct ForStatement {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) enum ForInit {
     VariableDeclaration(VariableDeclaration),
     Expression(Expression),
 }
 
+#[derive(Clone)]
 pub(crate) enum ForTarget {
     VariableDeclaration(VariableDeclaration),
     Assignment(Expression),
@@ -139,6 +154,7 @@ pub(crate) enum ForTarget {
     Pattern(BindingPattern),
 }
 
+#[derive(Clone)]
 pub(crate) struct IfStatement {
     pub(crate) test: Expression,
     pub(crate) consequent: Box<Statement>,
@@ -146,34 +162,40 @@ pub(crate) struct IfStatement {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct LabeledStatement {
     pub(crate) label: String,
     pub(crate) body: Box<Statement>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ReturnStatement {
     pub(crate) argument: Option<Expression>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct SwitchStatement {
     pub(crate) discriminant: Expression,
     pub(crate) cases: Vec<SwitchCase>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct SwitchCase {
     pub(crate) test: Option<Expression>,
     pub(crate) statements: Vec<Statement>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ThrowStatement {
     pub(crate) argument: Expression,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TryStatement {
     pub(crate) block: Block,
     pub(crate) handler: Option<CatchClause>,
@@ -181,6 +203,7 @@ pub(crate) struct TryStatement {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct CatchClause {
     pub(crate) binding: Option<BindingPattern>,
     /// `catch (e: Error)` — oxc keeps this on `BindingPattern.type_annotation`.
@@ -189,12 +212,14 @@ pub(crate) struct CatchClause {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct WhileStatement {
     pub(crate) test: Expression,
     pub(crate) body: Box<Statement>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct WithStatement {
     pub(crate) object: Expression,
     pub(crate) body: Box<Statement>,
@@ -205,6 +230,7 @@ pub(crate) struct WithStatement {
 // Declarations (8) — mirrors `oxc_ast::ast::Declaration`
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(crate) enum Declaration {
     Variable(VariableDeclaration),
     Function(FunctionDeclaration),
@@ -216,6 +242,7 @@ pub(crate) enum Declaration {
     Namespace(NamespaceDeclaration),
 }
 
+#[derive(Clone)]
 pub(crate) struct VariableDeclaration {
     pub(crate) kind: VariableKind,
     pub(crate) declarations: Vec<VariableDeclarator>,
@@ -224,6 +251,7 @@ pub(crate) struct VariableDeclaration {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) enum VariableKind {
     Var,
     Let,
@@ -232,6 +260,7 @@ pub(crate) enum VariableKind {
     AwaitUsing,
 }
 
+#[derive(Clone)]
 pub(crate) struct VariableDeclarator {
     pub(crate) binding: BindingPattern,
     pub(crate) type_annotation: Option<TypeAnnotation>,
@@ -241,12 +270,14 @@ pub(crate) struct VariableDeclarator {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct UsingDeclaration {
     pub(crate) declarations: Vec<VariableDeclarator>,
     pub(crate) is_await: bool,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct FunctionDeclaration {
     pub(crate) name: String,
     /// `export declare function helper(): string` — `.d.ts` style ambient declaration.
@@ -261,6 +292,7 @@ pub(crate) struct FunctionDeclaration {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ClassDeclaration {
     pub(crate) name: String,
     pub(crate) type_parameters: Vec<TypeParameter>,
@@ -275,6 +307,7 @@ pub(crate) struct ClassDeclaration {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct InterfaceDeclaration {
     pub(crate) name: String,
     pub(crate) type_parameters: Vec<TypeParameter>,
@@ -283,6 +316,7 @@ pub(crate) struct InterfaceDeclaration {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TypeAlias {
     pub(crate) name: String,
     /// `type Pair<T> = …` — a generic alias is not rare in the corpus.
@@ -292,6 +326,7 @@ pub(crate) struct TypeAlias {
 }
 
 /// One `<T extends U = V>` slot, kept verbatim where the pieces are type-level.
+#[derive(Clone)]
 pub(crate) struct TypeParameter {
     pub(crate) name: String,
     pub(crate) constraint: Option<TypeAnnotation>,
@@ -299,6 +334,7 @@ pub(crate) struct TypeParameter {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct EnumDeclaration {
     pub(crate) name: String,
     pub(crate) members: Vec<(String, Option<Expression>)>,
@@ -306,6 +342,7 @@ pub(crate) struct EnumDeclaration {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct NamespaceDeclaration {
     pub(crate) name: String,
     pub(crate) body: Vec<Statement>,
@@ -318,6 +355,7 @@ pub(crate) struct NamespaceDeclaration {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) enum ModuleDeclaration {
     Import(ImportDeclaration),
     ExportNamed(ExportNamedDeclaration),
@@ -329,6 +367,7 @@ pub(crate) enum ModuleDeclaration {
     TsNamespaceExport(TsNamespaceExportDeclaration),
 }
 
+#[derive(Clone)]
 pub(crate) struct ImportDeclaration {
     pub(crate) specifiers: Vec<ImportSpecifier>,
     pub(crate) source: String,
@@ -342,18 +381,21 @@ pub(crate) struct ImportDeclaration {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ImportAttribute {
     pub(crate) key: String,
     pub(crate) value: String,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) enum ImportSpecifier {
     Named { imported: String, local: String },
     Default { local: String },
     Namespace { local: String },
 }
 
+#[derive(Clone)]
 pub(crate) struct ExportNamedDeclaration {
     pub(crate) declaration: Option<Box<Declaration>>,
     pub(crate) specifiers: Vec<(String, String)>,
@@ -361,6 +403,7 @@ pub(crate) struct ExportNamedDeclaration {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ExportDefaultDeclaration {
     pub(crate) declaration: ExportDefaultDeclarationKind,
     pub(crate) span: AimSpan,
@@ -369,6 +412,7 @@ pub(crate) struct ExportDefaultDeclaration {
 /// `export default …` — oxc's `ExportDefaultDeclarationKind` has `FunctionDeclaration`,
 /// `ClassDeclaration`, `TSInterfaceDeclaration` plus the inherited `Expression` variants;
 /// there is no generic `Declaration` variant.
+#[derive(Clone)]
 pub(crate) enum ExportDefaultDeclarationKind {
     Function(Box<FunctionDeclaration>),
     Class(Box<ClassDeclaration>),
@@ -376,17 +420,20 @@ pub(crate) enum ExportDefaultDeclarationKind {
     Expression(Expression),
 }
 
+#[derive(Clone)]
 pub(crate) struct ExportAllDeclaration {
     pub(crate) source: String,
     pub(crate) exported: Option<String>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TsExportAssignment {
     pub(crate) expression: Expression,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TsNamespaceExportDeclaration {
     pub(crate) name: String,
     pub(crate) span: AimSpan,
@@ -396,6 +443,7 @@ pub(crate) struct TsNamespaceExportDeclaration {
 // Class elements (5) — mirrors `oxc_ast::ast::ClassElement`
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(crate) enum ClassElement {
     StaticBlock(StaticBlock),
     Method(MethodDefinition),
@@ -408,23 +456,27 @@ pub(crate) enum ClassElement {
     ConstructSignature(ConstructSignature),
 }
 
+#[derive(Clone)]
 pub(crate) struct CallSignature {
     pub(crate) params: Vec<Parameter>,
     pub(crate) return_type: Option<TypeAnnotation>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ConstructSignature {
     pub(crate) params: Vec<Parameter>,
     pub(crate) return_type: Option<TypeAnnotation>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct StaticBlock {
     pub(crate) body: Vec<Statement>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct MethodDefinition {
     pub(crate) kind: MethodKind,
     pub(crate) key: String,
@@ -443,6 +495,7 @@ pub(crate) struct MethodDefinition {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) enum MethodKind {
     Constructor,
     Method,
@@ -450,6 +503,7 @@ pub(crate) enum MethodKind {
     Set,
 }
 
+#[derive(Clone)]
 pub(crate) struct PropertyDefinition {
     pub(crate) key: String,
     /// `[key]: number` — oxc keeps this on the node, not on `PropertyKey`.
@@ -470,12 +524,14 @@ pub(crate) struct PropertyDefinition {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) enum Accessibility {
     Public,
     Protected,
     Private,
 }
 
+#[derive(Clone)]
 pub(crate) struct AccessorProperty {
     pub(crate) key: String,
     /// `accessor [key]` — see `PropertyDefinition::computed`.
@@ -485,6 +541,7 @@ pub(crate) struct AccessorProperty {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TsIndexSignature {
     pub(crate) parameter: Parameter,
     pub(crate) type_annotation: Option<TypeAnnotation>,
@@ -495,6 +552,7 @@ pub(crate) struct TsIndexSignature {
 // Shared declaration pieces
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(crate) struct Parameter {
     pub(crate) binding: BindingPattern,
     pub(crate) type_annotation: Option<TypeAnnotation>,
@@ -510,6 +568,7 @@ pub(crate) struct Parameter {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) enum BindingPattern {
     Identifier(String),
     Object(ObjectBinding),
@@ -520,6 +579,7 @@ pub(crate) enum BindingPattern {
     Member(Box<Expression>),
 }
 
+#[derive(Clone)]
 pub(crate) struct BindingAssignment {
     pub(crate) left: Box<BindingPattern>,
     /// Boxed: `BindingPattern -> BindingAssignment -> Expression -> AssignmentExpression
@@ -528,12 +588,14 @@ pub(crate) struct BindingAssignment {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ObjectBinding {
     pub(crate) properties: Vec<(String, BindingPattern)>,
     pub(crate) rest: Option<String>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ArrayBinding {
     pub(crate) elements: Vec<Option<BindingPattern>>,
     pub(crate) rest: Option<String>,
@@ -554,6 +616,7 @@ pub(crate) struct TypeAnnotation {
 // Expressions (39) — mirrors `oxc_ast::ast::Expression`
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(crate) enum Expression {
     Boolean(BooleanLiteral),
     Null(NullLiteral),
@@ -602,62 +665,74 @@ pub(crate) enum Expression {
     PrivateField(PrivateFieldExpression),
 }
 
+#[derive(Clone)]
 pub(crate) struct BooleanLiteral {
     pub(crate) value: bool,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct NullLiteral {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct NumericLiteral {
     pub(crate) raw: String,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct BigIntLiteral {
     pub(crate) raw: String,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct RegExpLiteral {
     pub(crate) raw: String,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct StringLiteral {
     pub(crate) value: String,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TemplateLiteral {
     pub(crate) quasis: Vec<String>,
     pub(crate) expressions: Vec<Expression>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct Identifier {
     pub(crate) name: String,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct MetaProperty {
     /// `import.meta` / `new.target`
     pub(crate) raw: String,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct Super {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ArrayExpression {
     pub(crate) elements: Vec<ArrayElement>,
     pub(crate) span: AimSpan,
 }
 
 /// `[...a]` and `[a, , b]` both need a slot the plain `Expression` list cannot give.
+#[derive(Clone)]
 pub(crate) enum ArrayElement {
     Expression(Expression),
     Spread(SpreadElement),
@@ -665,6 +740,7 @@ pub(crate) enum ArrayElement {
     Elision(AimSpan),
 }
 
+#[derive(Clone)]
 pub(crate) struct ArrowFunctionExpression {
     pub(crate) type_parameters: Vec<TypeParameter>,
     pub(crate) params: Vec<Parameter>,
@@ -674,11 +750,13 @@ pub(crate) struct ArrowFunctionExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) enum ArrowBody {
     Block(Block),
     Expression(Box<Expression>),
 }
 
+#[derive(Clone)]
 pub(crate) struct AssignmentExpression {
     pub(crate) left: AssignmentTarget,
     pub(crate) operator: String,
@@ -686,16 +764,19 @@ pub(crate) struct AssignmentExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) enum AssignmentTarget {
     Expression(Box<Expression>),
     Pattern(BindingPattern),
 }
 
+#[derive(Clone)]
 pub(crate) struct AwaitExpression {
     pub(crate) argument: Box<Expression>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct BinaryExpression {
     pub(crate) left: Box<Expression>,
     pub(crate) operator: String,
@@ -703,6 +784,7 @@ pub(crate) struct BinaryExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct CallExpression {
     pub(crate) callee: Box<Expression>,
     pub(crate) arguments: Vec<Argument>,
@@ -713,6 +795,7 @@ pub(crate) struct CallExpression {
 }
 
 /// `f(a, ...rest)` — a spread argument is not an ordinary expression slot.
+#[derive(Clone)]
 pub(crate) enum Argument {
     Expression(Expression),
     Spread(SpreadElement),
@@ -722,17 +805,20 @@ pub(crate) enum Argument {
 ///
 /// oxc keeps this out of `Expression` (it is a variant of `ArrayExpressionElement` and of
 /// `Argument`), so AIM defines it once here rather than three times.
+#[derive(Clone)]
 pub(crate) struct SpreadElement {
     pub(crate) argument: Box<Expression>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ChainExpression {
     /// The innermost expression the `?.` chain wraps.
     pub(crate) expression: Box<Expression>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ClassExpression {
     /// Boxed: `ClassDeclaration` holds `Option<Expression>`, so an inline class here is a
     /// recursive type with infinite size (`E0072`).
@@ -740,6 +826,7 @@ pub(crate) struct ClassExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ConditionalExpression {
     pub(crate) test: Box<Expression>,
     pub(crate) consequent: Box<Expression>,
@@ -747,6 +834,7 @@ pub(crate) struct ConditionalExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct FunctionExpression {
     pub(crate) name: Option<String>,
     pub(crate) params: Vec<Parameter>,
@@ -757,12 +845,14 @@ pub(crate) struct FunctionExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ImportExpression {
     pub(crate) source: Box<Expression>,
     pub(crate) options: Option<Box<Expression>>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct LogicalExpression {
     pub(crate) left: Box<Expression>,
     pub(crate) operator: String,
@@ -770,6 +860,7 @@ pub(crate) struct LogicalExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct NewExpression {
     pub(crate) callee: Box<Expression>,
     pub(crate) arguments: Vec<Expression>,
@@ -779,11 +870,13 @@ pub(crate) struct NewExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ObjectExpression {
     pub(crate) properties: Vec<ObjectProperty>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ObjectProperty {
     pub(crate) kind: PropertyKind,
     /// `None` for `{...o}`.
@@ -799,6 +892,7 @@ pub(crate) struct ObjectProperty {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) enum PropertyKind {
     Init,
     Get,
@@ -806,32 +900,38 @@ pub(crate) enum PropertyKind {
     Spread,
 }
 
+#[derive(Clone)]
 pub(crate) struct ParenthesizedExpression {
     pub(crate) expression: Box<Expression>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct SequenceExpression {
     pub(crate) expressions: Vec<Expression>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TaggedTemplateExpression {
     pub(crate) tag: Box<Expression>,
     pub(crate) quasi: TemplateLiteral,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ThisExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct UnaryExpression {
     pub(crate) operator: String,
     pub(crate) argument: Box<Expression>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct UpdateExpression {
     pub(crate) operator: String,
     pub(crate) argument: Box<Expression>,
@@ -839,57 +939,67 @@ pub(crate) struct UpdateExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct YieldExpression {
     pub(crate) argument: Option<Box<Expression>>,
     pub(crate) delegate: bool,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct PrivateInExpression {
     pub(crate) private_name: String,
     pub(crate) right: Box<Expression>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct JsxElement {
     pub(crate) raw: String,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct JsxFragment {
     pub(crate) raw: String,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TsAsExpression {
     pub(crate) expression: Box<Expression>,
     pub(crate) type_annotation: TypeAnnotation,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TsSatisfiesExpression {
     pub(crate) expression: Box<Expression>,
     pub(crate) type_annotation: TypeAnnotation,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TsTypeAssertion {
     pub(crate) expression: Box<Expression>,
     pub(crate) type_annotation: TypeAnnotation,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TsNonNullExpression {
     pub(crate) expression: Box<Expression>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct TsInstantiationExpression {
     pub(crate) expression: Box<Expression>,
     pub(crate) type_arguments: Vec<TypeAnnotation>,
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct ComputedMemberExpression {
     pub(crate) object: Box<Expression>,
     pub(crate) expression: Box<Expression>,
@@ -898,6 +1008,7 @@ pub(crate) struct ComputedMemberExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct StaticMemberExpression {
     pub(crate) object: Box<Expression>,
     pub(crate) property: String,
@@ -906,6 +1017,7 @@ pub(crate) struct StaticMemberExpression {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone)]
 pub(crate) struct PrivateFieldExpression {
     pub(crate) object: Box<Expression>,
     pub(crate) private_name: String,
@@ -923,6 +1035,7 @@ pub(crate) struct PrivateFieldExpression {
 /// The platform facts live here rather than in a front end: `@Entry`, `@CustomDialog` and
 /// `@Reusable` are ArkUI concepts, not syntax, so any source language that can state them
 /// gets the same lowering from `aim2abc`.
+#[derive(Clone)]
 pub(crate) struct Component {
     pub(crate) name: String,
     pub(crate) protocol: ComponentProtocol,
@@ -949,6 +1062,7 @@ pub(crate) enum ComponentProtocol {
     V2,
 }
 
+#[derive(Clone)]
 pub(crate) struct Decorator {
     pub(crate) name: String,
     pub(crate) arguments: Vec<Expression>,
@@ -958,6 +1072,7 @@ pub(crate) struct Decorator {
 }
 
 /// A decorated struct member together with the accessor the protocol derives from it.
+#[derive(Clone)]
 pub(crate) struct StateField {
     pub(crate) name: String,
     pub(crate) type_annotation: Option<TypeAnnotation>,
@@ -985,6 +1100,7 @@ pub(crate) struct StateField {
 
 /// The 15 `ObservedProperty*` / `SynchedProperty*` / `createStorage*` / `initializeConsume`
 /// forms, named so `aim2es` can pick the constructor.
+#[derive(Clone)]
 pub(crate) struct Backstore {
     /// The class the constructor names (`new <kind>(...)`).
     pub(crate) kind: BackstoreKind,
@@ -1026,12 +1142,14 @@ pub(crate) enum BackstoreKind {
 }
 
 /// `private __x: <backstore><T>` plus its get/set pair. `@ObjectLink` has no setter.
+#[derive(Clone)]
 pub(crate) struct Accessor {
     pub(crate) has_setter: bool,
     pub(crate) span: AimSpan,
 }
 
 /// One of the 11 protocol members.
+#[derive(Clone)]
 pub(crate) struct LifecycleMember {
     pub(crate) kind: LifecycleKind,
     pub(crate) body: Option<Block>,
@@ -1057,6 +1175,7 @@ pub(crate) enum LifecycleKind {
 ///
 /// This is the whole shape of `process_component_build.rs`: a flat, nested sequence of
 /// these frames replaces the declared component tree.
+#[derive(Clone)]
 pub(crate) struct Frame {
     pub(crate) view_class: String,
     pub(crate) construct_params: Vec<Expression>,
@@ -1069,6 +1188,7 @@ pub(crate) struct Frame {
 }
 
 /// The `paramsLambda` assigned to `componentCall.paramsGenerator_`.
+#[derive(Clone)]
 pub(crate) struct ParamGenerator {
     pub(crate) params: Vec<Parameter>,
     pub(crate) body: Option<Block>,
@@ -1077,10 +1197,12 @@ pub(crate) struct ParamGenerator {
 
 /// A fragment the reference requires verbatim, because `oxc_codegen` would print it
 /// differently: `new` arguments, object-property aliasing, import aliasing.
+#[derive(Clone)]
 pub(crate) struct RawFragment {
     pub(crate) raw: String,
     pub(crate) span: AimSpan,
 }
+#[derive(Clone)]
 pub(crate) enum NamespaceKind {
     Namespace,
     Module,

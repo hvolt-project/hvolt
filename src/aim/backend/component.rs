@@ -369,11 +369,486 @@ pub(crate) fn member_elements(
     }
 }
 
+/// `-1`, as `elmtId = -1` is written.
+fn minus_one() -> aim::Expression {
+    aim::Expression::Unary(aim::UnaryExpression {
+        operator: "-".to_string(),
+        argument: Box::new(aim::Expression::Numeric(aim::NumericLiteral {
+            raw: "1".to_string(),
+            span: generated(),
+        })),
+        span: generated(),
+    })
+}
+
+/// One constructor parameter, by name, with an optional default.
+fn parameter(name: &str, default: Option<aim::Expression>) -> aim::Parameter {
+    aim::Parameter {
+        binding: aim::BindingPattern::Identifier(name.to_string()),
+        type_annotation: None,
+        default,
+        rest: false,
+        optional: false,
+        accessibility: None,
+        readonly: false,
+        is_override: false,
+        span: generated(),
+    }
+}
+
+/// `this.<property> = <value>;`
+fn assign_property(property: &str, value: aim::Expression) -> aim::Statement {
+    aim::Statement::Expression(aim::ExpressionStatement {
+        expression: aim::Expression::Assignment(aim::AssignmentExpression {
+            left: aim::AssignmentTarget::Expression(Box::new(member(this_(), property))),
+            operator: "=".to_string(),
+            right: Box::new(value),
+            span: generated(),
+        }),
+        span: generated(),
+    })
+}
+
+/// `super(<args>);`
+fn call_super(arguments: Vec<aim::Expression>) -> aim::Statement {
+    aim::Statement::Expression(aim::ExpressionStatement {
+        expression: aim::Expression::Call(aim::CallExpression {
+            callee: Box::new(aim::Expression::Super(aim::Super { span: generated() })),
+            arguments: arguments
+                .into_iter()
+                .map(aim::Argument::Expression)
+                .collect(),
+            type_arguments: Vec::new(),
+            optional: false,
+            span: generated(),
+        }),
+        span: generated(),
+    })
+}
+
+/// The constructor a component is created through.
+///
+/// V1 takes four arguments up to `super` and installs the caller's `paramsGenerator_`
+/// (`process_component_class.js`), V2 takes three; both end with the member initializers and
+/// `this.finalizeConstruction()`. Read from the emitter's output for a component of each
+/// protocol, not from a guess about what the runtime accepts.
+fn constructor_element(component: &aim::Component) -> aim::ClassElement {
+    let mut parameters = vec![
+        parameter("parent", None),
+        parameter("params", None),
+        parameter("__localStorage", None),
+        parameter("elmtId", Some(minus_one())),
+        parameter("paramsLambda", None),
+    ];
+    let mut body = Vec::new();
+    match component.protocol {
+        aim::ComponentProtocol::V1 => {
+            // `paramsLambda = undefined` is V1's default; V2 leaves the parameter bare.
+            parameters[4] = parameter("paramsLambda", Some(identifier("undefined")));
+            parameters.push(parameter("extraInfo", None));
+            body.push(call_super(vec![
+                identifier("parent"),
+                identifier("__localStorage"),
+                identifier("elmtId"),
+                identifier("extraInfo"),
+            ]));
+            // `if (typeof paramsLambda === 'function') { this.paramsGenerator_ = paramsLambda; }`
+            body.push(aim::Statement::If(aim::IfStatement {
+                test: aim::Expression::Binary(aim::BinaryExpression {
+                    left: Box::new(aim::Expression::Unary(aim::UnaryExpression {
+                        operator: "typeof".to_string(),
+                        argument: Box::new(identifier("paramsLambda")),
+                        span: generated(),
+                    })),
+                    operator: "===".to_string(),
+                    right: Box::new(aim::Expression::String(aim::StringLiteral {
+                        value: "function".to_string(),
+                        span: generated(),
+                    })),
+                    span: generated(),
+                }),
+                consequent: Box::new(aim::Statement::Block(aim::Block {
+                    directives: Vec::new(),
+                    statements: vec![assign_property(
+                        "paramsGenerator_",
+                        identifier("paramsLambda"),
+                    )],
+                    span: generated(),
+                })),
+                alternate: None,
+                span: generated(),
+            }));
+            // `this.setInitiallyProvidedValue(params);`
+            body.push(aim::Statement::Expression(aim::ExpressionStatement {
+                expression: call(
+                    member(this_(), "setInitiallyProvidedValue"),
+                    vec![identifier("params")],
+                ),
+                span: generated(),
+            }));
+        }
+        aim::ComponentProtocol::V2 => {
+            parameters.push(parameter("extraInfo", None));
+            body.push(call_super(vec![
+                identifier("parent"),
+                identifier("elmtId"),
+                identifier("extraInfo"),
+            ]));
+        }
+    }
+    for field in &component.fields {
+        if let Some(initial) = &field.initial {
+            if let Some(value) = expression_from_source(initial) {
+                body.push(assign_property(&field.name, value));
+            }
+        }
+    }
+    // `this.finalizeConstruction();`
+    body.push(aim::Statement::Expression(aim::ExpressionStatement {
+        expression: call(member(this_(), "finalizeConstruction"), Vec::new()),
+        span: generated(),
+    }));
+    aim::ClassElement::Method(aim::MethodDefinition {
+        kind: aim::MethodKind::Constructor,
+        key: "constructor".to_string(),
+        computed: false,
+        type_parameters: Vec::new(),
+        params: parameters,
+        return_type: None,
+        body: Some(aim::Block {
+            directives: Vec::new(),
+            statements: body,
+            span: generated(),
+        }),
+        is_static: false,
+        is_abstract: false,
+        is_async: false,
+        is_generator: false,
+        accessibility: None,
+        decorators: Vec::new(),
+        span: generated(),
+    })
+}
+
+/// The method name, parameters and return type a lifecycle kind is emitted with.
+///
+/// The two protocols name different members and give them different signatures: a V1 class
+/// emits `setInitiallyProvidedValue(params: <Name>_Params)`, `updateStateVars(params: <Name>_Params)`,
+/// `purgeVariableDependenciesOnElmtId(rmElmtId)` untyped and `aboutToBeDeleted()`; a V2 class
+/// emits `public resetStateVarsOnReuse(params: Object): void`. Both are read from the emitter's
+/// output for a component of each protocol.
+fn lifecycle_signature(
+    kind: aim::LifecycleKind,
+    protocol: aim::ComponentProtocol,
+    component: &str,
+) -> Option<(&'static str, Vec<aim::Parameter>, Option<String>)> {
+    use aim::LifecycleKind::*;
+    let params = format!("{component}_Params");
+    let typed = |ty: &str| {
+        Some(vec![aim::Parameter {
+            binding: aim::BindingPattern::Identifier("params".to_string()),
+            type_annotation: Some(aim::TypeAnnotation {
+                raw: ty.to_string(),
+                span: generated(),
+            }),
+            default: None,
+            rest: false,
+            optional: false,
+            accessibility: None,
+            readonly: false,
+            is_override: false,
+            span: generated(),
+        }])
+    };
+    match (protocol, kind) {
+        (aim::ComponentProtocol::V1, SetInitiallyProvidedValue) => {
+            Some(("setInitiallyProvidedValue", typed(&params)?, None))
+        }
+        (aim::ComponentProtocol::V1, UpdateStateVars) => {
+            Some(("updateStateVars", typed(&params)?, None))
+        }
+        (aim::ComponentProtocol::V1, PurgeVariableDependenciesOnElmtId) => Some((
+            "purgeVariableDependenciesOnElmtId",
+            vec![aim::Parameter {
+                binding: aim::BindingPattern::Identifier("rmElmtId".to_string()),
+                type_annotation: None,
+                default: None,
+                rest: false,
+                optional: false,
+                accessibility: None,
+                readonly: false,
+                is_override: false,
+                span: generated(),
+            }],
+            None,
+        )),
+        (aim::ComponentProtocol::V1, AboutToBeDeleted) => {
+            Some(("aboutToBeDeleted", Vec::new(), None))
+        }
+        (aim::ComponentProtocol::V1, UpdateRecycleElmtId) => Some((
+            "updateRecycleElmtId",
+            vec![aim::Parameter {
+                binding: aim::BindingPattern::Identifier("newElmtId".to_string()),
+                type_annotation: Some(aim::TypeAnnotation {
+                    raw: "number".to_string(),
+                    span: generated(),
+                }),
+                default: None,
+                rest: false,
+                optional: false,
+                accessibility: None,
+                readonly: false,
+                is_override: false,
+                span: generated(),
+            }],
+            Some("void".to_string()),
+        )),
+        (aim::ComponentProtocol::V1, ResetStateVarsOnReuse)
+        | (aim::ComponentProtocol::V2, ResetStateVarsOnReuse) => Some((
+            "resetStateVarsOnReuse",
+            typed("Object")?,
+            Some("void".to_string()),
+        )),
+        // A V1-only member under V2 is never emitted; a lifecycle kind without a signature yet
+        // has no entry rather than a guessed one.
+        _ => None,
+    }
+}
+
+/// One lifecycle member as a class method.
+///
+/// `aboutToBeDeleted` always carries the same two statements; every other member prints an
+/// empty body when the front end did not record one.
+fn lifecycle_element(
+    lifecycle: &aim::LifecycleMember,
+    protocol: aim::ComponentProtocol,
+    component: &str,
+) -> Option<aim::ClassElement> {
+    let (name, params, return_type) = lifecycle_signature(lifecycle.kind, protocol, component)?;
+    let statements = if matches!(lifecycle.kind, aim::LifecycleKind::AboutToBeDeleted)
+        && matches!(protocol, aim::ComponentProtocol::V1)
+    {
+        vec![
+            aim::Statement::Expression(aim::ExpressionStatement {
+                expression: call(
+                    member(member_call_target(), "delete"),
+                    vec![call(member(this_(), "id__"), Vec::new())],
+                ),
+                span: generated(),
+            }),
+            aim::Statement::Expression(aim::ExpressionStatement {
+                expression: call(member(this_(), "aboutToBeDeletedInternal"), Vec::new()),
+                span: generated(),
+            }),
+        ]
+    } else {
+        Vec::new()
+    };
+    Some(aim::ClassElement::Method(aim::MethodDefinition {
+        kind: aim::MethodKind::Method,
+        key: name.to_string(),
+        computed: false,
+        type_parameters: Vec::new(),
+        params,
+        return_type: return_type.map(|raw| aim::TypeAnnotation {
+            raw,
+            span: generated(),
+        }),
+        body: Some(aim::Block {
+            directives: Vec::new(),
+            statements,
+            span: generated(),
+        }),
+        is_static: false,
+        is_abstract: false,
+        is_async: false,
+        is_generator: false,
+        // V2 writes `public` on `resetStateVarsOnReuse`; V1 writes no modifier at all.
+        accessibility: matches!(protocol, aim::ComponentProtocol::V2)
+            .then_some(aim::Accessibility::Public),
+        decorators: Vec::new(),
+        span: generated(),
+    }))
+}
+
+/// `SubscriberManager.Get()` — the receiver `aboutToBeDeleted` deletes through.
+fn member_call_target() -> aim::Expression {
+    call(member(identifier("SubscriberManager"), "Get"), Vec::new())
+}
+
+/// One frame: `this.observeComponentCreation2((elmtId, isInitialRender) => { <create> }, X)`
+/// followed by the child frames and the `pop` that closes it.
+///
+/// The children are emitted after the parent's own creation call, at the same depth, and the
+/// pops come back in reverse — which is why this returns a list of statements rather than one.
+fn frame_statements(frame: &aim::Frame) -> Vec<aim::Statement> {
+    let view = &frame.view_class;
+    let created = aim::Statement::Expression(aim::ExpressionStatement {
+        expression: call(
+            member(identifier(view), "create"),
+            frame.construct_params.clone(),
+        ),
+        span: generated(),
+    });
+    let observe = aim::Statement::Expression(aim::ExpressionStatement {
+        expression: call(
+            member(this_(), "observeComponentCreation2"),
+            vec![
+                aim::Expression::Arrow(aim::ArrowFunctionExpression {
+                    params: vec![
+                        aim::Parameter {
+                            binding: aim::BindingPattern::Identifier("elmtId".to_string()),
+                            type_annotation: None,
+                            default: None,
+                            rest: false,
+                            optional: false,
+                            accessibility: None,
+                            readonly: false,
+                            is_override: false,
+                            span: generated(),
+                        },
+                        aim::Parameter {
+                            binding: aim::BindingPattern::Identifier("isInitialRender".to_string()),
+                            type_annotation: None,
+                            default: None,
+                            rest: false,
+                            optional: false,
+                            accessibility: None,
+                            readonly: false,
+                            is_override: false,
+                            span: generated(),
+                        },
+                    ],
+                    body: aim::ArrowBody::Block(aim::Block {
+                        directives: Vec::new(),
+                        statements: vec![created],
+                        span: generated(),
+                    }),
+                    is_async: false,
+                    return_type: None,
+                    type_parameters: Vec::new(),
+                    span: generated(),
+                }),
+                identifier(view),
+            ],
+        ),
+        span: generated(),
+    });
+    let mut out = vec![observe];
+    for child in &frame.children {
+        out.extend(frame_statements(child));
+    }
+    out.push(aim::Statement::Expression(aim::ExpressionStatement {
+        expression: call(member(identifier(view), "pop"), Vec::new()),
+        span: generated(),
+    }));
+    out
+}
+
+/// `initialRender() { … }` — the frames of the component's `build()` body.
+fn initial_render_element(component: &aim::Component) -> aim::ClassElement {
+    let statements = component
+        .build
+        .as_ref()
+        .map(frame_statements)
+        .unwrap_or_default();
+    aim::ClassElement::Method(aim::MethodDefinition {
+        kind: aim::MethodKind::Method,
+        key: "initialRender".to_string(),
+        computed: false,
+        type_parameters: Vec::new(),
+        params: Vec::new(),
+        return_type: None,
+        body: Some(aim::Block {
+            directives: Vec::new(),
+            statements,
+            span: generated(),
+        }),
+        is_static: false,
+        is_abstract: false,
+        is_async: false,
+        is_generator: false,
+        accessibility: None,
+        decorators: Vec::new(),
+        span: generated(),
+    })
+}
+
+/// `rerender() { this.updateDirtyElements(); }` — every class ends with it.
+fn rerender_element() -> aim::ClassElement {
+    aim::ClassElement::Method(aim::MethodDefinition {
+        kind: aim::MethodKind::Method,
+        key: "rerender".to_string(),
+        computed: false,
+        type_parameters: Vec::new(),
+        params: Vec::new(),
+        return_type: None,
+        body: Some(aim::Block {
+            directives: Vec::new(),
+            statements: vec![aim::Statement::Expression(aim::ExpressionStatement {
+                expression: call(member(this_(), "updateDirtyElements"), Vec::new()),
+                span: generated(),
+            })],
+            span: generated(),
+        }),
+        is_static: false,
+        is_abstract: false,
+        is_async: false,
+        is_generator: false,
+        accessibility: None,
+        decorators: Vec::new(),
+        span: generated(),
+    })
+}
+
+/// `static getEntryName(): string { return '<Name>'; }` — how the router finds a page root.
+fn entry_name_element(component: &aim::Component) -> aim::ClassElement {
+    aim::ClassElement::Method(aim::MethodDefinition {
+        kind: aim::MethodKind::Method,
+        key: "getEntryName".to_string(),
+        computed: false,
+        type_parameters: Vec::new(),
+        params: Vec::new(),
+        return_type: Some(aim::TypeAnnotation {
+            raw: "string".to_string(),
+            span: generated(),
+        }),
+        body: Some(aim::Block {
+            directives: Vec::new(),
+            statements: vec![aim::Statement::Return(aim::ReturnStatement {
+                argument: Some(aim::Expression::String(aim::StringLiteral {
+                    value: component.name.clone(),
+                    span: generated(),
+                })),
+                span: generated(),
+            })],
+            span: generated(),
+        }),
+        is_static: true,
+        is_abstract: false,
+        is_async: false,
+        is_generator: false,
+        accessibility: None,
+        decorators: Vec::new(),
+        span: generated(),
+    })
+}
+
 /// The component as a class declaration, so the class printer can write it.
 pub(crate) fn component_to_class(component: &aim::Component) -> aim::ClassDeclaration {
-    let mut members = Vec::new();
+    let mut members = vec![constructor_element(component)];
+    for lifecycle in &component.lifecycle {
+        if let Some(element) = lifecycle_element(lifecycle, component.protocol, &component.name) {
+            members.push(element);
+        }
+    }
     for field in &component.fields {
         members.extend(member_elements(field, component.protocol));
+    }
+    members.push(initial_render_element(component));
+    members.push(rerender_element());
+    if component.is_entry {
+        members.push(entry_name_element(component));
     }
     aim::ClassDeclaration {
         name: component.name.clone(),

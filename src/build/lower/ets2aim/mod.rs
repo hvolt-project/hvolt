@@ -279,7 +279,24 @@ struct PlainChildPassed {
         let printed = crate::aim::backend::component::print_component_text(&component, source);
         assert_eq!(
             printed,
-            "class PlainChildPassed extends ViewV2 {\n\tplain: number;\n}\n"
+            "class PlainChildPassed extends ViewV2 {\n\
+             \tconstructor(parent, params, __localStorage, elmtId = -1, paramsLambda, extraInfo) {\n\
+             \t\tsuper(parent, elmtId, extraInfo);\n\
+             \t\tthis.plain = 0;\n\
+             \t\tthis.finalizeConstruction();\n\
+             \t}\n\
+             \tpublic resetStateVarsOnReuse(params: Object): void {}\n\
+             \tplain: number;\n\
+             \tinitialRender() {\n\
+             \t\tthis.observeComponentCreation2((elmtId, isInitialRender) => {\n\
+             \t\t\tColumn.create();\n\
+             \t\t}, Column);\n\
+             \t\tColumn.pop();\n\
+             \t}\n\
+             \trerender() {\n\
+             \t\tthis.updateDirtyElements();\n\
+             \t}\n\
+             }\n"
         );
     }
 
@@ -299,7 +316,24 @@ struct Page {
         let printed = crate::aim::backend::component::print_component_text(&component, source);
         assert_eq!(
             printed,
-            "class Page extends ViewV2 {\n\t@Local count: number;\n}\n"
+            "class Page extends ViewV2 {\n\
+             \tconstructor(parent, params, __localStorage, elmtId = -1, paramsLambda, extraInfo) {\n\
+             \t\tsuper(parent, elmtId, extraInfo);\n\
+             \t\tthis.count = 0;\n\
+             \t\tthis.finalizeConstruction();\n\
+             \t}\n\
+             \tpublic resetStateVarsOnReuse(params: Object): void {}\n\
+             \t@Local count: number;\n\
+             \tinitialRender() {\n\
+             \t\tthis.observeComponentCreation2((elmtId, isInitialRender) => {\n\
+             \t\t\tColumn.create();\n\
+             \t\t}, Column);\n\
+             \t\tColumn.pop();\n\
+             \t}\n\
+             \trerender() {\n\
+             \t\tthis.updateDirtyElements();\n\
+             \t}\n\
+             }\n"
         );
     }
 
@@ -341,17 +375,17 @@ struct PlainChildPassed {
             .split("class PlainChildPassed extends ViewV2 {")
             .nth(1)
             .expect("the printed block");
-        let actual = actual.split('}').next().expect("the member list");
-        assert_eq!(actual.trim(), "plain: number;", "the member list");
-        // The same member the emitter declares, so the two agree on what the class holds.
-        assert!(
-            emitted.contains("\tplain: number;"),
-            "the emitter declares the same member:\n{emitted}"
-        );
-        // The constructor, the lifecycle members and the render body still come from the
-        // existing emitter: the printer covers the header and the members, and this test says
-        // only that much.
-        let _ = expected;
+        // Both sides stop where the render body starts: the constructor and the member
+        // declarations are what the printer covers, and `initialRender` is still the existing
+        // emitter's.
+        let actual = actual
+            .split("\tinitialRender()")
+            .next()
+            .expect("the printed head");
+        // The emitter's slice stops before `initialRender`, so it has no closing brace; drop
+        // the printer's so both sides cover the same members.
+        let actual = actual.strip_suffix("}\n").unwrap_or(actual);
+        assert_eq!(actual, expected, "skeleton before initialRender");
     }
 
     /// How far the printed skeleton gets across every fixture.
@@ -407,8 +441,11 @@ struct PlainChildPassed {
                     let Some(theirs) = emitted.split(&marker).nth(1) else {
                         continue;
                     };
+                    // The class block ends at `\n}` and the newline after it belongs to the
+                    // block: stopping at `end + 2` left the printer one byte longer than the
+                    // emitter for every component, which read as "nothing matches".
                     let theirs = match theirs.find("\n}\n") {
-                        Some(end) => &theirs[..end + 2],
+                        Some(end) => &theirs[..(end + 3).min(theirs.len())],
                         None => continue,
                     };
                     let ours = match printed.split(&marker).nth(1) {
