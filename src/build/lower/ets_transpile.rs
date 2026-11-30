@@ -81,7 +81,11 @@ pub fn transpile(source: &str, opts: &TranspileOptions) -> Result<String, String
     // `.js`. The branch that prints the tree back keeps every one of them, so this is the only
     // place the two readings diverge (`lower::ets_js_emit`).
     let settled = crate::build::lower::ets_js_emit::js_half(written, &settled)?;
-    Ok(crate::build::ets_transform::es_object_to_any(&settled))
+    // The last step of the transpile: hand the TypeScript to AIM and print it back, so the
+    // intermediate layer is exercised by every real build. `HVOLT_AIM=off` bypasses it.
+    Ok(super::aim_stage::through_aim(
+        crate::build::ets_transform::es_object_to_any(&settled),
+    ))
 }
 
 fn transpile_masked(source: &str, opts: &TranspileOptions) -> Result<String, String> {

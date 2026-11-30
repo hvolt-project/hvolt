@@ -177,6 +177,111 @@ pub(crate) fn with_leading_comments(text: &str, start: usize, end: usize) -> Str
     text[from..end].to_string()
 }
 
+/// Print a program for byte comparison, with comments and decorator reordering off.
+///
+/// The AIM round-trip gate compares two programs printed from different trees: the parsed
+/// original, and the one rebuilt out of AIM. Comments are attached by source position and the
+/// decorator pass matches token positions, so in the rebuilt tree both would report formatting
+/// noise rather than a difference in the nodes. Turning them off keeps the comparison about
+/// structure while leaving this file as the only place a printer is configured.
+#[cfg(test)]
+pub(crate) fn print_for_comparison(program: &Program<'_>) -> String {
+    oxc_codegen::Codegen::new()
+        .with_options(oxc_codegen::CodegenOptions {
+            single_quote: true,
+            comments: false,
+            annotation_comments: false,
+            legal_comments: oxc_codegen::LegalComment::None,
+            ..Default::default()
+        })
+        .build(program)
+        .code
+}
+
+/// Print a single expression, with the formatting decisions of [`print_program`].
+///
+/// Expression-level comparisons -- the AIM round-trip unit tests that check one node family at
+/// a time -- need the same quoting and escaping rules as whole-file output, so they call this
+/// instead of configuring a printer of their own. Keeping the only `Codegen` here is what makes
+/// "how the output looks has exactly one definition" true.
+#[cfg(test)]
+pub(crate) fn print_expression(expression: &oxc_ast::ast::Expression<'_>) -> String {
+    let mut codegen = oxc_codegen::Codegen::new().with_options(oxc_codegen::CodegenOptions {
+        single_quote: true,
+        ..Default::default()
+    });
+    codegen.print_expression(expression);
+    codegen.into_source_text()
+}
+
+/// The spans of `<...>` type arguments on `new` constructions, whatever the callee.
+///
+/// `oxc_codegen` never prints a `NewExpression`'s type arguments
+/// (`oxc_codegen-0.75.1/src/gen.rs:2152`), so a printer round-trip silently loses
+/// `new Map<string, string>([])`. AIM keeps them, which makes a plain text comparison report
+/// every such construction as a difference. Callers that compare printed output drop these
+/// spans first, so the comparison stays about the nodes.
+#[cfg(test)]
+pub(crate) fn new_type_arguments(source: &str) -> Vec<(usize, usize)> {
+    use crate::build::lex::{tokenize, Kind};
+    let tokens: Vec<crate::build::lex::Token<'_>> = tokenize(source)
+        .into_iter()
+        .filter(|token| token.kind != Kind::Comment)
+        .collect();
+    let mut spans = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind != Kind::Ident || token.text != "new" {
+            continue;
+        }
+        // `new A`, `new a.b.A`, `new A<T>`: walk the dotted callee, then look for a `<`.
+        let mut cursor = index + 1;
+        while let Some(callee) = tokens.get(cursor) {
+            if callee.kind == Kind::Ident {
+                cursor += 1;
+                if tokens.get(cursor).is_some_and(|t| t.is_punct('.')) {
+                    cursor += 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        let Some(open) = tokens.get(cursor) else {
+            continue;
+        };
+        if !open.is_punct('<') {
+            continue;
+        }
+        if let Some(close) = closing_angle(&tokens, cursor) {
+            spans.push((open.start, close + 1));
+        }
+    }
+    spans
+}
+
+/// Remove `<...>` type arguments on `new` constructions from printed text.
+///
+/// AIM carries them on the callee, so its output says `new Map<string, string>([])` where a
+/// plain printer round-trip says `new Map([])`. Comparisons drop them from both sides so the
+/// assertion stays about the nodes instead of which side is more faithful.
+#[cfg(test)]
+pub(crate) fn without_new_type_arguments(text: &str) -> String {
+    let spans = new_type_arguments(text);
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (start, end) in spans {
+        if start < cursor || end > text.len() {
+            continue;
+        }
+        out.push_str(&text[cursor..start]);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
 /// The spans of `new Foo<…>` type arguments, so a caller can leave them alone.
 ///
 /// A construction may name a dotted type (`new a.b.Foo<…>`) and the arguments may nest

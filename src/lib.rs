@@ -3,6 +3,7 @@
 //
 // The binary in `main.rs` is a thin shim over [`main_entry`]; every module keeps
 // its `crate::` paths because they now resolve inside this crate.
+pub mod aim;
 pub mod build;
 pub mod cli;
 pub mod device;
