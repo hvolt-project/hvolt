@@ -41,6 +41,9 @@ pub(crate) fn lower_program(ctx: &LowerCtx<'_>, program: &ox::Program<'_>) -> ai
             .iter()
             .map(|s| statement::lower_statement(ctx, s))
             .collect(),
+        // The TS front end never produces a component: a struct is not TypeScript. The Ets
+        // front end (`build/lower/ets2aim`) fills this in.
+        components: Vec::new(),
         comments: program
             .comments
             .iter()

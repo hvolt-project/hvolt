@@ -78,6 +78,31 @@ pub(super) fn span_at(offset: usize, len: usize) -> Span {
     Span::new(offset as u32, (offset + len) as u32)
 }
 
+/// A whole `.ets` file as AIM: the statements the TS parser can already see, plus the
+/// components only this front end knows about.
+///
+/// The source is read twice on purpose. `read_component_file` masks it into parseable
+/// TypeScript; that same masked text is what `aim::frontend::lower_program` lowers. Doing it
+/// this way means the statement half of a `.ets` file goes through exactly the code the round-
+/// trip gate already holds to 1541 fixtures, instead of a second implementation.
+pub(crate) fn lower_file(source: &str) -> Result<aim::AimFile, String> {
+    let components = lower_components(source)?;
+    // The same three-step mask `read_component_file` applies, stopping before it reads the
+    // components: `AimFile` needs the masked text itself, and `ComponentFile` does not carry
+    // it (its doc comment says `prepared`, the struct has no such field).
+    let masked = crate::build::ets::mask::mask_builder_decorators_with_locals(source).source;
+    let masked = crate::build::ets::children::rewrite_builders(
+        &crate::build::ets::preprocess::preprocess(&masked),
+        &[],
+    );
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, &masked, oxc_span::SourceType::ts()).parse();
+    let ctx = crate::aim::frontend::LowerCtx::new(&masked);
+    let mut file = crate::aim::frontend::lower_program(&ctx, &parsed.program);
+    file.components = components;
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +197,35 @@ struct Page {
 
         // A member with no decorator still appears: it becomes a plain field declaration.
         assert!(page.fields[2].decorators.is_empty());
+    }
+
+    /// The whole file, not just its components: a `.ets` source becomes an `AimFile` whose
+    /// statements went through the same lowering the round-trip gate holds, plus the component
+    /// the TS front end cannot see.
+    #[test]
+    fn a_file_carries_both_its_statements_and_its_component() {
+        let source = "\
+const helper: number = 1;
+
+@Entry
+@Component
+struct Page {
+  @State count: number = 0;
+  build() {
+    Column() {}
+  }
+}
+";
+        let file = lower_file(source).expect("lower");
+        assert_eq!(file.components.len(), 1, "one component");
+        assert_eq!(file.components[0].name, "Page");
+        assert!(file.components[0].is_entry);
+        assert_eq!(file.components[0].fields.len(), 1, "one state member");
+        // The statement half survives: a `.ets` file is TypeScript with a struct in it.
+        assert!(
+            !file.statements.is_empty(),
+            "the declaration lowered into statements"
+        );
     }
 
     #[test]

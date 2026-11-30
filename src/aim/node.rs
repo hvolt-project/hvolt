@@ -14,6 +14,13 @@ pub(crate) struct AimFile {
     /// File-level directive prologue such as `"use shared"` before any statement.
     pub(crate) directives: Vec<String>,
     pub(crate) statements: Vec<Statement>,
+    /// The file's `@Component` / `@ComponentV2` structs, in source order.
+    ///
+    /// They live beside the statements rather than inside them because a struct is not a
+    /// statement in any source language: it is a platform fact the back end lowers into a
+    /// class skeleton. A file with no struct leaves this empty, and the round-trip gate is
+    /// unaffected -- it never produces one.
+    pub(crate) components: Vec<Component>,
     /// Comments in source order. `oxc_codegen` re-attaches them by span, so a file printed
     /// from AIM keeps every comment the source had.
     pub(crate) comments: Vec<AimComment>,
