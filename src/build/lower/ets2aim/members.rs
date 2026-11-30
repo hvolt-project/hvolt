@@ -69,6 +69,14 @@ pub(super) fn state_field_of(info: &FieldInfo, source: &str) -> aim::StateField 
     });
     aim::StateField {
         name: info.name.clone(),
+        // The printing facts, taken from the same source the emitter reads: the accessibility
+        // word as written (V1 defaults to `private` at print time, not here), `readonly`, `?`,
+        // the initializer, and a keyed decorator's argument.
+        accessibility: info.accessibility.clone(),
+        is_readonly: info.is_readonly,
+        is_optional: info.is_optional,
+        initial: info.initial.clone(),
+        key: info.key_literal(),
         type_annotation: info.type_text.as_ref().map(|text| aim::TypeAnnotation {
             raw: text.clone(),
             span,

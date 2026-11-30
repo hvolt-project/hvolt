@@ -1,0 +1,208 @@
+//! Printing a component: the class skeleton a source struct becomes.
+//!
+//! The backstore and accessor printers are exercised by their own tests but not yet by a
+//! caller: assembling them into a whole class needs the lifecycle members and the `build()`
+//! frames, which are printed elsewhere. Remove this allowance when `print_component` lands.
+#![allow(dead_code)]
+//!
+//! A member's backstore declaration and its accessor are the first slice. Each piece is
+//! printed from the facts `aim::StateField` carries -- the class comes from `declared_as` when
+//! construction and declaration disagree, the modifier list from the source's own words with
+//! V1's `private` default applied here rather than baked in at lowering.
+
+use crate::aim::node as aim;
+
+/// The class name for a backstore kind, spelled as the runtime declares it.
+pub(crate) fn backstore_class(kind: aim::BackstoreKind) -> &'static str {
+    use aim::BackstoreKind::*;
+    match kind {
+        ObservedPropertySimplePU => "ObservedPropertySimplePU",
+        ObservedPropertyObjectPU => "ObservedPropertyObjectPU",
+        ObservedPropertyAbstractPU => "ObservedPropertyAbstractPU",
+        SynchedPropertySimpleOneWayPU => "SynchedPropertySimpleOneWayPU",
+        SynchedPropertySimpleTwoWayPU => "SynchedPropertySimpleTwoWayPU",
+        SynchedPropertyObjectOneWayPU => "SynchedPropertyObjectOneWayPU",
+        SynchedPropertyObjectTwoWayPU => "SynchedPropertyObjectTwoWayPU",
+        SynchedPropertyNesedObjectPU => "SynchedPropertyNesedObjectPU",
+        CreateStorageLink => "createStorageLink",
+        CreateStorageProp => "createStorageProp",
+        CreateLocalStorageLink => "createLocalStorageLink",
+        CreateLocalStorageProp => "createLocalStorageProp",
+        InitializeConsume => "initializeConsume",
+    }
+}
+
+/// The accessibility to print on a backstore.
+///
+/// V1 defaults to `private` when the source wrote none
+/// (`concatenateDecoratorsAndModifiers(undefined, s || [private])`); V2 keeps exactly what the
+/// source wrote. The default lives here, at print time, because lowering must not lose the
+/// difference between "the source said private" and "the source said nothing".
+pub(crate) fn accessibility_prefix(field: &aim::StateField) -> String {
+    match field.accessibility.as_deref() {
+        Some(word) => format!("{word} "),
+        None => "private ".to_string(),
+    }
+}
+
+/// The declared type, defaulting to `Object` when the source wrote none.
+pub(crate) fn type_text(field: &aim::StateField) -> &str {
+    field
+        .type_annotation
+        .as_ref()
+        .map(|annotation| annotation.raw.as_str())
+        .unwrap_or("Object")
+}
+
+/// One decorated member's backstore declaration.
+///
+/// A `LocalStorage` backstore is a factory call carrying the key on the declaration and the
+/// declared type as its generic argument (`createLocalStroageCallExpression`); every other form
+/// is a bare typed field.
+pub(crate) fn print_backstore(field: &aim::StateField) -> Option<String> {
+    let backstore = field.backstore.as_ref()?;
+    let class = backstore
+        .declared_as
+        .unwrap_or(backstore.kind);
+    let class = backstore_class(class);
+    let name = &field.name;
+    let ty = type_text(field);
+    let access = format!(
+        "{}{}",
+        accessibility_prefix(field),
+        if field.is_readonly { "readonly " } else { "" }
+    );
+    let optional = if field.is_optional { "?" } else { "" };
+    let call = match backstore.kind {
+        aim::BackstoreKind::CreateLocalStorageLink | aim::BackstoreKind::CreateLocalStorageProp => {
+            field.key.as_ref().map(|key| {
+                let maker = backstore_class(backstore.kind);
+                let generic = field
+                    .type_annotation
+                    .as_ref()
+                    .map(|annotation| format!("<{}>", annotation.raw))
+                    .unwrap_or_default();
+                format!(
+                    " = this.{maker}{generic}({key}, {})",
+                    field.initial.as_deref().unwrap_or("undefined")
+                )
+            })
+        }
+        _ => None,
+    };
+    Some(match call {
+        Some(call) => format!("    {access}__{name}{optional}: {class}<{ty}>{call};\n"),
+        None => format!("    {access}__{name}{optional}: {class}<{ty}>;\n"),
+    })
+}
+
+/// The accessor pair behind a backstore: `get` always, `set` unless the decorator is immutable.
+pub(crate) fn print_accessor(field: &aim::StateField) -> Option<String> {
+    let accessor = field.accessor.as_ref()?;
+    let name = &field.name;
+    let ty = type_text(field);
+    let mut out = format!("    get {name}() {{\n        return this.__{name}.get();\n    }}\n");
+    if accessor.has_setter {
+        out.push_str(&format!(
+            "    set {name}(newValue: {ty}) {{\n        this.__{name}.set(newValue);\n    }}\n"
+        ));
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(name: &str, ty: &str, kind: aim::BackstoreKind, has_setter: bool) -> aim::StateField {
+        aim::StateField {
+            name: name.to_string(),
+            type_annotation: Some(aim::TypeAnnotation {
+                raw: ty.to_string(),
+                span: oxc_span::Span::default(),
+            }),
+            decorators: Vec::new(),
+            accessibility: None,
+            is_readonly: false,
+            is_optional: false,
+            initial: None,
+            key: None,
+            backstore: Some(aim::Backstore {
+                kind,
+                declared_as: None,
+                type_annotation: None,
+                span: oxc_span::Span::default(),
+            }),
+            accessor: Some(aim::Accessor {
+                has_setter,
+                span: oxc_span::Span::default(),
+            }),
+            span: oxc_span::Span::default(),
+        }
+    }
+
+    #[test]
+    fn a_state_backstore_is_private_with_a_getter_and_a_setter() {
+        let st = field("count", "number", aim::BackstoreKind::ObservedPropertySimplePU, true);
+        assert_eq!(
+            print_backstore(&st).expect("a backstore"),
+            "    private __count: ObservedPropertySimplePU<number>;\n"
+        );
+        assert_eq!(
+            print_accessor(&st).expect("an accessor"),
+            "    get count() {\n        return this.__count.get();\n    }\n    \
+             set count(newValue: number) {\n        this.__count.set(newValue);\n    }\n"
+        );
+    }
+
+    #[test]
+    fn an_immutable_member_has_no_setter() {
+        let link = field("item", "Date", aim::BackstoreKind::SynchedPropertyNesedObjectPU, false);
+        let printed = print_accessor(&link).expect("an accessor");
+        assert!(!printed.contains("set item("), "{printed}");
+    }
+
+    #[test]
+    fn a_declaration_that_differs_from_its_constructor_is_printed_as_declared() {
+        let mut st = field("data", "Item", aim::BackstoreKind::SynchedPropertyObjectTwoWayPU, true);
+        st.backstore.as_mut().expect("a backstore").declared_as =
+            Some(aim::BackstoreKind::SynchedPropertySimpleOneWayPU);
+        assert_eq!(
+            print_backstore(&st).expect("a backstore"),
+            "    private __data: SynchedPropertySimpleOneWayPU<Item>;\n"
+        );
+    }
+
+    #[test]
+    fn the_source_word_wins_over_the_default() {
+        let mut st = field("shared", "number", aim::BackstoreKind::ObservedPropertySimplePU, true);
+        st.accessibility = Some("public".to_string());
+        assert_eq!(
+            print_backstore(&st).expect("a backstore"),
+            "    public __shared: ObservedPropertySimplePU<number>;\n"
+        );
+    }
+
+    #[test]
+    fn a_local_storage_member_carries_its_key_and_default() {
+        let mut st = field("draft", "string", aim::BackstoreKind::CreateLocalStorageLink, true);
+        st.key = Some("\"draft\"".to_string());
+        st.initial = Some("\"\"".to_string());
+        st.backstore.as_mut().expect("a backstore").declared_as =
+            Some(aim::BackstoreKind::ObservedPropertyAbstractPU);
+        assert_eq!(
+            print_backstore(&st).expect("a backstore"),
+            "    private __draft: ObservedPropertyAbstractPU<string> = \
+             this.createLocalStorageLink<string>(\"draft\", \"\");\n"
+        );
+    }
+
+    #[test]
+    fn a_plain_member_has_no_backstore_to_print() {
+        let mut st = field("plain", "number", aim::BackstoreKind::ObservedPropertySimplePU, true);
+        st.backstore = None;
+        st.accessor = None;
+        assert!(print_backstore(&st).is_none());
+        assert!(print_accessor(&st).is_none());
+    }
+}

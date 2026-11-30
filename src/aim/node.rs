@@ -961,6 +961,20 @@ pub(crate) struct StateField {
     pub(crate) name: String,
     pub(crate) type_annotation: Option<TypeAnnotation>,
     pub(crate) decorators: Vec<Decorator>,
+    /// The accessibility the source wrote (`private` / `protected` / `public`), verbatim.
+    ///
+    /// V1 defaults the backstore to `private` when the source wrote none; V2 keeps exactly what
+    /// was written. Keeping the source's word and the defaulting rule apart is why this is
+    /// `Option` rather than a pre-defaulted string.
+    pub(crate) accessibility: Option<String>,
+    /// `readonly name: T`: the modifier survives into the emitted declaration.
+    pub(crate) is_readonly: bool,
+    /// `name?: T`: the marker stays on the backstore too.
+    pub(crate) is_optional: bool,
+    /// The initializer as written, without the `=`. `None` when the member has none.
+    pub(crate) initial: Option<String>,
+    /// The argument of a keyed decorator (`@StorageLink('key')`), as written.
+    pub(crate) key: Option<String>,
     pub(crate) backstore: Option<Backstore>,
     pub(crate) accessor: Option<Accessor>,
     pub(crate) span: AimSpan,

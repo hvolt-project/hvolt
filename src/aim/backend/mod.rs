@@ -3,6 +3,7 @@
 //! One file per node family, mirroring `frontend/`. The printed oxc `Program` is handed to
 //! the existing `lower::ets_output::print_program`, which drives `oxc_codegen`.
 
+pub(crate) mod component;
 pub(crate) mod declaration;
 pub(crate) mod expression;
 pub(crate) mod statement;
