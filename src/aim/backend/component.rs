@@ -164,6 +164,56 @@ pub(crate) fn print_member(field: &aim::StateField) -> String {
     print_plain_field(field).unwrap_or_default()
 }
 
+/// A whole class skeleton: the header, and the members a V2 protocol keeps as written.
+///
+/// V2 changes the member rules rather than the structure: a field keeps the decorator the
+/// source wrote and gets no accessibility default, so `@Local count: number;` stays as it was
+/// read. The V1 printer above applies the opposite rules -- a backstore and a `private`
+/// default -- which is why the protocol selects between them instead of one function guessing.
+///
+/// The lifecycle members, the constructor and `initialRender` are not printed here yet; this
+/// is the header and the fields, which is what a comparison against the emitter's own output
+/// can already hold to bytes.
+pub(crate) fn print_component_header(component: &aim::Component) -> String {
+    let base = match component.protocol {
+        aim::ComponentProtocol::V1 => "ViewPU",
+        aim::ComponentProtocol::V2 => "ViewV2",
+    };
+    let mut out = format!("class {} extends {base} {{\n", component.name);
+    for field in &component.fields {
+        for decorator in &field.decorators {
+            out.push_str(&format!("\t@{}", decorator.name));
+            if !decorator.arguments.is_empty() {
+                // The argument is an AIM expression, so it prints through the same expression
+                // printer every other node uses rather than being re-spelled here.
+                let alloc = oxc_allocator::Allocator::default();
+                let printed: Vec<String> = decorator
+                    .arguments
+                    .iter()
+                    .map(|argument| {
+                        crate::build::lower::ets_output::print_expression(
+                            &crate::aim::backend::expression::print_expression(&alloc, argument),
+                        )
+                    })
+                    .collect();
+                out.push('(');
+                out.push_str(&printed.join(", "));
+                out.push(')');
+            }
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "\t{}{}{}: {};\n",
+            if field.is_readonly { "readonly " } else { "" },
+            field.name,
+            if field.is_optional { "?" } else { "" },
+            type_text(field),
+        ));
+    }
+    out.push_str("}\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

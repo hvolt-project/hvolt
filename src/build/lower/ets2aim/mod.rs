@@ -238,6 +238,68 @@ struct Page {
         );
     }
 
+    /// Prints what the existing emitter produces for one fixture, so the target shape of
+    /// `print_component` is read from output rather than inferred from its code.
+    #[test]
+    #[ignore = "diagnostic: prints the emitter's output for one fixture"]
+    fn dump_the_emitter_output_for_a_fixture() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/v2-plain-prop-passed");
+        let source = std::fs::read_to_string(dir.join("input.ets")).expect("input.ets");
+        let opts = crate::build::lower::ets_transpile::TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        };
+        let out = crate::build::lower::ets_component::expand_component_file(&source, &opts)
+            .expect("expand");
+        println!("=== source ===\n{source}\n=== emitted ===\n{out}");
+    }
+
+    /// The generated header must match the emitter's own for the same struct.
+    ///
+    /// Read against the real output rather than against a hand-written expectation: the
+    /// emitter's class header and field list for `PlainChildPassed` are the target.
+    #[test]
+    fn a_v2_component_header_matches_the_emitter() {
+        let source = "\
+@ComponentV2
+struct PlainChildPassed {
+  plain: number = 0;
+
+  build() {
+    Column() {}
+  }
+}
+";
+        let component = lower_components(source).expect("lower").remove(0);
+        let printed = crate::aim::backend::component::print_component_header(&component);
+        assert_eq!(
+            printed,
+            "class PlainChildPassed extends ViewV2 {\n\tplain: number;\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_v2_local_member_keeps_its_decorator() {
+        let source = "\
+@ComponentV2
+struct Page {
+  @Local count: number = 0;
+
+  build() {
+    Column() {}
+  }
+}
+";
+        let component = lower_components(source).expect("lower").remove(0);
+        let printed = crate::aim::backend::component::print_component_header(&component);
+        assert_eq!(
+            printed,
+            "class Page extends ViewV2 {\n\t@Local\n\tcount: number;\n}\n"
+        );
+    }
+
     #[test]
     fn a_file_without_a_struct_has_no_components() {
         let source = "export function helper(): number { return 1; }\n";

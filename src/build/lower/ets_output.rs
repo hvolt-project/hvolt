@@ -204,7 +204,6 @@ pub(crate) fn print_for_comparison(program: &Program<'_>) -> String {
 /// a time -- need the same quoting and escaping rules as whole-file output, so they call this
 /// instead of configuring a printer of their own. Keeping the only `Codegen` here is what makes
 /// "how the output looks has exactly one definition" true.
-#[cfg(test)]
 pub(crate) fn print_expression(expression: &oxc_ast::ast::Expression<'_>) -> String {
     let mut codegen = oxc_codegen::Codegen::new().with_options(oxc_codegen::CodegenOptions {
         single_quote: true,
