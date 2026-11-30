@@ -935,6 +935,7 @@ pub(crate) struct Component {
     pub(crate) span: AimSpan,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ComponentProtocol {
     V1,
     V2,
@@ -961,18 +962,33 @@ pub(crate) struct StateField {
 /// The 15 `ObservedProperty*` / `SynchedProperty*` / `createStorage*` / `initializeConsume`
 /// forms, named so `aim2es` can pick the constructor.
 pub(crate) struct Backstore {
+    /// The class the constructor names (`new <kind>(...)`).
     pub(crate) kind: BackstoreKind,
+    /// The class the field is *declared* with, when it differs.
+    ///
+    /// `v1_backstore_type` documents the asymmetry on purpose: a `@Link` whose type is not
+    /// simple declares `SynchedPropertySimpleOneWayPU` while its constructor builds
+    /// `SynchedPropertyObjectTwoWayPU`. One field cannot carry both, and `aim2es` needs the
+    /// declaration to print the member back verbatim. `None` means they are the same.
+    pub(crate) declared_as: Option<BackstoreKind>,
     pub(crate) type_annotation: Option<TypeAnnotation>,
     pub(crate) span: AimSpan,
 }
 
+/// The classes a V1 member is backed by.
+///
+/// The list is what `stage/process_component_member.rs::emit_v1_field_init` and
+/// `pre_define.rs` actually name, not what the runtime happens to export. Four names that a
+/// first pass listed from ArkTS knowledge were removed after checking: `ObjectPU`,
+/// `SynchedPropertyOneWayPU` and `SynchedPropertyTwoWayPU` have no producer (the code only
+/// ever builds the `Simple`/`Object` variants), and `CreateStoragePropReuseDecl` survives only
+/// in one comment. Two that do exist had been missing: `LocalStorage` has its own pair of
+/// factory calls.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BackstoreKind {
     ObservedPropertySimplePU,
     ObservedPropertyObjectPU,
     ObservedPropertyAbstractPU,
-    ObjectPU,
-    SynchedPropertyOneWayPU,
-    SynchedPropertyTwoWayPU,
     SynchedPropertySimpleOneWayPU,
     SynchedPropertySimpleTwoWayPU,
     SynchedPropertyObjectOneWayPU,
@@ -980,7 +996,8 @@ pub(crate) enum BackstoreKind {
     SynchedPropertyNesedObjectPU,
     CreateStorageLink,
     CreateStorageProp,
-    CreateStoragePropReuseDecl,
+    CreateLocalStorageLink,
+    CreateLocalStorageProp,
     InitializeConsume,
 }
 

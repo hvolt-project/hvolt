@@ -10,6 +10,10 @@
 //! `is_reusable`, where the declaration stood); its members and `build()` body follow, one
 //! pass at a time, in the order `ADR-aim.md` §8 lays out.
 
+pub(super) mod build;
+pub(super) mod lifecycle;
+pub(super) mod members;
+
 use crate::aim::node as aim;
 use oxc_span::Span;
 
@@ -23,13 +27,14 @@ fn component_of(
     info: &crate::build::stage::utils::ComponentInfo,
     source: &str,
 ) -> aim::Component {
+    let protocol = if info.is_v2 {
+        aim::ComponentProtocol::V2
+    } else {
+        aim::ComponentProtocol::V1
+    };
     aim::Component {
         name: info.name.clone(),
-        protocol: if info.is_v2 {
-            aim::ComponentProtocol::V2
-        } else {
-            aim::ComponentProtocol::V1
-        },
+        protocol,
         is_entry: info.is_entry,
         is_dialog: info.is_dialog,
         is_reusable: info.is_reusable,
@@ -42,45 +47,15 @@ fn component_of(
             .fields
             .iter()
             .filter(|field| !field.is_static)
-            .map(|field| state_field_of(field, source))
+            .map(|field| members::state_field_of(field, source))
             .collect(),
         methods: Vec::new(),
-        lifecycle: Vec::new(),
-        build: None,
+        lifecycle: lifecycle::lifecycle_of(info, protocol, source),
+        build: build::frame_of(info, source),
         span: span_at(
             anchor(source, info.declaration_offset, &info.name),
             info.name.len(),
         ),
-    }
-}
-
-/// One decorated member, as the V1 skeleton sees it: the name, the type it was written with,
-/// and the decorators that decide which backstore it becomes. The backstore and accessor are
-/// left to the pass that knows the protocol, so this layer stays a faithful reading.
-fn state_field_of(
-    info: &crate::build::stage::utils::FieldInfo,
-    source: &str,
-) -> aim::StateField {
-    let span = span_at(anchor(source, info.offset, &info.name), info.name.len());
-    aim::StateField {
-        name: info.name.clone(),
-        type_annotation: info.type_text.as_ref().map(|text| aim::TypeAnnotation {
-            raw: text.clone(),
-            span,
-        }),
-        decorators: info
-            .decorators
-            .iter()
-            .map(|name| aim::Decorator {
-                name: name.clone(),
-                arguments: Vec::new(),
-                is_call: false,
-                span,
-            })
-            .collect(),
-        backstore: None,
-        accessor: None,
-        span,
     }
 }
 
@@ -90,7 +65,7 @@ fn state_field_of(
 /// component reader builds, and that text can differ from the caller's source by a byte or
 /// two. Anchoring on the name the caller also has keeps the span honest without hard-coding
 /// the delta: search a small window around the hint, prefer the exact spelling.
-fn anchor(source: &str, hint: usize, name: &str) -> usize {
+pub(super) fn anchor(source: &str, hint: usize, name: &str) -> usize {
     let from = hint.saturating_sub(4);
     let to = (hint + name.len() + 4).min(source.len());
     if from >= to {
@@ -99,7 +74,7 @@ fn anchor(source: &str, hint: usize, name: &str) -> usize {
     source[from..to].find(name).map(|i| from + i).unwrap_or(hint)
 }
 
-fn span_at(offset: usize, len: usize) -> Span {
+pub(super) fn span_at(offset: usize, len: usize) -> Span {
     Span::new(offset as u32, (offset + len) as u32)
 }
 
