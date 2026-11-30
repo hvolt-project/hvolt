@@ -44,6 +44,15 @@ pub(crate) fn print_file(
     rel: &Path,
     entry_module: &str,
 ) -> Result<Emitted, String> {
+    // A component cannot be printed yet: `print_program` walks `statements`, and a class
+    // skeleton is not one. Saying so is the point -- silently dropping the components would
+    // make a build produce a file that is missing its page roots.
+    if !file.components.is_empty() {
+        return Err(format!(
+            "printing a component is not implemented yet ({} component(s))",
+            file.components.len()
+        ));
+    }
     let alloc = Allocator::default();
     let program = crate::aim::backend::print_program(&alloc, file);
     let text = crate::build::lower::ets_output::print_program(&program, source_text);
