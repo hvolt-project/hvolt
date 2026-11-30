@@ -57,8 +57,11 @@ hvolt 不只是构建工具，它**定义**工程格式：`hvolt.toml` 加源码
 **原生模块三条约定**（实测，违反则构建失败或运行期找不到库）：
 
 1. 原生模块**只声明在 `[dependencies]`**，不写进 `app.members`（`is_native_module` 按 `type="native"` 判定）。
-2. `mylib/hvolt.toml` 的 `name` 决定产物 `lib<name>.so`；CMake target、`nm_modname`、ArkTS `import` 必须同一致
-   （`name="hello"` → target `hello`、`nm_modname="libhello"`、`import { add } from 'libhello.so'`）。
+2. `mylib/hvolt.toml` 的 `name` 决定产物 `lib<name>.so`。**注意这里有两个不同的字符串，不是「三者一致」**：
+   运行时解析 `import` 的 `.so` 名时会**无条件剥掉前 3 个字符**（假定 `lib` 前缀）——
+   `import 'libhello.so'` → `hello`，而 `import 'hello.so'` 会被解析成 `lo`。
+   所以：CMake target = `<name>`、ArkTS `import` = `lib<name>.so`、`nm_modname` = `<name>`（**不带 `lib`**）。
+   （`name="hello"` → target `hello`、`import { add } from 'libhello.so'`、`nm_modname="hello"`）
 3. `types` 指向类型声明；`hvolt build` 按它解析 NAPI 类型并把编出的 `.so` 打进 HAP，
    并在模块 `oh-package.json5` 里加 `"<依赖名>.so": "file:./src/main/cpp/types/<依赖名>"`，
    同时写 `buildOption.externalNativeOptions.path = ./src/main/cpp/CMakeLists.txt`、`abiFilters = ["arm64-v8a"]`。

@@ -40,7 +40,13 @@ cd "$WORK/project"
 # package, and its golden lists only `diagnostics.txt`).
 BUILD_STAMP="$WORK/build-stamp"
 : > "$BUILD_STAMP"
-if ! TMPDIR="$WORK/tmp" HVOLT_KEEP_TS=1 "$HVOLT" build > "$WORK/hvolt.log" 2>&1; then
+# hvolt's exit code *is* the verdict this side contributes: the comparison asks whether this
+# build should have failed, and the only thing that knows is the build itself. Recorded from the
+# exit status rather than from the log, so it cannot be re-derived differently later (a signal
+# or a panic still counts as a build that failed, `128+n` included).
+HVOLT_VERDICT=ok
+TMPDIR="$WORK/tmp" HVOLT_KEEP_TS=1 "$HVOLT" build > "$WORK/hvolt.log" 2>&1 || HVOLT_VERDICT=fail
+if [ "$HVOLT_VERDICT" = "fail" ]; then
   # A fixture that declares `expect-build-failure` is expected to stop here; the diagnostics it
   # printed are the artifact under test, so the run continues to the harvest below.
   if [ -f "$FIXTURE/expect-build-failure" ]; then
@@ -82,12 +88,63 @@ PROFILE_JSON="$(find "$OUT" -path "*base/profile/insight_intent.json" -type f 2>
 # A source map is a build artifact, not part of `modules.abc`: stage it when hvolt emits one so
 # the comparison has something to judge. An absent map is recorded as absent — `stage` only
 # writes the manifest entry for a file that exists.
-SOURCE_MAP="$(find "$WORK/project/build" -name 'sourceMaps.map' -newer "$BUILD_STAMP" -type f 2>/dev/null | head -1)"
+#
+# 一个多包工程**每个包各写一份** map，而且每份写两处（`write_source_maps`：紧挨该包的
+# `modules.abc`，以及该包的 `outputs/default/mapping/`）。这里原来用
+# `find … -name sourceMaps.map | head -1` 取，`head -1` 就是 readdir 顺序，于是同一棵树在
+# 不同文件系统上判不同结果——实测 `fixtures/three-package-shared`，同树同二进制：ext4（$HOME）
+# 先返回 `shared/ets/sourceMaps.map`，overlayfs（/tmp）先返回 entry 包的
+# `outputs/default/mapping/sourceMaps.map`。当日读数在 `546/5`、`549/3`、`550/1`、`550/2`、
+# `551/0`、`552/0` 之间跳，就是这么来的。
+#
+# golden 只可能是 entry 包的那份：`run-hvigor.sh` 取的正是第一个模块的
+# `build/default/outputs/default/mapping/sourceMaps.map`。所以这里**按路径**取 entry 包
+# （`hvolt-out` 根就是首个产包模块的输出目录，它同时拥有 `hvolt-out/ets/modules.abc`），
+# 绝不按枚举顺序；取到后还按包名对账，选错包就报错退 3，而不是让比较器把它读成 `differing`。
+SOURCE_MAP=""
+for candidate in \
+  "$OUT/outputs/default/mapping/sourceMaps.map" \
+  "$OUT/ets/sourceMaps.map"; do
+  if [ -f "$candidate" ] && [ "$candidate" -nt "$BUILD_STAMP" ]; then
+    SOURCE_MAP="$candidate"
+    break
+  fi
+done
+# entry 模块的名字在输出根的 module manifest 里（entry 包就是输出根本身）。
+ENTRY_MODULE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["module"]["name"])' \
+  "$OUT/module.json" 2>/dev/null || true)"
+if [ -n "$SOURCE_MAP" ] && [ -n "$ENTRY_MODULE" ]; then
+  map_packages="$(python3 -c '
+import json, sys
+document = json.load(open(sys.argv[1]))
+print(",".join(sorted({
+    entry.get("entry-package-info", "").split("|")[0]
+    for entry in document.values()
+    if isinstance(entry, dict)
+})))' "$SOURCE_MAP" 2>/dev/null || true)"
+  if [ -n "$map_packages" ] && [ "$map_packages" != "$ENTRY_MODULE" ]; then
+    echo "sourceMaps.map: $SOURCE_MAP describes package(s) '$map_packages', not the entry module '$ENTRY_MODULE'" >&2
+    exit 3
+  fi
+fi
+# entry 包下没有、别的包下有：这是**选择**失败，不是产物缺失。说清楚，而不是什么都不 stage
+# （那会被比较器读成"hvolt 没产出 map"）。
+if [ -z "$SOURCE_MAP" ]; then
+  stray="$(find "$WORK/project/build" -name 'sourceMaps.map' -newer "$BUILD_STAMP" -type f 2>/dev/null | sort | tr '\n' ' ')"
+  if [ -n "$stray" ]; then
+    echo "no sourceMaps.map for the entry package (${OUT#"$WORK"/}); written elsewhere: $stray" >&2
+    exit 3
+  fi
+fi
 [ -n "$SOURCE_MAP" ] && stage "$SOURCE_MAP" sourceMaps.map
 # The same canonical form the golden side uses. An empty file is a claim ("no diagnostics"), not
 # an absence, so it is always written and always listed.
 python3 "$ROOT/scripts/oracle/diagnostics.py" "$WORK/hvolt.log" > "$RUN_DIR/actual/diagnostics.txt"
 echo "diagnostics.txt" >> "$MANIFEST"
+# The verdict, as a manifest artifact like `diagnostics.txt`: always written, always listed, so a
+# missing one means this run never reached a verdict — not that it passed.
+printf '%s\n' "$HVOLT_VERDICT" > "$RUN_DIR/actual/verdict.txt"
+echo "verdict.txt" >> "$MANIFEST"
 STAGED="$(find "$WORK/tmp" -maxdepth 1 -name 'hvolt-ets-*' -type d 2>/dev/null | sort | head -1)"
 if [ -n "$STAGED" ]; then
   TS="$(find "$STAGED" -name 'Index.ts' -path '*pages*' | sort | head -1)"

@@ -34,12 +34,24 @@ pub(crate) fn lower(
     // the view stack whether or not the file also declares a struct (`PipManager.ets`,
     // `Popup.ets`, `Xb_Menu.ets`). The marker is the declaration itself, never the file name.
     if let Some(expanded) = crate::build::lower::ets_component::expand_helpers_only(src, kits)? {
-        return Ok(expanded);
+        // This exit skips the enum passes at the end of this function, so they run here for a file
+        // the reference emits as JavaScript: the uses are literals before the declarations go.
+        let expanded = if crate::build::ets_transform::emits_js(written) {
+            crate::build::lower::enum_init::fill_enum_initializers(&expanded)
+        } else {
+            expanded
+        };
+        return crate::build::lower::ets_js_emit::js_half(written, &expanded);
     }
     let src = &crate::build::ets_compile::rewrite_api_available(src);
+    let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(src);
+    let src = &animated;
     // `@Sendable` has no TypeScript spelling: blank it before the parse, put it back as the
     // `"use sendable"` directive afterwards.
     let (src, sendable_classes, sendable_functions) = crate::build::ets_compile::mask_sendable(src);
+    // `@Concurrent` takes the same round trip: it cannot reach the parser as a decorator, and the
+    // `"use concurrent"` directive is what marks the function for the task pool.
+    let (src, concurrent_functions) = crate::build::ets_compile::mask_concurrent(&src);
     let masked_file = crate::build::ets::mask::mask_builder_decorators(&src);
     let masked = masked_file.source;
     let mut names = masked_file.builders;
@@ -126,6 +138,7 @@ pub(crate) fn lower(
         &sendable_classes,
         &sendable_functions,
     );
+    let lowered = crate::build::ets_compile::inject_concurrent(&lowered, &concurrent_functions);
     // The `@kit.*` lines this pass expanded are settled here, where the file's own readings
     // are known: an unread symbol is erased and a type-only one stays `import type`, so
     // neither reaches the module's request array. Module-relative requests are left as
@@ -133,11 +146,15 @@ pub(crate) fn lower(
     // `ESObject` is ArkTS's dynamic type and is printed `any` by the reference compiler
     // (`process_ui_syntax.js`): a source-shape fix, since es2abc erases type annotations
     // (measured: the rewrite does not move the bytecode of `EntryAbility`).
-    Ok(crate::build::ets_transform::es_object_to_any(
-        &crate::build::lower::enum_init::fill_enum_initializers(
-            &crate::build::ets_transform::settle_system_imports(&lowered, written),
-        ),
-    ))
+    let settled = crate::build::ets_transform::settle_system_imports(&lowered, written);
+    let settled = crate::build::lower::enum_init::fill_enum_initializers(&settled);
+    // A file the reference emits as JavaScript keeps no TypeScript at all: that emit erases the
+    // `const enum` declaration (its uses are literals by now), the type annotations and the
+    // type-only imports, and `es2abc` parses what is left because `ets_assemble` stages it as a
+    // `.js`. The branch that prints the tree back keeps every one of them, so this is the only
+    // place the two readings diverge (`lower::ets_js_emit`).
+    let settled = crate::build::lower::ets_js_emit::js_half(written, &settled)?;
+    Ok(crate::build::ets_transform::es_object_to_any(&settled))
 }
 
 #[cfg(test)]

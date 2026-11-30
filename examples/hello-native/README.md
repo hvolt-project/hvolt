@@ -17,8 +17,11 @@ Three rules:
 
 1. Declare the native module **only** in `[dependencies]`; never in `app.members` (a member is
    treated as a regular ETS module).
-2. `name` in `mylib/hvolt.toml` fixes the artifact name: `hello` → `libhello.so`. The CMake target,
-   `nm_modname` and the ArkTS `import` must all use that same name.
+2. `name` in `mylib/hvolt.toml` fixes the artifact name: `hello` → `libhello.so`. The runtime
+   strips the first three characters of an imported `.so` name (assuming `lib`), so
+   `import 'libhello.so'` resolves to `hello`. Hence three spellings, not one: the ArkTS `import`
+   uses `lib<name>.so`, the CMake target uses `<name>`, and `nm_modname` uses `<name>` — adding
+   `lib` there registers `libhello` and the import never finds it.
 3. `types` points at the ArkTS type declaration (`Index.d.ts`). `hvolt build` compiles
    `cpp/` through the SDK toolchain and packs the resulting `<name>.so` into the HAP.
 

@@ -20,6 +20,69 @@
 use crate::build::stage::pre_define;
 use crate::build::stage::utils::{ComponentInfo, FieldInfo};
 
+/// `INNER_COMPONENT_MEMBER_DECORATORS` (`pre_define.js`), spelled the way the reference names a
+/// decorator: the text as written with a trailing `(…)` removed.
+const INNER_MEMBER_DECORATORS: &[&str] = &[
+    "@State",
+    "@Prop",
+    "@Link",
+    "@StorageProp",
+    "@StorageLink",
+    "@Provide",
+    "@Consume",
+    "@ObjectLink",
+    "@Watch",
+    "@BuilderParam",
+    "@LocalStorageLink",
+    "@LocalStorageProp",
+    "@Require",
+    "@Env",
+];
+
+/// The name `validateCustomDecorator` compares against that set
+/// (`process_component_member.js`: `o.getText().replace(/\(.*\)$/,"").trim()`).
+///
+/// The rule is textual, and that is the point of it: below `compatibleSdkVersion` 26 a decorator
+/// written `@Deco.State('k')` keeps its whole spelled name, so it is *not* the inner decorator
+/// `@State` and falls through to the custom branch. Only at 26 does the reference replace the
+/// name with `getDecoratorNameFromAst`, which walks a property access down to its last segment;
+/// that arm needs the 26 cross-check and is deliberately not implemented here.
+fn written_decorator_name(text: &str) -> &str {
+    // The reference trims *after* the replace (`getText().replace(/\(.*\)$/,"").trim()`), so a
+    // decorator written with a space before its argument list keeps its inner name:
+    // `@Consume ('k')` is `@Consume`. Trimming only up front read that space as part of the name,
+    // which made the member look custom and dropped it from `_Params` (measured:
+    // fixtures/configuration-page, and the same shape in create-new-config,
+    // favorite-configuration and proxy-group-item).
+    let text = text.trim();
+    match text.find('(') {
+        // `/\(.*\)$/` is greedy but anchored at the end, so it strips from the first `(`.
+        Some(open) if text.ends_with(')') => text[..open].trim(),
+        _ => text,
+    }
+}
+
+/// Whether this member takes the reference's "custom decorator" shape: it carries at least one
+/// decorator and none of them is an inner component member decorator.
+///
+/// `validateCustomDecorator` returns true for exactly this shape, and the member then gets
+/// neither a backstore (`processStateDecorators` never runs) nor a constructor line
+/// (`createVariableInitStatement` is never called), while `addPropertyMember`
+/// (`process_component_class.js`) still pushes an untyped `__<name>` declaration for it. A
+/// member that mixes an inner decorator with a custom one is reported as 10905312 instead, so
+/// the mixed shape needs no arm of its own here.
+///
+/// `decorator_texts` already drops a bare `@Require`, which `isRegularProperty` treats as a
+/// plain member — the same way the reference classifies it.
+pub(crate) fn custom_decorator_member(f: &FieldInfo) -> bool {
+    if f.is_static || f.decorator_texts.is_empty() {
+        return false;
+    }
+    !f.decorator_texts
+        .iter()
+        .any(|text| INNER_MEMBER_DECORATORS.contains(&written_decorator_name(text)))
+}
+
 /// `createControllerSet` (process_component_member.js:184).
 ///
 /// The reference keys on two things and nothing else: the enclosing struct is in
@@ -29,6 +92,11 @@ use crate::build::stage::utils::{ComponentInfo, FieldInfo};
 /// name, so the field's spelling comes from the source.
 pub(crate) fn emit_controller_set(out: &mut String, comp: &ComponentInfo, field: &FieldInfo) {
     if !comp.is_dialog || !is_controller_field(field) {
+        return;
+    }
+    // `createControllerSet` is reached only from the regular-property branch of
+    // `processMemberVariableDecorators`, so a custom-decorator field gets no setter.
+    if custom_decorator_member(field) {
         return;
     }
     out.push_str(&format!(
@@ -69,6 +137,12 @@ pub(crate) fn emit_v1_field_init(
         // class rather than to an instance, so the reference emits no constructor line for it.
         return;
     }
+    if custom_decorator_member(f) {
+        // The custom branch never reaches `createVariableInitStatement`: the initializer stays
+        // on the declaration and the constructor assigns nothing (measured:
+        // probe-customdeco-noinit / -adjacent at 17, `this.value = 0;` absent).
+        return;
+    }
     let name = &f.name;
     let init = f.initial.as_deref().unwrap_or("undefined");
     let Some(decorator) = f.decorator() else {
@@ -100,16 +174,9 @@ pub(crate) fn emit_v1_field_init(
         // `updateConsumeProperty`: the ancestor's provided property is looked up by key;
         // emitting a literal here would give the child a private copy.
         "Consume" => {
-            let key = match (&f.key_value, &f.key_expr) {
-                (Some(value), _) => format!(
-                    "\"{}\"",
-                    crate::build::ets_compile::escape_string_literal(value)
-                ),
-                (None, Some(expr)) => expr.clone(),
-                (None, None) => format!("\"{name}\""),
-            };
             out.push_str(&format!(
-                "        this.__{name} = this.initializeConsume({key}, \"{name}\");\n"
+                "        this.__{name} = this.initializeConsume({args});\n",
+                args = consume_call_args(f)
             ));
         }
         // `updateStoragePropAndLinkProperty`: AppStorage owns the value.
@@ -240,6 +307,36 @@ fn next_member_comments_gap(comments: &[String]) -> String {
     gap
 }
 
+/// The argument list `updateConsumeProperty` builds once and passes to both of its calls.
+///
+/// The reference computes one array `e` and reuses it: `this.__<name> =
+/// this.initializeConsume(…e)` always, plus the API-26 reuse hook's
+/// `this.<reInitializeConsume>(…e)` — so the constructor line and the hook line can never
+/// disagree. The elements are
+/// - the decorator's own first argument verbatim (a string literal keeps the quotes it was
+///   written with: `'k1'`), or `"<name>"` when the decorator takes no single key argument;
+/// - the member name as a generated string literal, `"<name>"`;
+/// - the initializer expression verbatim, only when the member declares a default value.
+///
+/// Measured (probe-v1-reuse26, API 26, `@Consume('k1') c1: string;` beside
+/// `@Consume('k1') c2: string = 'dflt';`): `this.__c1 = this.initializeConsume('k1', "c1")`,
+/// `this.__c2 = this.initializeConsume('k1', "c2", 'dflt')`.
+pub(crate) fn consume_call_args(f: &FieldInfo) -> String {
+    let name = &f.name;
+    let key = match (&f.key_value, &f.key_expr) {
+        (Some(value), _) => format!(
+            "\"{}\"",
+            crate::build::ets_compile::escape_string_literal(value)
+        ),
+        (None, Some(expr)) => expr.clone(),
+        (None, None) => format!("\"{name}\""),
+    };
+    match f.initial.as_deref() {
+        Some(initial) => format!("{key}, \"{name}\", {initial}"),
+        None => format!("{key}, \"{name}\""),
+    }
+}
+
 /// `addAddProvidedVar`: the key the decorator carries, plus the field name when the two
 /// differ; a `@Provide` without a key registers the field name only.
 pub(crate) fn emit_add_provided_var(out: &mut String, f: &FieldInfo) {
@@ -350,6 +447,61 @@ pub(crate) fn emit_v1_field_declaration(
     facts: &crate::build::stage::process_component_class::FileFacts,
     next_comments: &[String],
 ) {
+    if custom_decorator_member(f) {
+        // `addPropertyMember` (`process_component_class.js`) declares `<private> __<name>;` with
+        // the type `createTypeReferencePU(…)` returns for this decorator — `undefined` for a name
+        // it does not know, i.e. a declaration with no type annotation at all — and
+        // `processMemberVariableDecorators` leaves the member itself untouched, so `processMembers`
+        // pushes the source node back after it (`isItemUpdate()` stays false).
+        //
+        // The leading block is printed twice, once for each declaration: the synthesized `__<name>`
+        // node is the reference's `update(createPropertyDeclaration(…), source)`, which keeps the
+        // source node as its `original`, so the printer emits that node's trivia ahead of it as
+        // well (measured: probe-customdeco-noinit, `// PROBE_COMMENT_CUSTOM` above
+        // `private __value;` and again above `@Deco.State('k')`).
+        let delta = 4isize - f.comment_indent as isize;
+        for comment in &f.comment {
+            out.push_str(&format!(
+                "    {}\n",
+                crate::build::ets::comments::reindent_block_with_delta(comment, "    ", delta)
+            ));
+        }
+        let access = format!(
+            "{}{}",
+            accessibility_prefix(f),
+            if f.is_readonly { "readonly " } else { "" }
+        );
+        // The trailing comment is printed on this line as well: the synthesized declaration keeps
+        // the source node as its `original`, so the printer emits its trailing trivia here too
+        // (measured: probe-customdeco-trailing, `private __value; // PROBE_TRAILING` beside
+        // `value: number = 0; // PROBE_TRAILING`).
+        let trailing = if f.trailing_comment.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", f.trailing_comment.join(" "))
+        };
+        out.push_str(&format!(
+            "    {access}__{}{};{trailing}\n",
+            f.name,
+            if f.is_optional { "?" } else { "" }
+        ));
+        for comment in &f.comment {
+            out.push_str(&format!(
+                "    {}\n",
+                crate::build::ets::comments::reindent_block_with_delta(comment, "    ", delta)
+            ));
+        }
+        let mut declaration = written_member_text(f);
+        if !f.trailing_comment.is_empty() {
+            // The kept node is the member's own, so its trailing comment stays on the
+            // declaration's line, not on the synthesized `__<name>` line.
+            let cut = declaration.rfind('\n').unwrap_or(declaration.len());
+            let (body, rest) = declaration.split_at(cut);
+            declaration = format!("{body} {}{rest}", f.trailing_comment.join(" "));
+        }
+        out.push_str(&declaration);
+        return;
+    }
     // The leading block goes above the declaration; a comment the source wrote after the
     // declaration on the same line stays at the end of that line
     // (`private __x; // X`, measured: `fixtures/trailing-comment`).
@@ -371,6 +523,38 @@ pub(crate) fn emit_v1_field_declaration(
         declaration = format!("{line} {trailing}{rest}");
     }
     out.push_str(&declaration);
+}
+
+/// The member as the source wrote it: one decorator per line, then the declaration with its
+/// accessibility, `readonly`, `?`, type and initializer.
+///
+/// The reference pushes the source's own node back into the class (`t = e` in `processMembers`),
+/// so every one of those pieces survives verbatim instead of being regenerated as a backstore
+/// (measured: probe-customdeco-adjacent, `@Plain` / `second: string = 'p';`).
+fn written_member_text(f: &FieldInfo) -> String {
+    let mut out = String::new();
+    for decorator in &f.decorator_texts {
+        out.push_str(&format!("    {decorator}\n"));
+    }
+    // No accessibility is invented here: the kept node prints what the source wrote, unlike the
+    // backstore declaration, which defaults to `private`.
+    let access = f
+        .accessibility
+        .as_deref()
+        .map(|access| format!("{access} "))
+        .unwrap_or_default();
+    out.push_str(&format!(
+        "    {access}{}{}{}{}",
+        if f.is_readonly { "readonly " } else { "" },
+        f.name,
+        if f.is_optional { "?" } else { "" },
+        f.type_annotation()
+    ));
+    if let Some(initial) = f.initial.as_deref() {
+        out.push_str(&format!(" = {initial}"));
+    }
+    out.push_str(";\n");
+    out
 }
 
 fn field_declaration_text(
@@ -540,3 +724,787 @@ pub(crate) fn v1_backstore_type(decorator: &str, simple: bool) -> &'static str {
         _ => pre_define::OBSERVED_PROPERTY_SIMPLE_PU,
     }
 }
+
+// ---- member-level diagnostics ------------------------------------------------
+// 成员级校验的两条判据。参考侧都写在流水里，`hvolt` 只保留「判什么 / 报什么」，
+// 由 `ets_checker` 的 `Checker::push` 接到诊断流上（本模块负责发射文本，不持有文件位置）。
+//
+// 参考文件是 `<sdk>/default/openharmony/ets/build-tools/ets-loader/lib/*.js`
+// （SDK v26.0.0.38；`default` 与它逐字节相同，md5 见 REPORT）。这些 `.js` 是单行 bundle，
+// 下面每个 `@N` 是该文件的字节偏移：
+//
+//   * `lib/component_map.js`@2990 `forbiddenUseStateType`（24 个名字）
+//   * `lib/component_map.js`@2935 `ID_ATTRS = new Map`；@7168 `resetComponentMap()`
+//     （`ID_ATTRS.clear()` 在这里，只由 rollup 插件的 `cleanUp()` 调用，不是每文件）
+//   * `lib/process_component_member.js`@11417 `processPropertyNodeDecorator`
+//     （成员装饰器循环；第一个实参 `t` = 装饰器是否 `@Watch` / `@Require`）
+//     @13135 `checkDecoratorIsForbidden`、@36140 `isForbiddenUseStateType`、
+//     @40629 `validateForbiddenUseStateType`（码 10905308，ERROR，锚在属性名 `e.getStart()`）
+//   * `lib/process_component_build.js`@79462 `verifyComponentId`（重复 `.id()`，WARN 无码，
+//     锚 `t.pos`）、@41920 `getRealNodePos`（`-1===e.pos` 时退到 `e.getStart()`）
+//   * `lib/process_ui_syntax.js`@4353 `preprocessIdAttrs((transformLog.sourceFile=e).fileName)`
+//     调用 / @19112 定义（每进一个文件，先把属于这个文件名的条目删掉）
+//   * `lib/process_component_build.js`@62738 / @63143 `addComponentAttr(t, t.expression.name, …)`
+//     的调用点：属性链由最外层调用往里走，所以同一条链上最后写的属性最先入表。
+//
+// 接线片段（`ets_checker.rs` 两处插入）见 `~/hvwork/member-fix/pending.patch`：改这两条校验
+// 时那个文件正被 `logmsg-fix` 重写（15:29 仍在增长），按写范围只出 patch 不动手。
+// -----------------------------------------------------------------------------
+
+/// 接线（`ets_checker.rs` 两处插入）见 `~/hvwork/member-fix/pending.patch`：动手时
+/// 那个文件正被 `logmsg-fix` 重写，按写范围不碰它。
+#[allow(dead_code)] // 接线落地前这两条判据在 lib target 里没有读者
+pub(crate) mod member_rules {
+    use crate::build::compile::ets_source_map::LineIndex;
+
+    /// `forbiddenUseStateType`（`lib/component_map.js`@2990）：24 个控制器 / 绘制对象不能作为
+    /// `@State` 一类装饰器的成员类型。顺序照抄 bundle，便于与偏移对照。
+    pub(crate) const FORBIDDEN_USE_STATE_TYPE: [&str; 24] = [
+        "Scroller",
+        "SwiperScroller",
+        "VideoController",
+        "WebController",
+        "CustomDialogController",
+        "SwiperController",
+        "TabsController",
+        "CalendarController",
+        "AbilityController",
+        "XComponentController",
+        "CanvasRenderingContext2D",
+        "CanvasGradient",
+        "ImageBitmap",
+        "ImageData",
+        "Path2D",
+        "RenderingContextSettings",
+        "OffscreenCanvasRenderingContext2D",
+        "PatternLockController",
+        "TextAreaController",
+        "TextInputController",
+        "TextTimerController",
+        "SearchController",
+        "RichEditorController",
+        "ArcSwiperController",
+    ];
+
+    /// `checkDecoratorIsForbidden`@13135 的第一个实参 `t`（`processPropertyNodeDecorator`@11417 里的
+    /// `T = [@Watch, @Require].includes(u)`）：为真时整条检查直接短路，连类型都不看。
+    fn forbidden_use_state_type_skipped(decorator: &str) -> bool {
+        decorator == "@Watch" || decorator == "@Require"
+    }
+
+    /// ① `10905308` 的判定与消息（`validateForbiddenUseStateType`@40629）。
+    ///
+    /// `decorators` 是成员的装饰器原文，按源码顺序（`@State`、`@Watch('cb')`、`@Prop('k')` …）。
+    /// `type_name` 只在声明类型是「类型引用 + 标识符」时给出（参考侧
+    /// `isTypeReferenceNode(e.type) && isIdentifier(e.type.typeName)`）：`Scroller` 给
+    /// `Some("Scroller")`，`Scroller | undefined` / `Array<Scroller>` / `number` 一律 `None`。
+    /// 属性名取自属性名标识符的 `getText()`（普通标识符即原文）。
+    ///
+    /// 参考侧在装饰器循环里命中即 `return`，同一成员只报一条；`@Watch` / `@Require` 那一层跳过，
+    /// 后面的装饰器照判（`@Watch('cb') @State s: Scroller` 仍报 `@State`）。
+    pub(crate) fn forbidden_use_state_type_error(
+        decorators: &[String],
+        property_name: &str,
+        type_name: Option<&str>,
+    ) -> Option<(&'static str, String)> {
+        let type_name = type_name?;
+        if !FORBIDDEN_USE_STATE_TYPE.contains(&type_name) {
+            return None;
+        }
+        for decorator in decorators {
+            let name = super::written_decorator_name(decorator);
+            if forbidden_use_state_type_skipped(name) {
+                continue;
+            }
+            return Some((
+                "10905308",
+                format!(
+                    "The '{name}' property '{property_name}' cannot be a '{type_name}' object."
+                ),
+            ));
+        }
+        None
+    }
+
+    /// 一次文件处理内的「id 值 → 首次出现位置」表（`ID_ATTRS`，`lib/component_map.js`@2935）。
+    ///
+    /// 参考侧是进程级 `Map`，每进一个文件先 `preprocessIdAttrs(sourceFile.fileName)`
+    /// （`lib/process_ui_syntax.js`@4353 调用、@19112 定义）把 `path` 等于该文件名的条目删掉；
+    /// `resetComponentMap()`@7168 里的 `ID_ATTRS.clear()` 只在 rollup 插件的 `cleanUp()` 里跑，
+    /// 不是每文件。也就是说「逐文件」来自 `preprocessIdAttrs`（它的本意就是本文件重跑时清账），
+    /// 而同一进程连着处理的另一个文件留下的条目在参考侧确实还在。
+    /// `hvolt` 的文件级处理各自建一张表，于是跨文件不累积：这是本实现的边界，判据由
+    /// `ids_are_checked_per_file` 与 `the_table_reports_any_other_position` 两个用例锁住。
+    #[derive(Default)]
+    pub(crate) struct IdAttrTable {
+        seen: std::collections::HashMap<String, (String, usize, usize)>,
+    }
+
+    #[allow(dead_code)]
+    impl IdAttrTable {
+        pub(crate) fn new() -> Self {
+            Self::default()
+        }
+
+        /// `verifyComponentId`@79462 的地图分支：第一次见到的 id 只记录；再次见到时，除非
+        /// `(path, line, col)` 与记录完全一致（同一个节点被再访问一次），否则返回一条 WARN 的
+        /// 消息原文——参考侧不带 `code`，`hvolt` 记作 `-`。
+        pub(crate) fn record(
+            &mut self,
+            id: &str,
+            path: &str,
+            line: usize,
+            column: usize,
+        ) -> Option<String> {
+            match self.seen.get(id) {
+            Some((seen_path, seen_line, seen_column))
+                if seen_path == path && *seen_line == line && *seen_column == column =>
+            {
+                None
+            }
+            Some((seen_path, seen_line, seen_column)) => Some(format!(
+                "The current component id \"{id}\" is duplicate with {seen_path}:{seen_line}:{seen_column}."
+            )),
+            None => {
+                self.seen
+                    .insert(id.to_string(), (path.to_string(), line, column));
+                None
+            }
+        }
+        }
+    }
+
+    /// 一处 `.id('<字面量>')`。
+    struct IdAttrSite {
+        /// `.` 的字节偏移（判「同一条属性链」时用它切间隔）。
+        dot: usize,
+        /// 诊断锚点：参考侧是 `pos: t.pos`（`t` = id 名字标识符），而 `pos` 是前一个 token 的结束，
+        /// 也就是 `.` 之后那一个字节；没有空白的 `Text().id('x')` 上它与名字起点重合。
+        anchor: usize,
+        /// id 名字标识符的起点：地图里记的 `line:col` 用它（`getRealNodePos`@41920 = `getStart()`）。
+        name_start: usize,
+        /// 字符串实参的原文（已按 JS 的 `node.text` 去引号 / 解转义）。
+        id: String,
+        /// 整个 `.id('x')` 的结束位置（右括号之后），用来判两次出现是否在同一条属性链上。
+        end: usize,
+    }
+
+    /// ② 重复 `.id()` 的文件级判定（`verifyComponentId`@79462）。
+    ///
+    /// 只在参考侧会走到 `addComponentAttr` 的地方找：`struct` 的 `build()` 体，以及
+    /// `@Builder` / `@LocalBuilder` / `@Extend` / `@Styles` / `@AnimatableExtend` 的函数体
+    /// （这些体都会被 `processComponentBlock` 走一遍）。同一条属性链按参考侧的走法由外向内，
+    /// 所以链里最后写的 `.id()` 先入表。
+    ///
+    /// 返回 `(锚点偏移, 消息原文)`；调用方按 `WARN` / `-` 落诊断。
+    pub(crate) fn duplicate_id_violations(source: &str, path: &str) -> Vec<(usize, String)> {
+        let masked = mask_comments_and_strings(source);
+        // 预计算一次行起点，逐点二分查询：O(log n) 定位行、只数该行字符，与真源
+        // `ets_source_map::line_column` 同一份口径（同 1-based、同字符列、同越界截断、
+        // 同非字符边界回退）。`LineIndex` 的测试逐偏移断言它与 `line_column` 相等。
+        let lines = LineIndex::new(source);
+        let mut table = IdAttrTable::new();
+        let mut out = Vec::new();
+        for (start, end) in component_bodies(&masked) {
+            for chain in id_attr_chains(source, &masked, start, end) {
+                for site in chain.iter().rev() {
+                    let position = lines.line_col(site.name_start);
+                    if let Some(message) =
+                        table.record(&site.id, path, position.line, position.column)
+                    {
+                        out.push((site.anchor, message));
+                    }
+                }
+            }
+        }
+        out.sort_by_key(|(anchor, _)| *anchor);
+        out
+    }
+
+    fn id_scan_ident_byte(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
+    }
+
+    /// 注释与字符串字面量的内容换成空格（长度不变），于是「长度不变、偏移不变」：
+    /// 在 masked 上定位 `.id(` 不会命中注释或字符串里的文字，而读字符串的值仍回原文切片。
+    fn mask_comments_and_strings(source: &str) -> Vec<u8> {
+        let bytes = source.as_bytes();
+        let mut out = bytes.to_vec();
+        let mut index = 0usize;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                    let mut cursor = index;
+                    while cursor < bytes.len() && bytes[cursor] != b'\n' {
+                        out[cursor] = b' ';
+                        cursor += 1;
+                    }
+                    index = cursor;
+                }
+                b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                    out[index] = b' ';
+                    if index + 1 < out.len() {
+                        out[index + 1] = b' ';
+                    }
+                    let mut cursor = index + 2;
+                    while cursor < bytes.len() {
+                        if bytes[cursor] == b'*' && bytes.get(cursor + 1) == Some(&b'/') {
+                            out[cursor] = b' ';
+                            if cursor + 1 < out.len() {
+                                out[cursor + 1] = b' ';
+                            }
+                            cursor += 2;
+                            break;
+                        }
+                        out[cursor] = b' ';
+                        cursor += 1;
+                    }
+                    index = cursor;
+                }
+                quote @ (b'\'' | b'"' | b'`') => {
+                    let mut cursor = index + 1;
+                    while cursor < bytes.len() {
+                        if bytes[cursor] == b'\\' {
+                            out[cursor] = b' ';
+                            if cursor + 1 < out.len() {
+                                out[cursor + 1] = b' ';
+                            }
+                            cursor += 2;
+                            continue;
+                        }
+                        if bytes[cursor] == quote {
+                            break;
+                        }
+                        out[cursor] = b' ';
+                        cursor += 1;
+                    }
+                    index = cursor + 1;
+                }
+                _ => index += 1,
+            }
+        }
+        out
+    }
+
+    /// `open` 处的开括号对应的闭括号（只看 masked，里面的注释和字符串已是空格）。
+    fn matching_bracket(masked: &[u8], open: usize, opener: u8, closer: u8) -> Option<usize> {
+        if masked.get(open) != Some(&opener) {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut cursor = open;
+        while cursor < masked.len() {
+            if masked[cursor] == opener {
+                depth += 1;
+            } else if masked[cursor] == closer {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(cursor);
+                }
+            }
+            cursor += 1;
+        }
+        None
+    }
+
+    fn skip_whitespace(masked: &[u8], mut from: usize) -> usize {
+        while from < masked.len() && masked[from].is_ascii_whitespace() {
+            from += 1;
+        }
+        from
+    }
+
+    /// `struct` 体的区间。
+    fn struct_body_ranges(masked: &[u8]) -> Vec<(usize, usize)> {
+        let mut ranges = Vec::new();
+        let mut cursor = 0usize;
+        while cursor + "struct".len() <= masked.len() {
+            let Some(rel) = find_bytes(&masked[cursor..], b"struct") else {
+                break;
+            };
+            let at = cursor + rel;
+            cursor = at + "struct".len();
+            if at > 0 && id_scan_ident_byte(masked[at - 1]) {
+                continue;
+            }
+            let brace = skip_whitespace(masked, cursor);
+            // `struct A extends B {`：花括号前面可能还有继承子句，直接找下一个 `{`。
+            let Some(brace_rel) = masked[brace..].iter().position(|byte| *byte == b'{') else {
+                continue;
+            };
+            let open = brace + brace_rel;
+            if let Some(close) = matching_bracket(masked, open, b'{', b'}') {
+                ranges.push((open, close));
+                cursor = close;
+            }
+        }
+        ranges
+    }
+
+    /// `struct` 体里 `build()` 的方法体。
+    fn build_method_bodies(masked: &[u8], body: (usize, usize)) -> Vec<(usize, usize)> {
+        let mut ranges = Vec::new();
+        let mut cursor = body.0;
+        while cursor + "build".len() < body.1 {
+            let Some(rel) = find_bytes(&masked[cursor..body.1], b"build") else {
+                break;
+            };
+            let at = cursor + rel;
+            cursor = at + "build".len();
+            if at > 0 && (id_scan_ident_byte(masked[at - 1]) || masked[at - 1] == b'.') {
+                continue;
+            }
+            let paren = skip_whitespace(masked, cursor);
+            if masked.get(paren) != Some(&b'(') {
+                continue;
+            }
+            let Some(close_paren) = matching_bracket(masked, paren, b'(', b')') else {
+                continue;
+            };
+            let brace = skip_whitespace(masked, close_paren + 1);
+            if masked.get(brace) != Some(&b'{') {
+                continue;
+            }
+            let Some(close_brace) = matching_bracket(masked, brace, b'{', b'}') else {
+                continue;
+            };
+            ranges.push((brace, close_brace));
+            cursor = close_brace;
+        }
+        ranges
+    }
+
+    /// `@Builder` / `@LocalBuilder` / `@Extend` / `@Styles` / `@AnimatableExtend` 的函数体。
+    fn decorator_body_ranges(masked: &[u8]) -> Vec<(usize, usize)> {
+        const NAMES: [&str; 5] = [
+            "@Builder",
+            "@LocalBuilder",
+            "@Extend",
+            "@Styles",
+            "@AnimatableExtend",
+        ];
+        let mut ranges = Vec::new();
+        for name in NAMES {
+            let mut cursor = 0usize;
+            while cursor + name.len() <= masked.len() {
+                let Some(rel) = find_bytes(&masked[cursor..], name.as_bytes()) else {
+                    break;
+                };
+                let at = cursor + rel;
+                cursor = at + name.len();
+                // 装饰器自己的参数表先跳过（`@Extend(Text) function f() {`）。
+                let mut next = skip_whitespace(masked, cursor);
+                if masked.get(next) == Some(&b'(') {
+                    let Some(close) = matching_bracket(masked, next, b'(', b')') else {
+                        continue;
+                    };
+                    next = close + 1;
+                }
+                // 形参表。
+                let Some(paren_rel) = masked[next..].iter().position(|byte| *byte == b'(') else {
+                    continue;
+                };
+                let paren = next + paren_rel;
+                let Some(close_paren) = matching_bracket(masked, paren, b'(', b')') else {
+                    continue;
+                };
+                let brace = skip_whitespace(masked, close_paren + 1);
+                if masked.get(brace) != Some(&b'{') {
+                    continue;
+                }
+                let Some(close_brace) = matching_bracket(masked, brace, b'{', b'}') else {
+                    continue;
+                };
+                ranges.push((brace, close_brace));
+                cursor = close_brace;
+            }
+        }
+        ranges
+    }
+
+    /// 参考侧走 `addComponentAttr` 的全部区间，去重后按起点排序（被外层包含的区间不重复扫）。
+    fn component_bodies(masked: &[u8]) -> Vec<(usize, usize)> {
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for body in struct_body_ranges(masked) {
+            ranges.extend(build_method_bodies(masked, body));
+        }
+        ranges.extend(decorator_body_ranges(masked));
+        ranges.sort_unstable();
+        let mut kept: Vec<(usize, usize)> = Vec::new();
+        for (start, end) in ranges {
+            if kept
+                .iter()
+                .any(|(outer, inner)| *outer <= start && end <= *inner)
+            {
+                continue;
+            }
+            kept.push((start, end));
+        }
+        kept
+    }
+
+    fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        if needle.is_empty() || haystack.len() < needle.len() {
+            return None;
+        }
+        haystack
+            .windows(needle.len())
+            .position(|window| window == needle)
+    }
+
+    /// `[from, to)` 内的 `.id('<字面量>')`，按源码顺序。
+    fn id_attr_sites(source: &str, masked: &[u8], from: usize, to: usize) -> Vec<IdAttrSite> {
+        let mut sites = Vec::new();
+        let mut cursor = from;
+        while cursor < to {
+            let Some(rel) = masked[cursor..to].iter().position(|byte| *byte == b'.') else {
+                break;
+            };
+            let dot = cursor + rel;
+            cursor = dot + 1;
+            // `..`（展开）/ 数字字面量里的点不算。
+            if dot > 0 && (masked[dot - 1] == b'.' || masked[dot - 1].is_ascii_digit()) {
+                continue;
+            }
+            let name = skip_whitespace(masked, dot + 1);
+            if masked.get(name..name + 2) != Some(&b"id"[..]) {
+                continue;
+            }
+            if masked
+                .get(name + 2)
+                .is_some_and(|byte| id_scan_ident_byte(*byte))
+            {
+                continue;
+            }
+            let paren = skip_whitespace(masked, name + 2);
+            if masked.get(paren) != Some(&b'(') {
+                continue;
+            }
+            let Some(close_paren) = matching_bracket(masked, paren, b'(', b')') else {
+                continue;
+            };
+            // 第一个实参必须是字符串字面量（`isStringLiteral(e.arguments[0])`）。
+            let quote = skip_whitespace(masked, paren + 1);
+            let quote_byte = match masked.get(quote) {
+                Some(&byte) if byte == b'\'' || byte == b'"' => byte,
+                _ => continue,
+            };
+            let Some(close_rel) = masked[quote + 1..close_paren]
+                .iter()
+                .position(|byte| *byte == quote_byte)
+            else {
+                continue;
+            };
+            let close_quote = quote + 1 + close_rel;
+            // 字面量之后只能是 `,`（还有别的实参）或 `)`。
+            let after = skip_whitespace(masked, close_quote + 1);
+            match masked.get(after) {
+                Some(&b',') | Some(&b')') => {}
+                _ => continue,
+            }
+            sites.push(IdAttrSite {
+                dot,
+                anchor: dot + 1,
+                name_start: name,
+                id: cook_string(&source[quote + 1..close_quote]),
+                end: close_paren + 1,
+            });
+            cursor = close_paren + 1;
+        }
+        sites
+    }
+
+    /// 两次 `.id()` 之间是否只是同一条属性链的其它属性（`.fontSize(12)` 之类）。
+    fn gap_is_attribute_chain(gap: &[u8]) -> bool {
+        let mut cursor = skip_whitespace(gap, 0);
+        let mut steps = 0usize;
+        while cursor < gap.len() {
+            if gap[cursor] != b'.' {
+                return false;
+            }
+            cursor = skip_whitespace(gap, cursor + 1);
+            let start = cursor;
+            while cursor < gap.len() && id_scan_ident_byte(gap[cursor]) {
+                cursor += 1;
+            }
+            if cursor == start {
+                return false;
+            }
+            cursor = skip_whitespace(gap, cursor);
+            if gap.get(cursor) == Some(&b'(') {
+                match matching_bracket(gap, cursor, b'(', b')') {
+                    Some(close) => cursor = skip_whitespace(gap, close + 1),
+                    None => return false,
+                }
+            }
+            steps += 1;
+        }
+        steps > 0
+    }
+
+    fn id_attr_chains(source: &str, masked: &[u8], from: usize, to: usize) -> Vec<Vec<IdAttrSite>> {
+        let mut chains: Vec<Vec<IdAttrSite>> = Vec::new();
+        for site in id_attr_sites(source, masked, from, to) {
+            let join = match chains.last().and_then(|chain| chain.last()) {
+                Some(previous) => gap_is_attribute_chain(&masked[previous.end..site.dot]),
+                None => false,
+            };
+            if join {
+                if let Some(chain) = chains.last_mut() {
+                    chain.push(site);
+                }
+            } else {
+                chains.push(vec![site]);
+            }
+        }
+        chains
+    }
+
+    /// JS 字符串字面量的 `node.text`：去引号、按常见转义还原。
+    fn cook_string(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let mut chars = raw.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '\\' {
+                out.push(ch);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('0') => out.push('\0'),
+                Some('b') => out.push('\u{8}'),
+                Some('f') => out.push('\u{c}'),
+                Some('v') => out.push('\u{b}'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    mod member_rule_tests {
+        use super::*;
+
+        const PATH: &str = "ets/src/main/ets/pages/Index.ets";
+
+        fn decorators(list: &[&str]) -> Vec<String> {
+            list.iter().map(|text| text.to_string()).collect()
+        }
+
+        // ---- ① forbiddenUseStateType ----
+
+        #[test]
+        fn forbidden_state_type_covers_all_twenty_four_names() {
+            assert_eq!(FORBIDDEN_USE_STATE_TYPE.len(), 24);
+            for name in FORBIDDEN_USE_STATE_TYPE {
+                let (code, message) =
+                    forbidden_use_state_type_error(&decorators(&["@State"]), "holder", Some(name))
+                        .unwrap_or_else(|| panic!("{name} 该命中"));
+                assert_eq!(code, "10905308");
+                assert_eq!(
+                    message,
+                    format!("The '@State' property 'holder' cannot be a '{name}' object.")
+                );
+            }
+        }
+
+        #[test]
+        fn forbidden_state_type_quotes_the_written_decorator_name() {
+            // 消息里的装饰器是 `getText().replace(/\(.*\)$/,"")` 之后的原文（仍带 `@`）。
+            let (_, message) =
+                forbidden_use_state_type_error(&decorators(&["@Prop('k')"]), "p", Some("Scroller"))
+                    .unwrap();
+            assert_eq!(
+                message,
+                "The '@Prop' property 'p' cannot be a 'Scroller' object."
+            );
+        }
+
+        #[test]
+        fn watch_and_require_short_circuit_the_forbidden_check() {
+            assert_eq!(
+                forbidden_use_state_type_error(
+                    &decorators(&["@Watch('cb')"]),
+                    "s",
+                    Some("Scroller")
+                ),
+                None
+            );
+            assert_eq!(
+                forbidden_use_state_type_error(&decorators(&["@Require"]), "s", Some("Scroller")),
+                None
+            );
+            // 短路只作用于那一层装饰器：`@Watch` 后面的 `@State` 照报。
+            let (_, message) = forbidden_use_state_type_error(
+                &decorators(&["@Watch('cb')", "@State"]),
+                "s",
+                Some("Scroller"),
+            )
+            .unwrap();
+            assert_eq!(
+                message,
+                "The '@State' property 's' cannot be a 'Scroller' object."
+            );
+        }
+
+        #[test]
+        fn a_type_that_is_not_a_type_reference_is_not_judged() {
+            // `Scroller | undefined` / `Array<Scroller>` / `number`：参考侧 `!isTypeReferenceNode`
+            // 就短路，调用方对这些形状传 None。
+            assert_eq!(
+                forbidden_use_state_type_error(&decorators(&["@State"]), "s", None),
+                None
+            );
+            assert_eq!(
+                forbidden_use_state_type_error(&decorators(&["@State"]), "s", Some("number")),
+                None
+            );
+            assert_eq!(
+                forbidden_use_state_type_error(&decorators(&["@State"]), "s", Some("Array")),
+                None
+            );
+        }
+
+        #[test]
+        fn a_member_without_decorators_is_not_judged() {
+            assert_eq!(
+                forbidden_use_state_type_error(&[], "s", Some("Scroller")),
+                None
+            );
+        }
+
+        #[test]
+        fn the_forbidden_set_matches_the_bundle_verbatim() {
+            // 24 个名字逐个对 `lib/component_map.js`@2990 的数组，顺序也照抄。
+            assert_eq!(
+                FORBIDDEN_USE_STATE_TYPE.as_slice(),
+                &[
+                    "Scroller",
+                    "SwiperScroller",
+                    "VideoController",
+                    "WebController",
+                    "CustomDialogController",
+                    "SwiperController",
+                    "TabsController",
+                    "CalendarController",
+                    "AbilityController",
+                    "XComponentController",
+                    "CanvasRenderingContext2D",
+                    "CanvasGradient",
+                    "ImageBitmap",
+                    "ImageData",
+                    "Path2D",
+                    "RenderingContextSettings",
+                    "OffscreenCanvasRenderingContext2D",
+                    "PatternLockController",
+                    "TextAreaController",
+                    "TextInputController",
+                    "TextTimerController",
+                    "SearchController",
+                    "RichEditorController",
+                    "ArcSwiperController",
+                ][..]
+            );
+        }
+
+        // ---- ② 重复 `.id()` ----
+
+        #[test]
+        fn duplicate_id_reports_the_first_position() {
+            let source = "struct A {\n  build() {\n    Column() {\n      Text().id('t')\n      Text().id('t')\n    }\n  }\n}\n";
+            let found = duplicate_id_violations(source, PATH);
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                found[0].1,
+                format!("The current component id \"t\" is duplicate with {PATH}:4:14.")
+            );
+            let second = source.rfind("Text().id('t')").unwrap() + "Text().".len();
+            assert_eq!(found[0].0, second);
+        }
+
+        #[test]
+        fn the_same_id_reports_once_per_extra_occurrence() {
+            let source = "struct A {\n  build() {\n    Column() {\n      Text().id('x')\n      Text().id('x')\n      Text().id('x')\n    }\n  }\n}\n";
+            assert_eq!(duplicate_id_violations(source, PATH).len(), 2);
+        }
+
+        #[test]
+        fn a_chain_is_walked_from_the_outside_in() {
+            // 参考侧沿调用链由外向内（`addComponentAttr`@62738），同一条链上最后写的 `.id()` 先入表。
+            let source =
+            "struct A {\n  build() {\n    Column() {\n      Text().id('a').fontSize(12).id('a')\n    }\n  }\n}\n";
+            let found = duplicate_id_violations(source, PATH);
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                found[0].1,
+                format!("The current component id \"a\" is duplicate with {PATH}:4:35.")
+            );
+            // 报的是链里靠前（先写、后访问）的那个，锚点落在它的 `id` 上。
+            assert!(source[found[0].0..].starts_with("id('a')"));
+        }
+
+        #[test]
+        fn a_variable_argument_is_not_an_id_attribute() {
+            let source = "struct A {\n  build() {\n    Column() {\n      Text().id(name)\n      Text().id(name)\n    }\n  }\n}\n";
+            assert!(duplicate_id_violations(source, PATH).is_empty());
+        }
+
+        #[test]
+        fn an_id_outside_a_component_body_is_not_checked() {
+            let source = "class A {\n  f() {\n    this.x.id('t')\n    this.y.id('t')\n  }\n}\n";
+            assert!(duplicate_id_violations(source, PATH).is_empty());
+        }
+
+        #[test]
+        fn a_comment_or_a_string_literal_does_not_count() {
+            let source = "struct A {\n  build() {\n    Column() {\n      // Text().id('t')\n      Text().width(\".id('t')\").id('u')\n    }\n  }\n}\n";
+            assert!(duplicate_id_violations(source, PATH).is_empty());
+        }
+
+        #[test]
+        fn builder_bodies_are_scanned_too() {
+            let source = "@Builder function cell() {\n  Text().id('c')\n  Text().id('c')\n}\n";
+            assert_eq!(duplicate_id_violations(source, PATH).len(), 1);
+        }
+
+        #[test]
+        fn ids_are_checked_per_file() {
+            // 参考侧的逐文件来历是 `preprocessIdAttrs`（process_ui_syntax.js@4353）；
+            // `hvolt` 的文件级处理各自建表，跨文件不累积。
+            let source =
+            "struct A {\n  build() {\n    Column() {\n      Text().id('shared')\n    }\n  }\n}\n";
+            assert!(duplicate_id_violations(source, "a.ets").is_empty());
+            assert!(duplicate_id_violations(source, "b.ets").is_empty());
+        }
+
+        #[test]
+        fn the_table_reports_any_other_position() {
+            let mut table = IdAttrTable::new();
+            assert_eq!(table.record("t", "a.ets", 4, 14), None);
+            // 同一坐标再访问一次（同一个节点重跑）不报：参考侧先比 `path`/`line`/`col` 的等值。
+            assert_eq!(table.record("t", "a.ets", 4, 14), None);
+            assert_eq!(
+                table.record("t", "a.ets", 5, 14).as_deref(),
+                Some("The current component id \"t\" is duplicate with a.ets:4:14.")
+            );
+            // 表本身是参照 `ID_ATTRS` 的进程级 Map：只要还是同一张表，换个 path 照样报。
+            assert_eq!(
+                table.record("t", "b.ets", 4, 14).as_deref(),
+                Some("The current component id \"t\" is duplicate with a.ets:4:14.")
+            );
+        }
+
+        #[test]
+        fn the_string_value_is_cooked_the_way_node_text_is() {
+            let source = "struct A {\n  build() {\n    Column() {\n      Text().id('a\\tb')\n      Text().id('a\\tb')\n    }\n  }\n}\n";
+            let found = duplicate_id_violations(source, PATH);
+            assert_eq!(found.len(), 1);
+            assert!(found[0]
+                .1
+                .starts_with("The current component id \"a\tb\" is duplicate with "));
+        }
+    }
+} // mod member_rules

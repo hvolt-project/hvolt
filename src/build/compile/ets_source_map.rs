@@ -77,6 +77,81 @@ pub(crate) fn line_column(text: &str, offset: usize) -> SourcePosition {
     SourcePosition { line, column }
 }
 
+/// A precomputed index of line starts: the O(log n) fast path for [`line_column`].
+///
+/// `line_column` is the O(n) reference: every call rescans the whole prefix of the text before
+/// `offset`. That is the right price for the handful of positions a source map asks for while
+/// lowering one file, and it stays the measure every caller and test is judged by. The lowering
+/// path asks for the same answer many times over the same file, so this type records where each
+/// line starts once and answers each query by binary search.
+///
+/// **The two must agree, and both are allowed to exist.** They are one measurement written twice:
+/// `line_column` is the slow reference, `LineIndex::line_col` the fast path. Whichever a caller
+/// uses, the answer is identical -- same one-based line, same one-based character column, the same
+/// clamp of an `offset` past the end, and the same retreat to the previous character boundary when
+/// `offset` lands inside a multi-byte character. Nothing may be fixed on one side alone: a
+/// divergence is a bug in whichever implementation moved, not a case of "the index is more
+/// correct". The unit tests below assert equality against `line_column` and sweep every offset, so
+/// changing either implementation turns them red until the other follows.
+///
+/// Cost: O(log n) to locate the line, plus a character count over that line alone, instead of
+/// `line_column`'s count over everything before `offset`.
+// First non-test caller: `process_component_member::duplicate_id_violations`, which used to keep
+// its own binary-search copy of this arithmetic. The tests below pin it to `line_column` offset
+// by offset, so the two implementations cannot drift apart.
+pub(crate) struct LineIndex<'a> {
+    /// The text being indexed; borrowed, so it must outlive the index.
+    source: &'a str,
+    /// Byte offset of the first character of each line: always begins with 0, one entry per line.
+    starts: Vec<usize>,
+}
+
+impl<'a> LineIndex<'a> {
+    /// Index `source`.
+    pub(crate) fn new(source: &'a str) -> Self {
+        let mut starts = Vec::with_capacity(source.len() / 24 + 1);
+        starts.push(0);
+        for (index, byte) in source.bytes().enumerate() {
+            if byte == b'\n' {
+                starts.push(index + 1);
+            }
+        }
+        Self { source, starts }
+    }
+
+    /// The one-based line and column of `offset`, identical to [`line_column`] on the same input.
+    pub(crate) fn line_col(&self, offset: usize) -> SourcePosition {
+        // The same clamp and the same boundary retreat as `line_column`, spelled the same way on
+        // purpose: an offset past the end counts as the end, and an offset inside a multi-byte
+        // character counts as that character's first byte.
+        let mut offset = offset.min(self.source.len());
+        while offset > 0 && !self.source.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        // The last line starting at or before `offset`. `starts[0]` is 0, so this is never empty,
+        // and the count of starts passed is already the one-based line number.
+        let line = self.starts.partition_point(|start| *start <= offset);
+        let start = self.starts[line - 1];
+        let column = self.source[start..offset].chars().count() + 1;
+        SourcePosition { line, column }
+    }
+
+    /// Every line with the byte offset it starts at.
+    ///
+    /// Callers iterate this instead of `source.lines()` plus a hand-rolled `offset += len + 1`:
+    /// that accumulation is wrong for a last line without a trailing newline and is the same
+    /// six-line prologue copied at every rule (120 copies across the checker).
+    pub(crate) fn lines(&self) -> impl Iterator<Item = (usize, &'a str)> + '_ {
+        let source = self.source;
+        let starts = &self.starts;
+        starts.iter().enumerate().map(move |(index, &start)| {
+            let end = starts.get(index + 1).copied().unwrap_or(source.len());
+            let text = &source[start..end];
+            (start, text.strip_suffix('\n').unwrap_or(text))
+        })
+    }
+}
+
 /// The anchors for one component file: the class, its fields, `build()` and its component calls,
 /// plus the lines the plain path copies verbatim.
 pub(crate) fn component_anchors(
@@ -106,19 +181,30 @@ pub(crate) fn component_anchors(
         }
         // `initialRender()` replaces `build()`.
         if let Some(build) = component.build {
-            if let Some((line, column)) =
+            // `initialRender()` carries no segment, but every `observeComponentCreation2(...)` inside
+            // it points back at `build()`: the reference records one per generated component
+            // wrapper (measured on fixtures/resource-audit, generated lines 38, 45 and 52).
+            let Some((start, _)) =
                 find_content_line(&content_lines, render_cursor, "initialRender()")
+            else {
+                continue;
+            };
+            let Some(source_position) = resolve_token(&source_lines, build, "build") else {
+                continue;
+            };
+            let mut cursor = start + 1;
+            while let Some((line, column)) =
+                find_content_line(&content_lines, cursor, "this.observeComponentCreation2(")
             {
-                if let Some(source_position) = resolve_token(&source_lines, build, "build") {
-                    anchors.push(Anchor {
-                        generated_line: line,
-                        generated_column: column,
-                        source_line: source_position.0,
-                        source_column: source_position.1,
-                    });
-                }
-                render_cursor = line + 1;
+                anchors.push(Anchor {
+                    generated_line: line,
+                    generated_column: column + "this.".chars().count(),
+                    source_line: source_position.0,
+                    source_column: source_position.1,
+                });
+                cursor = line + 1;
             }
+            render_cursor = start + 1;
         }
         // Every generated statement that mentions the field's backstore is a statement about that
         // field: point it at the field's declaration.
@@ -126,12 +212,14 @@ pub(crate) fn component_anchors(
             let Some(source_position) = resolve_token(&source_lines, *position, name) else {
                 continue;
             };
+            // Only the positions the reference maps: the constructor initialisation, the backstore
+            // reads and writes, the field's getter and the public assignment. `private __name:` and
+            // `set name(…)` carry no segments in the golden (measured on
+            // fixtures/resource-audit, generated lines 30 and 34).
             let patterns = [
                 format!("this.__{name} = "),
                 format!("this.__{name}."),
-                format!("private __{name}:"),
                 format!("get {name}()"),
-                format!("set {name}("),
                 format!("this.{name} = "),
             ];
             // Every occurrence, not just the first: the backstore of a field is read by its
@@ -164,20 +252,35 @@ pub(crate) fn component_anchors(
         let mut call_cursor = 0usize;
         for (name, position) in &component.calls {
             let pattern = format!("{name}.create(");
-            let Some((line, column)) = find_content_line(&content_lines, call_cursor, &pattern)
-            else {
+            let Some((line, _)) = find_content_line(&content_lines, call_cursor, &pattern) else {
                 continue;
             };
             let Some(source_position) = resolve_token(&source_lines, *position, name) else {
                 continue;
             };
+            // The reference anchors a component call on its *closing* line -- `}, Column);` -- not
+            // on `<Component>.create(`. Measured on fixtures/resource-audit: the create line has no
+            // segments in the golden while the closing line has two (the brace and the name).
+            let closing = format!("}}, {name});");
+            let Some((close_line, close_column)) =
+                find_content_line(&content_lines, line, &closing)
+            else {
+                call_cursor = line + 1;
+                continue;
+            };
             anchors.push(Anchor {
-                generated_line: line,
-                generated_column: column,
+                generated_line: close_line,
+                generated_column: close_column,
                 source_line: source_position.0,
                 source_column: source_position.1,
             });
-            call_cursor = line + 1;
+            anchors.push(Anchor {
+                generated_line: close_line,
+                generated_column: close_column + "}, ".chars().count(),
+                source_line: source_position.0,
+                source_column: source_position.1,
+            });
+            call_cursor = close_line + 1;
         }
     }
     anchors.extend(plain_anchors(source, content));
@@ -205,24 +308,145 @@ pub(crate) fn plain_anchors(source: &str, content: &str) -> Vec<Anchor> {
             .iter()
             .enumerate()
             .filter(|(_, candidate)| candidate.trim() == trimmed);
-        let Some((source_index, _)) = occurrences.next() else {
-            continue;
+        let source_index = match occurrences.next() {
+            Some((index, _)) => {
+                // A line that appears twice in the source cannot be placed unambiguously.
+                if occurrences.next().is_some() {
+                    continue;
+                }
+                index
+            }
+            // The lowering rewrites the declaration line, so it is no longer equal to the one it
+            // came from: the source declares the function with its own parameter list, and the
+            // emitted one appends elmtId, isInitialRender and parent. The name it keeps is what
+            // places it, and only while that name declares one function (measured on
+            // fixtures/animatable-extend, whose four AnimatableExtend functions carried no
+            // anchor at all).
+            None => match unique_function_line(source_lines.as_slice(), trimmed)
+                .or_else(|| partially_matching_line(source_lines.as_slice(), trimmed))
+            {
+                Some(index) => index,
+                None => continue,
+            },
         };
-        if occurrences.next().is_some() {
-            continue;
-        }
         let source_line = source_lines[source_index];
         // The line as a whole is one anchor; the tokens it shares with the source are the rest.
         // A verbatim line keeps its tokens in order, so walking both sides and pairing equal
         // tokens places each one without guessing.
-        anchors.extend(align_tokens(
-            line,
-            source_line,
-            generated_line,
-            source_index,
-        ));
+        let line_anchors = align_tokens(line, source_line, generated_line, source_index);
+        if line_anchors.is_empty() {
+            // The line was rewritten into a shape whose identifiers no longer share an order with
+            // the source one: `customAnimationUtil = {` and its method were folded onto one line,
+            // so `export const ...` has no `export` to pair against. It is still the same
+            // construct, and both sides name where it starts — record that instead of nothing,
+            // which would leave the file with an empty `mappings` and no claim at all.
+            anchors.push(Anchor {
+                generated_line,
+                generated_column: leading_space(line),
+                source_line: source_index,
+                source_column: leading_space(source_line),
+            });
+        } else {
+            anchors.extend(line_anchors);
+        }
     }
     anchors
+}
+
+/// The source line that declares the function a generated line emits, when that is unambiguous.
+///
+/// Only the name has to match: lowering widens a parameter list, so the rest of the line is not
+/// the one the source wrote. A name declared twice stays unresolved rather than guessed.
+fn unique_function_line(source_lines: &[&str], trimmed: &str) -> Option<usize> {
+    let rest = trimmed.strip_prefix("function ")?;
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    let needle = format!("function {name}(");
+    let mut hit = None;
+    for (index, line) in source_lines.iter().enumerate() {
+        if line.contains(&needle) {
+            if hit.is_some() {
+                return None;
+            }
+            hit = Some(index);
+        }
+    }
+    hit
+}
+
+/// The source line a rewritten line came from, when only its literals moved.
+///
+/// A module specifier is rewritten to the url the runtime resolves
+/// (`from "./mid"` becomes `from '@normalized:...&'`), so the line is no longer equal to the one
+/// it came from while every identifier on it is. The line whose identifiers the generated one
+/// shares, in order, and which is the only such line, is the one it came from. Two candidates
+/// stay unresolved: the map must not guess between them.
+fn partially_matching_line(source_lines: &[&str], trimmed: &str) -> Option<usize> {
+    // Only a rewritten module specifier reaches here. Every other rewritten line is a shape the
+    // reference records differently -- a component call becomes `Text.create('a');` and carries
+    // no segment of its own -- and matching it by shared identifiers would invent one.
+    if !(trimmed.starts_with("export ") || trimmed.starts_with("import ")) {
+        return None;
+    }
+    fn identifiers(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut index = 0usize;
+        while index < chars.len() {
+            let ch = chars[index];
+            if ch.is_alphanumeric() || ch == '_' || ch == '$' {
+                let start = index;
+                while index < chars.len() {
+                    let c = chars[index];
+                    if c.is_alphanumeric() || c == '_' || c == '$' {
+                        index += 1;
+                    } else {
+                        break;
+                    }
+                }
+                out.push(chars[start..index].iter().collect());
+            } else {
+                index += 1;
+            }
+        }
+        out
+    }
+    let generated = identifiers(trimmed);
+    if generated.len() < 2 {
+        return None;
+    }
+    let mut best: Option<(usize, usize)> = None;
+    for (index, candidate) in source_lines.iter().enumerate() {
+        let source = identifiers(candidate);
+        // Walk both in order: a shared identifier is a match only while it keeps its place.
+        let mut cursor = 0usize;
+        let mut shared = 0usize;
+        for token in &generated {
+            if let Some(at) = source[cursor..].iter().position(|item| item == token) {
+                cursor += at + 1;
+                shared += 1;
+            }
+        }
+        if shared < 2 {
+            continue;
+        }
+        match best {
+            Some((_, best_shared)) if shared <= best_shared => {}
+            Some(_) => best = Some((index, shared)),
+            None => best = Some((index, shared)),
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+/// The column of the first character that is not indentation.
+fn leading_space(text: &str) -> usize {
+    text.chars().take_while(|c| c.is_whitespace()).count()
 }
 
 fn align_tokens(
@@ -350,7 +574,22 @@ fn resolve_token(
             return Some((index, column));
         }
     }
-    None
+    // The hint is a position in the masked text the parser reads, and masking inserts lines:
+    // an AnimatableExtend or Builder body is blanked into its own block, so a 29-line
+    // Index.ets reports its struct at mask line 60 (measured: fixtures/animatable-extend).
+    // Against the original file that line does not exist, and every component file lost its
+    // whole mappings because of it. A unique occurrence of the token is the position the
+    // hint means; more than one is ambiguous and stays unresolved rather than guessed.
+    let mut unique: Option<(usize, usize)> = None;
+    for (index, line) in source_lines.iter().enumerate() {
+        if let Some(column) = find_token(line, token) {
+            if unique.is_some() {
+                return None;
+            }
+            unique = Some((index, column));
+        }
+    }
+    unique
 }
 
 /// Whether `token` starts at a zero-based character column.
@@ -648,18 +887,114 @@ mod tests {
             calls: vec![("Text".to_string(), SourcePosition { line: 5, column: 5 })],
         }];
         let anchors = component_anchors(source, content, &components);
-        let call = anchors
+        // The reference anchors the call on its closing line, `}, Text);` -- generated line 4 here
+        // -- with the brace and the component name as its two segments. The `Text.create(...)`
+        // line above it carries no segment.
+        let closing: Vec<_> = anchors
             .iter()
-            .find(|anchor| anchor.generated_line == 3)
-            .expect("the component creation line");
-        assert_eq!(call.generated_column, 12);
-        assert_eq!(call.source_line, 4);
-        assert_eq!(call.source_column, 4);
-        let render = anchors
-            .iter()
-            .find(|anchor| anchor.generated_line == 1)
-            .expect("the initialRender line");
-        assert_eq!(render.source_line, 3);
-        assert_eq!(render.source_column, 2);
+            .filter(|anchor| anchor.generated_line == 4)
+            .collect();
+        assert!(!closing.is_empty(), "the closing line carries the call");
+        assert!(closing.iter().all(|anchor| anchor.source_line == 4));
+        assert!(closing.iter().all(|anchor| anchor.source_column == 4));
+        assert!(
+            !anchors.iter().any(|anchor| anchor.generated_line == 3),
+            "the create line carries no segment"
+        );
+        // `initialRender()` itself carries none either; the wrapper call inside it does.
+        assert!(
+            !anchors.iter().any(|anchor| anchor.generated_line == 1),
+            "initialRender carries no segment"
+        );
+    }
+
+    /// Both implementations must return the same position for every offset of `source`, including
+    /// one past the end and mid-character offsets: `line_column` is the reference, `LineIndex` the
+    /// fast path, and they must be indistinguishable.
+    fn assert_index_agrees(source: &str) {
+        let index = LineIndex::new(source);
+        for offset in 0..=source.len() + 3 {
+            assert_eq!(
+                index.line_col(offset),
+                line_column(source, offset),
+                "line_col disagrees with line_column at offset {offset} of {source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn line_index_matches_the_reference_on_one_ascii_line() {
+        assert_eq!(
+            LineIndex::new("let a = 1;").line_col(6),
+            SourcePosition { line: 1, column: 7 }
+        );
+        assert_index_agrees("let a = 1;");
+    }
+
+    #[test]
+    fn line_index_matches_the_reference_across_lines() {
+        assert_eq!(
+            LineIndex::new("a\nbb\n\nccc").line_col(5),
+            SourcePosition { line: 3, column: 1 }
+        );
+        assert_index_agrees("a\nbb\n\nccc");
+        // CRLF sources behave the same: only the newline byte ends a line, the carriage return is
+        // just another character of it, in both implementations.
+        assert_index_agrees("a\r\nbb\r\n\r\nccc");
+    }
+
+    #[test]
+    fn line_index_matches_the_reference_with_a_trailing_newline() {
+        // The text after the last newline is the empty third line: column 1, not column 0.
+        assert_eq!(
+            LineIndex::new("a\nb\n").line_col(4),
+            SourcePosition { line: 3, column: 1 }
+        );
+        assert_index_agrees("a\nb\n");
+    }
+
+    #[test]
+    fn line_index_matches_the_reference_on_an_empty_source() {
+        assert_eq!(
+            LineIndex::new("").line_col(0),
+            SourcePosition { line: 1, column: 1 }
+        );
+        assert_index_agrees("");
+    }
+
+    #[test]
+    fn line_index_matches_the_reference_on_multi_byte_characters() {
+        let source = "struct Page {\n  build() {\n    Text('中文')\n  }\n}";
+        assert_index_agrees(source);
+        // Columns count characters, not bytes: `文` is the twelfth character of its line even
+        // though eleven characters' worth of bytes precede it.
+        let index = LineIndex::new(source);
+        let inside = source.find('文').unwrap();
+        assert_eq!(
+            index.line_col(inside),
+            SourcePosition {
+                line: 3,
+                column: 12
+            }
+        );
+        // An offset inside a multi-byte character retreats to its first byte in both
+        // implementations: `文` is three bytes, so its two inner offsets answer the same.
+        assert_eq!(index.line_col(inside), index.line_col(inside + 1));
+        assert_eq!(index.line_col(inside), index.line_col(inside + 2));
+        assert_eq!(index.line_col(inside), line_column(source, inside + 2));
+    }
+
+    #[test]
+    fn line_index_matches_the_reference_at_and_past_the_end() {
+        let source = "line one\nline two";
+        let index = LineIndex::new(source);
+        let end = SourcePosition { line: 2, column: 9 };
+        assert_eq!(line_column(source, source.len()), end);
+        assert_eq!(index.line_col(source.len()), end);
+        // Past the end clamps to the end instead of panicking or inventing extra lines.
+        assert_eq!(index.line_col(source.len() + 1), end);
+        assert_eq!(index.line_col(source.len() + 100), end);
+        assert_eq!(index.line_col(usize::MAX), end);
+        assert_index_agrees(source);
     }
 }

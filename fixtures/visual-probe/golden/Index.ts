@@ -27,9 +27,17 @@ class VisualView extends ViewPU {
             Column.create();
         }, Column);
         this.observeComponentCreation2((elmtId, isInitialRender) => {
-            Text.create('from ets');
+            Row.create();
+        }, Row);
+        this.observeComponentCreation2((elmtId, isInitialRender) => {
+            Text.create("left");
         }, Text);
         Text.pop();
+        this.observeComponentCreation2((elmtId, isInitialRender) => {
+            Text.create("right");
+        }, Text);
+        Text.pop();
+        Row.pop();
         Column.pop();
     }
     rerender() {

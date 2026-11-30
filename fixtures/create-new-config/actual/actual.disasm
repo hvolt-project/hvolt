@@ -1,0 +1,2859 @@
+# source binary: modules.abc
+
+# ====================
+# LITERALS
+
+0 0x20bf { 4 [ string:"left", i32:15, string:"right", null_value:0, ]}
+1 0x1fc5 { 22 [ string:"setInitiallyProvidedValue", method:#~@3>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@3>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@3>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@3>#aboutToBeDeleted, method_affiliate:0, string:"initialRender", method:#~@3>#initialRender, method_affiliate:0, string:"rerender", method:#~@3>#rerender, method_affiliate:0, string:"getEntryName", method:#~@3<#getEntryName, method_affiliate:0, i32:6, ]}
+10 0x1ed5 { 10 [ string:"id", i32:16777218, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+11 0x1f6b { 5 [ i32:2, string:"parent", i32:0, string:"this", i32:1, ]}
+12 0x2177 { 10 [ string:"id", i32:16777223, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+14 0xca3 
+15 0x90d { 2 [ string:"EntryAbility", string:"onWindowStageCreate", ]}
+18 0x2107 { 24 [ string:"pageInfos", null_value:0, string:"isSubPage", null_value:0, string:"needSetHeight", null_value:0, string:"titlePaddingLeft", null_value:0, string:"mainTitle", null_value:0, string:"subTitle", null_value:0, string:"mainTitleFontWeight", null_value:0, string:"mainTitleFontSize", null_value:0, string:"subTitleFontSize", null_value:0, string:"titleBackgroundColor", null_value:0, string:"padding", null_value:0, string:"menus", null_value:0, ]}
+19 0x2029 { 12 [ string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", string:"pagePath", string:"pages/Index", string:"pageFullPath", string:"entry/src/main/ets/pages/Index", string:"integratedHsp", string:"false", string:"moduleType", string:"followWithHap", ]}
+2 0x1ec2 { 3 [ i32:1, string:"this", i32:0, ]}
+20 0xb59 
+21 0x20ac { 3 [ i32:1, string:"this", i32:0, ]}
+23 0x11fd { 1 [ string:"BindSheetTitleCustomBuilder", ]}
+24 0xdb9 
+25 0x1f3b { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:19, string:"col", i32:3, ]}
+26 0x9b2 { 3 [ i32:1, string:"DOMAIN", i32:0, ]}
+27 0xfe9 
+29 0x1f08 { 10 [ string:"id", i32:16777221, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+3 0x1f88 { 13 [ string:"setInitiallyProvidedValue", method:#~@1>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@1>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@1>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@1>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
+31 0x1f5d { 2 [ string:"name", string:"CreateNewConfig", ]}
+33 0x1e10 { 4 [ string:"CreateNewConfigBuilder", string:"CreateNewConfig", string:"initialRender", string:"CreateNewConfigPage", ]}
+34 0x20d4 { 10 [ string:"id", i32:16777222, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+4 0x2069 { 3 [ i32:1, string:"CreateNewConfigPage", i32:0, ]}
+5 0x209e { 2 [ string:"name", string:"CreateNewConfig", ]}
+6 0x122a { 3 [ i32:1, string:"__param__", i32:0, ]}
+7 0x207c { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:98, string:"col", i32:7, ]}
+8 0x95b { 19 [ string:"onCreate", method:#~@0>#onCreate, method_affiliate:2, string:"onDestroy", method:#~@0>#onDestroy, method_affiliate:0, string:"onWindowStageCreate", method:#~@0>#onWindowStageCreate, method_affiliate:1, string:"onWindowStageDestroy", method:#~@0>#onWindowStageDestroy, method_affiliate:0, string:"onForeground", method:#~@0>#onForeground, method_affiliate:0, string:"onBackground", method:#~@0>#onBackground, method_affiliate:0, i32:6, ]}
+9 0x215f { 4 [ string:"moduleName", string:"entry", string:"pagePath", string:"entry/src/main/ets/pages/Index", ]}
+13 0xca7 { 1 [
+	MODULE_REQUEST_ARRAY: {
+	};
+	ModuleTag: LOCAL_EXPORT, local_name: NavigationListPadding, export_name: NavigationListPadding;
+]}
+16 0xb5d { 0 [
+	MODULE_REQUEST_ARRAY: {
+	};
+]}
+17 0x1e28 { 11 [
+	MODULE_REQUEST_ARRAY: {
+		0 : @normalized:N&&&entry/src/main/ets/common/entity/Constants&,
+		1 : @normalized:N&&&entry/src/main/ets/components/Common/Common&,
+		2 : @ohos:hilog,
+		3 : @normalized:N&&&entry/src/main/ets/common/utils/ResourceStringUtil&,
+		4 : @normalized:N&&&entry/src/main/ets/common/breakpoint/BreakPoint&,
+	};
+	ModuleTag: REGULAR_IMPORT, local_name: BIND_SHEET_DRAG_BAR_HEIGHT, import_name: BIND_SHEET_DRAG_BAR_HEIGHT, module_request: @normalized:N&&&entry/src/main/ets/common/entity/Constants&;
+	ModuleTag: REGULAR_IMPORT, local_name: BIND_SHEET_MAIN_FONTSIZE, import_name: BIND_SHEET_MAIN_FONTSIZE, module_request: @normalized:N&&&entry/src/main/ets/common/entity/Constants&;
+	ModuleTag: REGULAR_IMPORT, local_name: BIND_SHEET_MAIN_FONT_WEIGHT, import_name: BIND_SHEET_MAIN_FONT_WEIGHT, module_request: @normalized:N&&&entry/src/main/ets/common/entity/Constants&;
+	ModuleTag: REGULAR_IMPORT, local_name: BIND_SHEET_SUB_FONTSIZE, import_name: BIND_SHEET_SUB_FONTSIZE, module_request: @normalized:N&&&entry/src/main/ets/common/entity/Constants&;
+	ModuleTag: REGULAR_IMPORT, local_name: BIND_SHEET_TITLE_LEFT_SYMBOL_WEIGHT, import_name: BIND_SHEET_TITLE_LEFT_SYMBOL_WEIGHT, module_request: @normalized:N&&&entry/src/main/ets/common/entity/Constants&;
+	ModuleTag: REGULAR_IMPORT, local_name: BindSheetTitleCustomBuilder, import_name: BindSheetTitleCustomBuilder, module_request: @normalized:N&&&entry/src/main/ets/components/Common/Common&;
+	ModuleTag: REGULAR_IMPORT, local_name: NavigationListPadding, import_name: NavigationListPadding, module_request: @normalized:N&&&entry/src/main/ets/common/breakpoint/BreakPoint&;
+	ModuleTag: REGULAR_IMPORT, local_name: getResourceString, import_name: getResourceString, module_request: @normalized:N&&&entry/src/main/ets/common/utils/ResourceStringUtil&;
+	ModuleTag: REGULAR_IMPORT, local_name: hilog, import_name: default, module_request: @ohos:hilog;
+	ModuleTag: LOCAL_EXPORT, local_name: CreateNewConfig, export_name: CreateNewConfig;
+	ModuleTag: LOCAL_EXPORT, local_name: CreateNewConfigBuilder, export_name: CreateNewConfigBuilder;
+]}
+22 0xdbd { 6 [
+	MODULE_REQUEST_ARRAY: {
+	};
+	ModuleTag: LOCAL_EXPORT, local_name: BIND_SHEET_DRAG_BAR_HEIGHT, export_name: BIND_SHEET_DRAG_BAR_HEIGHT;
+	ModuleTag: LOCAL_EXPORT, local_name: BIND_SHEET_MAIN_FONTSIZE, export_name: BIND_SHEET_MAIN_FONTSIZE;
+	ModuleTag: LOCAL_EXPORT, local_name: BIND_SHEET_MAIN_FONT_WEIGHT, export_name: BIND_SHEET_MAIN_FONT_WEIGHT;
+	ModuleTag: LOCAL_EXPORT, local_name: BIND_SHEET_SUB_FONTSIZE, export_name: BIND_SHEET_SUB_FONTSIZE;
+	ModuleTag: LOCAL_EXPORT, local_name: BIND_SHEET_TITLE_CONTAINER_HEIGHT, export_name: BIND_SHEET_TITLE_CONTAINER_HEIGHT;
+	ModuleTag: LOCAL_EXPORT, local_name: BIND_SHEET_TITLE_LEFT_SYMBOL_WEIGHT, export_name: BIND_SHEET_TITLE_LEFT_SYMBOL_WEIGHT;
+]}
+28 0xfed { 1 [
+	MODULE_REQUEST_ARRAY: {
+	};
+	ModuleTag: LOCAL_EXPORT, local_name: getResourceString, export_name: getResourceString;
+]}
+30 0x1206 { 1 [
+	MODULE_REQUEST_ARRAY: {
+	};
+	ModuleTag: LOCAL_EXPORT, local_name: BindSheetTitleCustomBuilder, export_name: BindSheetTitleCustomBuilder;
+]}
+32 0x91b { 3 [
+	MODULE_REQUEST_ARRAY: {
+		0 : @ohos:app.ability.UIAbility,
+		1 : @ohos:hilog,
+	};
+	ModuleTag: REGULAR_IMPORT, local_name: UIAbility, import_name: default, module_request: @ohos:app.ability.UIAbility;
+	ModuleTag: REGULAR_IMPORT, local_name: hilog, import_name: default, module_request: @ohos:hilog;
+	ModuleTag: LOCAL_EXPORT, local_name: EntryAbility, export_name: default;
+]}
+
+# ====================
+# RECORDS
+
+.language ArkTS
+.record &entry.build.generated.r.ResourceTable& {
+	u8 pkgName@entry = 0x0
+	u8 isCommonjs = 0x0
+	u8 hasTopLevelAwait = 0x0
+	u8 isSharedModule = 0x0
+	u32 scopeNames = 0xb59
+	u32 moduleRecordIdx = 0xb5d
+}
+
+.language ArkTS
+.record &entry.src.main.ets.EntryAbility& {
+	u8 pkgName@entry = 0x0
+	u8 isCommonjs = 0x0
+	u8 hasTopLevelAwait = 0x0
+	u8 isSharedModule = 0x0
+	u32 scopeNames = 0x90d
+	u32 moduleRecordIdx = 0x91b
+}
+
+.language ArkTS
+.record &entry.src.main.ets.common.breakpoint.BreakPoint& {
+	u8 pkgName@entry = 0x0
+	u8 isCommonjs = 0x0
+	u8 hasTopLevelAwait = 0x0
+	u8 isSharedModule = 0x0
+	u32 scopeNames = 0xca3
+	u32 moduleRecordIdx = 0xca7
+}
+
+.language ArkTS
+.record &entry.src.main.ets.common.entity.Constants& {
+	u8 pkgName@entry = 0x0
+	u8 isCommonjs = 0x0
+	u8 hasTopLevelAwait = 0x0
+	u8 isSharedModule = 0x0
+	u32 scopeNames = 0xdb9
+	u32 moduleRecordIdx = 0xdbd
+}
+
+.language ArkTS
+.record &entry.src.main.ets.common.utils.ResourceStringUtil& {
+	u8 pkgName@entry = 0x0
+	u8 isCommonjs = 0x0
+	u8 hasTopLevelAwait = 0x0
+	u8 isSharedModule = 0x0
+	u32 scopeNames = 0xfe9
+	u32 moduleRecordIdx = 0xfed
+}
+
+.language ArkTS
+.record &entry.src.main.ets.components.Common.Common& {
+	u8 pkgName@entry = 0x0
+	u8 isCommonjs = 0x0
+	u8 hasTopLevelAwait = 0x0
+	u8 isSharedModule = 0x0
+	u32 scopeNames = 0x11fd
+	u32 moduleRecordIdx = 0x1206
+}
+
+.language ArkTS
+.record &entry.src.main.ets.pages.Index& {
+	u8 pkgName@entry = 0x0
+	u8 isCommonjs = 0x0
+	u8 hasTopLevelAwait = 0x0
+	u8 isSharedModule = 0x0
+	u32 scopeNames = 0x1e10
+	u32 moduleRecordIdx = 0x1e28
+}
+
+.language ECMAScript
+.record @ohos.app {
+	u8 @native.ohos.app = 0x0
+}
+
+.language ECMAScript
+.record @ohos.curves {
+	u8 @native.ohos.curves = 0x0
+}
+
+.language ECMAScript
+.record @ohos.matrix4 {
+	u8 @native.ohos.matrix4 = 0x0
+}
+
+.language ECMAScript
+.record @system.app {
+	u8 @native.system.app = 0x0
+}
+
+.language ECMAScript
+.record @system.curves {
+	u8 @native.system.curves = 0x0
+}
+
+.language ECMAScript
+.record @system.matrix4 {
+	u8 @native.system.matrix4 = 0x0
+}
+
+.language ECMAScript
+.record @system.router {
+	u8 @native.system.router = 0x0
+}
+
+.language ECMAScript
+.record _ESConcurrentModuleRequestsAnnotation {
+}
+
+.language ECMAScript
+.record _ESExpectedPropertyCountAnnotation {
+}
+
+.language ECMAScript
+.record _ESSlotNumberAnnotation {
+}
+
+# ====================
+# METHODS
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.build.generated.r.ResourceTable&.func_main_0(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.EntryAbility&.#~@0=#EntryAbility(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	lda v0
+	sta v5
+	callruntime.supercallforwardallargs v5
+	sta v5
+	lda v2
+	throw.ifsupernotcorrectcall 0x1
+	lda v5
+	sta v2
+	lda v2
+try_begin_label_0:
+	throw.ifsupernotcorrectcall 0x0
+try_end_label_0:
+	return
+handler_begin_label_0_0:
+	throw
+:
+
+.catchall try_begin_label_0, try_end_label_0, handler_begin_label_0_0, handler_end_label_0_0
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x4 }
+.language ArkTS
+.function any &entry.src.main.ets.EntryAbility&.#~@0>#onBackground(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x1
+	throw.undefinedifholewithname "hilog"
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "info"
+	sta v4
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "DOMAIN"
+	sta v6
+	lda.str "testTag"
+	sta v7
+	lda.str "%{public}s"
+	sta v8
+	lda.str "Ability onBackground"
+	sta v9
+	lda v4
+	callthisrangewithname 0x2, 0x4, "info", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x4 }
+.language ArkTS
+.function any &entry.src.main.ets.EntryAbility&.#~@0>#onCreate(any a0, any a1, any a2, any a3, any a4) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	ldexternalmodulevar 0x1
+	throw.undefinedifholewithname "hilog"
+	sta v7
+	lda v7
+	ldobjbyname 0x0, "info"
+	sta v6
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "DOMAIN"
+	sta v8
+	lda.str "testTag"
+	sta v9
+	lda.str "%{public}s"
+	sta v10
+	lda.str "Ability onCreate"
+	sta v11
+	lda v6
+	callthisrangewithname 0x2, 0x4, "info", v7
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x4 }
+.language ArkTS
+.function any &entry.src.main.ets.EntryAbility&.#~@0>#onDestroy(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x1
+	throw.undefinedifholewithname "hilog"
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "info"
+	sta v4
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "DOMAIN"
+	sta v6
+	lda.str "testTag"
+	sta v7
+	lda.str "%{public}s"
+	sta v8
+	lda.str "Ability onDestroy"
+	sta v9
+	lda v4
+	callthisrangewithname 0x2, 0x4, "info", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x4 }
+.language ArkTS
+.function any &entry.src.main.ets.EntryAbility&.#~@0>#onForeground(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x1
+	throw.undefinedifholewithname "hilog"
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "info"
+	sta v4
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "DOMAIN"
+	sta v6
+	lda.str "testTag"
+	sta v7
+	lda.str "%{public}s"
+	sta v8
+	lda.str "Ability onForeground"
+	sta v9
+	lda v4
+	callthisrangewithname 0x2, 0x4, "info", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x9 }
+.language ArkTS
+.function any &entry.src.main.ets.EntryAbility&.#~@0>#onWindowStageCreate(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	ldexternalmodulevar 0x1
+	throw.undefinedifholewithname "hilog"
+	sta v6
+	lda v6
+	ldobjbyname 0x0, "info"
+	sta v5
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "DOMAIN"
+	sta v7
+	lda.str "testTag"
+	sta v8
+	lda.str "%{public}s"
+	sta v9
+	lda.str "Ability onWindowStageCreate"
+	sta v10
+	lda v5
+	callthisrangewithname 0x2, 0x4, "info", v6
+	lda v3
+	sta v6
+	lda v6
+	ldobjbyname 0x4, "loadContent"
+	sta v5
+	lda.str "pages/Index"
+	sta v7
+	definefunc 0x6, &entry.src.main.ets.EntryAbility&.#~@0>@1*#:(any,any,any,any), 0x1
+	sta v8
+	lda v5
+	callthis2withname 0x7, "loadContent", v6, v7, v8
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x4 }
+.language ArkTS
+.function any &entry.src.main.ets.EntryAbility&.#~@0>#onWindowStageDestroy(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x1
+	throw.undefinedifholewithname "hilog"
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "info"
+	sta v4
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "DOMAIN"
+	sta v6
+	lda.str "testTag"
+	sta v7
+	lda.str "%{public}s"
+	sta v8
+	lda.str "Ability onWindowStageDestroy"
+	sta v9
+	lda v4
+	callthisrangewithname 0x2, 0x4, "info", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x10 }
+.language ArkTS
+.function any &entry.src.main.ets.EntryAbility&.#~@0>@1*#(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	lda v3
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "code"
+	callruntime.isfalse 0x2
+	jnez jump_label_0
+	ldexternalmodulevar 0x1
+	throw.undefinedifholewithname "hilog"
+	sta v6
+	lda v6
+	ldobjbyname 0x3, "error"
+	sta v5
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "DOMAIN"
+	sta v7
+	lda.str "testTag"
+	sta v8
+	lda.str "Failed to load the content. Cause: %{public}s"
+	sta v9
+	tryldglobalbyname 0x5, "JSON"
+	sta v11
+	lda v11
+	ldobjbyname 0x6, "stringify"
+	sta v10
+	lda v3
+	sta v12
+	lda v10
+	callthis1withname 0x8, "stringify", v11, v12
+	sta v10
+	lda v5
+	callthisrangewithname 0xa, 0x4, "error", v6
+	ldundefined
+	ldundefined
+	returnundefined
+jump_label_0:
+	ldexternalmodulevar 0x1
+	throw.undefinedifholewithname "hilog"
+	sta v6
+	lda v6
+	ldobjbyname 0xc, "info"
+	sta v5
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "DOMAIN"
+	sta v7
+	lda.str "testTag"
+	sta v8
+	lda.str "Succeeded in loading the content."
+	sta v9
+	lda v5
+	callthis3withname 0xe, "info", v6, v7, v8, v9
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x3 }
+.language ArkTS
+.function any &entry.src.main.ets.EntryAbility&.func_main_0(any a0, any a1, any a2) <static> {
+	newlexenvwithname 0x1, { 3 [ i32:1, string:"DOMAIN", i32:0, ]}
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldai 0x0
+	sta v4
+	lda v4
+	stlexvar 0x0, 0x0
+	ldexternalmodulevar 0x0
+	throw.undefinedifholewithname "UIAbility"
+	sta v6
+	defineclasswithbuffer 0x0, &entry.src.main.ets.EntryAbility&.#~@0=#EntryAbility:(any,any,any,any), { 19 [ string:"onCreate", method:#~@0>#onCreate, method_affiliate:2, string:"onDestroy", method:#~@0>#onDestroy, method_affiliate:0, string:"onWindowStageCreate", method:#~@0>#onWindowStageCreate, method_affiliate:1, string:"onWindowStageDestroy", method:#~@0>#onWindowStageDestroy, method_affiliate:0, string:"onForeground", method:#~@0>#onForeground, method_affiliate:0, string:"onBackground", method:#~@0>#onBackground, method_affiliate:0, i32:6, ]}, 0x0, v6
+	sta v4
+	sta v5
+	lda v4
+	ldobjbyname 0x1, "prototype"
+	sta v7
+	lda v4
+	stmodulevar 0x0
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.common.breakpoint.BreakPoint&.#*#NavigationListPadding(any a0, any a1, any a2, any a3, any a4) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	ldai 0x0
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x1 }
+.language ArkTS
+.function any &entry.src.main.ets.common.breakpoint.BreakPoint&.func_main_0(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	definefunc 0x0, &entry.src.main.ets.common.breakpoint.BreakPoint&.#*#NavigationListPadding:(any,any,any,any,any), 0x2
+	stmodulevar 0x0
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x3 }
+.language ArkTS
+.function any &entry.src.main.ets.common.entity.Constants&.func_main_0(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldai 0x38
+	stmodulevar 0x4
+	ldai 0x10
+	stmodulevar 0x0
+	ldai 0x28
+	stmodulevar 0x5
+	ldai 0x14
+	stmodulevar 0x1
+	tryldglobalbyname 0x0, "FontWeight"
+	sta v4
+	lda v4
+	ldobjbyname 0x1, "Bold"
+	stmodulevar 0x2
+	ldai 0xe
+	stmodulevar 0x3
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.common.utils.ResourceStringUtil&.#*#getResourceString(any a0, any a1, any a2, any a3, any a4) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	lda.str ""
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x1 }
+.language ArkTS
+.function any &entry.src.main.ets.common.utils.ResourceStringUtil&.func_main_0(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	definefunc 0x0, &entry.src.main.ets.common.utils.ResourceStringUtil&.#*#getResourceString:(any,any,any,any,any), 0x2
+	stmodulevar 0x0
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x19 }
+.language ArkTS
+.function any &entry.src.main.ets.components.Common.Common&.#*#BindSheetTitleCustomBuilder(any a0, any a1, any a2, any a3, any a4) <static> {
+	newlexenvwithname 0x1, { 3 [ i32:1, string:"__param__", i32:0, ]}
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	lda v4
+	sta v6
+	ldundefined
+	stricteq 0x0, v6
+	jeqz jump_label_0
+	ldnull
+	sta v4
+jump_label_0:
+	lda v3
+	sta v6
+	lda v6
+	stlexvar 0x0, 0x0
+	lda v4
+	callruntime.isfalse 0x1
+	jnez jump_label_1
+	lda v4
+	jmp jump_label_2
+jump_label_1:
+	lda v2
+jump_label_2:
+	sta v7
+	lda v7
+	ldobjbyname 0x2, "observeComponentCreation2"
+	sta v6
+	definefunc 0x4, &entry.src.main.ets.components.Common.Common&.#*@0*#:(any,any,any,any,any,any), 0x2
+	sta v8
+	tryldglobalbyname 0x5, "Row"
+	sta v9
+	lda v6
+	callthis2withname 0x6, "observeComponentCreation2", v7, v8, v9
+	lda v4
+	callruntime.isfalse 0x8
+	jnez jump_label_3
+	lda v4
+	jmp jump_label_4
+jump_label_3:
+	lda v2
+jump_label_4:
+	sta v7
+	lda v7
+	ldobjbyname 0x9, "observeComponentCreation2"
+	sta v6
+	definefunc 0xb, &entry.src.main.ets.components.Common.Common&.#*@0*#^1:(any,any,any,any,any,any), 0x2
+	sta v8
+	tryldglobalbyname 0xc, "Text"
+	sta v9
+	lda v6
+	callthis2withname 0xd, "observeComponentCreation2", v7, v8, v9
+	tryldglobalbyname 0xf, "Text"
+	sta v7
+	lda v7
+	ldobjbyname 0x10, "pop"
+	sta v6
+	lda v6
+	callthis0withname 0x12, "pop", v7
+	tryldglobalbyname 0x14, "Row"
+	sta v7
+	lda v7
+	ldobjbyname 0x15, "pop"
+	sta v6
+	lda v6
+	callthis0withname 0x17, "pop", v7
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.components.Common.Common&.#*@0*#(any a0, any a1, any a2, any a3, any a4, any a5) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	mov v5, a5
+	lda v5
+	sta v7
+	ldundefined
+	stricteq 0x0, v7
+	jeqz jump_label_0
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "__param__"
+	sta v5
+jump_label_0:
+	tryldglobalbyname 0x1, "Row"
+	sta v8
+	lda v8
+	ldobjbyname 0x2, "create"
+	sta v7
+	lda v7
+	callthis0withname 0x4, "create", v8
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x8 }
+.language ArkTS
+.function any &entry.src.main.ets.components.Common.Common&.#*@0*#^1(any a0, any a1, any a2, any a3, any a4, any a5) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	mov v5, a5
+	lda v5
+	sta v7
+	ldundefined
+	stricteq 0x0, v7
+	jeqz jump_label_0
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "__param__"
+	sta v5
+jump_label_0:
+	tryldglobalbyname 0x1, "Text"
+	sta v8
+	lda v8
+	ldobjbyname 0x2, "create"
+	sta v7
+	lda v5
+	sta v9
+	lda v9
+	ldobjbyname 0x4, "mainTitle"
+	sta v9
+	lda v7
+	callthis1withname 0x6, "create", v8, v9
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x1 }
+.language ArkTS
+.function any &entry.src.main.ets.components.Common.Common&.func_main_0(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	definefunc 0x0, &entry.src.main.ets.components.Common.Common&.#*#BindSheetTitleCustomBuilder:(any,any,any,any,any), 0x1
+	stmodulevar 0x0
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#*#(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x8 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#*#CreateNewConfigBuilder(any a0, any a1, any a2, any a3, any a4, any a5) <static> {
+	newlexenvwithname 0x2, { 5 [ i32:2, string:"parent", i32:0, string:"this", i32:1, ]}
+	mov v0, a0
+	mov v1, a1
+	lda a2
+	stlexvar 0x0, 0x1
+	mov v3, a3
+	mov v4, a4
+	lda a5
+	stlexvar 0x0, 0x0
+	ldlexvar 0x0, 0x0
+	sta v7
+	ldundefined
+	stricteq 0x0, v7
+	jeqz jump_label_0
+	ldnull
+	sta v7
+	lda v7
+	stlexvar 0x0, 0x0
+jump_label_0:
+	ldlexvar 0x0, 0x0
+	callruntime.isfalse 0x1
+	jnez jump_label_1
+	ldlexvar 0x0, 0x0
+	jmp jump_label_2
+jump_label_1:
+	ldlexvar 0x0, 0x1
+jump_label_2:
+	sta v8
+	lda v8
+	ldobjbyname 0x2, "observeComponentCreation2"
+	sta v7
+	definefunc 0x4, &entry.src.main.ets.pages.Index&.#*@0*#:(any,any,any,any,any), 0x2
+	sta v9
+	createobjectwithbuffer 0x5, { 2 [ string:"name", string:"CreateNewConfig", ]}
+	sta v10
+	lda v10
+	sta v10
+	lda v7
+	callthis2withname 0x6, "observeComponentCreation2", v8, v9, v10
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x2 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#*#^1(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldlexvar 0x0, 0x0
+	throw.undefinedifholewithname "CreateNewConfigPage"
+	sta v4
+	ldundefined
+	sta v5
+	createemptyobject
+	sta v6
+	newobjrange 0x0, 0x3, v4
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x13 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#*@0*#(any a0, any a1, any a2, any a3, any a4) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	lda v4
+	callruntime.isfalse 0x0
+	jnez jump_label_0
+	ldlocalmodulevar 0x0
+	throw.undefinedifholewithname "CreateNewConfig"
+	sta v8
+	ldlexvar 0x0, 0x0
+	callruntime.isfalse 0x1
+	jnez jump_label_1
+	ldlexvar 0x0, 0x0
+	jmp jump_label_2
+jump_label_1:
+	ldlexvar 0x0, 0x1
+jump_label_2:
+	sta v9
+	createemptyobject
+	sta v10
+	ldundefined
+	sta v11
+	lda v3
+	sta v12
+	definefunc 0x2, &entry.src.main.ets.pages.Index&.#*@0**#:(any,any,any), 0x0
+	sta v13
+	createobjectwithbuffer 0x3, { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:19, string:"col", i32:3, ]}
+	sta v15
+	lda v15
+	sta v14
+	newobjrange 0x4, 0x7, v8
+	sta v6
+	tryldglobalbyname 0x6, "ViewPU"
+	sta v9
+	lda v9
+	ldobjbyname 0x7, "create"
+	sta v8
+	lda v6
+	sta v10
+	lda v8
+	callthis1withname 0x9, "create", v9, v10
+	definefunc 0xb, &entry.src.main.ets.pages.Index&.#*@0**#paramsLambda:(any,any,any), 0x0
+	sta v7
+	lda v6
+	sta v8
+	lda v7
+	stobjbyname 0xc, "paramsGenerator_", v8
+	jmp jump_label_3
+jump_label_0:
+	ldlexvar 0x0, 0x0
+	callruntime.isfalse 0xe
+	jnez jump_label_4
+	ldlexvar 0x0, 0x0
+	jmp jump_label_5
+jump_label_4:
+	ldlexvar 0x0, 0x1
+jump_label_5:
+	sta v7
+	lda v7
+	ldobjbyname 0xf, "updateStateVarsOfChildByElmtId"
+	sta v6
+	lda v3
+	sta v8
+	createemptyobject
+	sta v9
+	lda v6
+	callthis2withname 0x11, "updateStateVarsOfChildByElmtId", v7, v8, v9
+jump_label_3:
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#*@0**#(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#*@0**#paramsLambda(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	createemptyobject
+	return
+}
+
+L_ESExpectedPropertyCountAnnotation:
+	u32 ExpectedPropertyCount { 0x6 }
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x3c }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1=#CreateNewConfig(any a0, any a1, any a2, any a3, any a4, any a5, any a6, any a7, any a8) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	mov v5, a5
+	mov v6, a6
+	mov v7, a7
+	mov v8, a8
+	lda v6
+	sta v10
+	ldundefined
+	stricteq 0x0, v10
+	jeqz jump_label_4
+	ldai 0x1
+	sta v10
+	lda v10
+	neg 0x1
+	sta v6
+jump_label_4:
+	lda v7
+	sta v10
+	ldundefined
+	stricteq 0x2, v10
+	jeqz jump_label_5
+	ldundefined
+	sta v7
+jump_label_5:
+	lda v3
+	sta v10
+	lda v5
+	sta v11
+	lda v6
+	sta v12
+	lda v8
+	sta v13
+	supercallthisrange 0x3, 0x4, v10
+	sta v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x1
+	lda v10
+	sta v2
+	lda v7
+	typeof 0x5
+	sta v10
+	lda.str "function"
+	stricteq 0x7, v10
+	jeqz jump_label_6
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	lda v7
+	stobjbyname 0x8, "paramsGenerator_", v10
+jump_label_6:
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	lda.str "CreateNewConfig"
+	stobjbyname 0xa, "componentName", v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v12
+	lda v12
+	ldobjbyname 0xc, "initializeConsume"
+	sta v11
+	lda.str "configAddPageInfos"
+	sta v13
+	lda.str "configAddPageInfos"
+	sta v14
+	lda v11
+	callthis2withname 0xe, "initializeConsume", v12, v13, v14
+	stobjbyname 0x10, "__configAddPageInfos", v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v12
+	lda v12
+	ldobjbyname 0x12, "createStorageLink"
+	sta v11
+	lda.str "currentHeightBreakpoint"
+	sta v13
+	ldai 0x0
+	sta v14
+	lda.str "heightBp"
+	sta v15
+	lda v11
+	callthis3withname 0x14, "createStorageLink", v12, v13, v14, v15
+	stobjbyname 0x16, "__heightBp", v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v12
+	lda v12
+	ldobjbyname 0x18, "createStorageLink"
+	sta v11
+	lda.str "currentWidthBreakpoint"
+	sta v13
+	ldai 0x1
+	sta v14
+	lda.str "widthBp"
+	sta v15
+	lda v11
+	callthis3withname 0x1a, "createStorageLink", v12, v13, v14, v15
+	stobjbyname 0x1c, "__widthBp", v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	tryldglobalbyname 0x1e, "ObservedPropertySimplePU"
+	sta v11
+	ldexternalmodulevar 0x7
+	throw.undefinedifholewithname "getResourceString"
+	sta v13
+	createobjectwithbuffer 0x1f, { 10 [ string:"id", i32:16777218, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v14
+	createemptyarray 0x20
+	sta v15
+	definepropertybyname 0x21, "params", v14
+	lda v14
+	sta v14
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v15
+	lda v13
+	callargs2 0x23, v14, v15
+	sta v12
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v13
+	lda.str "mainTitle"
+	sta v14
+	newobjrange 0x25, 0x4, v11
+	stobjbyname 0x27, "__mainTitle", v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	tryldglobalbyname 0x29, "ObservedPropertySimplePU"
+	sta v11
+	ldexternalmodulevar 0x7
+	throw.undefinedifholewithname "getResourceString"
+	sta v13
+	createobjectwithbuffer 0x2a, { 10 [ string:"id", i32:16777221, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v14
+	createemptyarray 0x2b
+	sta v15
+	definepropertybyname 0x2c, "params", v14
+	lda v14
+	sta v14
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v15
+	lda v13
+	callargs2 0x2e, v14, v15
+	sta v12
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v13
+	lda.str "subTitle"
+	sta v14
+	newobjrange 0x30, 0x4, v11
+	stobjbyname 0x32, "__subTitle", v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v11
+	lda v11
+	ldobjbyname 0x34, "setInitiallyProvidedValue"
+	sta v10
+	lda v4
+	sta v12
+	lda v10
+	callthis1withname 0x36, "setInitiallyProvidedValue", v11, v12
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v11
+	lda v11
+	ldobjbyname 0x38, "finalizeConstruction"
+	sta v10
+	lda v10
+	callthis0withname 0x3a, "finalizeConstruction", v11
+	lda v2
+try_begin_label_0:
+	throw.ifsupernotcorrectcall 0x0
+try_end_label_0:
+	return
+handler_begin_label_0_0:
+	throw
+:
+
+.catchall try_begin_label_0, try_end_label_0, handler_begin_label_0_0, handler_end_label_0_0
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#aboutToAppear(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x8
+	throw.undefinedifholewithname "hilog"
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "info"
+	sta v4
+	ldai 0xcd10
+	sta v6
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x2, "componentName"
+	sta v7
+	lda.str "#aboutToAppear executed"
+	sta v8
+	lda v4
+	callthis3withname 0x4, "info", v5, v6, v7, v8
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x2f }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#aboutToBeDeleted(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	lda v2
+	sta v6
+	lda v6
+	ldobjbyname 0x0, "__configAddPageInfos"
+	sta v5
+	lda v5
+	ldobjbyname 0x2, "aboutToBeDeleted"
+	sta v4
+	lda v4
+	callthis0withname 0x4, "aboutToBeDeleted", v5
+	lda v2
+	sta v6
+	lda v6
+	ldobjbyname 0x6, "__heightBp"
+	sta v5
+	lda v5
+	ldobjbyname 0x8, "aboutToBeDeleted"
+	sta v4
+	lda v4
+	callthis0withname 0xa, "aboutToBeDeleted", v5
+	lda v2
+	sta v6
+	lda v6
+	ldobjbyname 0xc, "__widthBp"
+	sta v5
+	lda v5
+	ldobjbyname 0xe, "aboutToBeDeleted"
+	sta v4
+	lda v4
+	callthis0withname 0x10, "aboutToBeDeleted", v5
+	lda v2
+	sta v6
+	lda v6
+	ldobjbyname 0x12, "__mainTitle"
+	sta v5
+	lda v5
+	ldobjbyname 0x14, "aboutToBeDeleted"
+	sta v4
+	lda v4
+	callthis0withname 0x16, "aboutToBeDeleted", v5
+	lda v2
+	sta v6
+	lda v6
+	ldobjbyname 0x18, "__subTitle"
+	sta v5
+	lda v5
+	ldobjbyname 0x1a, "aboutToBeDeleted"
+	sta v4
+	lda v4
+	callthis0withname 0x1c, "aboutToBeDeleted", v5
+	tryldglobalbyname 0x1e, "SubscriberManager"
+	sta v7
+	lda v7
+	ldobjbyname 0x1f, "Get"
+	sta v6
+	lda v6
+	callthis0withname 0x21, "Get", v7
+	sta v5
+	lda v5
+	ldobjbyname 0x23, "delete"
+	sta v4
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x25, "id__"
+	sta v6
+	lda v6
+	callthis0withname 0x27, "id__", v7
+	sta v6
+	lda v4
+	callthis1withname 0x29, "delete", v5, v6
+	lda v2
+	sta v5
+	lda v5
+	ldobjbyname 0x2b, "aboutToBeDeletedInternal"
+	sta v4
+	lda v4
+	callthis0withname 0x2d, "aboutToBeDeletedInternal", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#aboutToDisappear(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x8
+	throw.undefinedifholewithname "hilog"
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "info"
+	sta v4
+	ldai 0xcd10
+	sta v6
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x2, "componentName"
+	sta v7
+	lda.str "#aboutToDisappear executed"
+	sta v8
+	lda v4
+	callthis3withname 0x4, "info", v5, v6, v7, v8
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#configAddPageInfos(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	lda v2
+	sta v6
+	lda v6
+	ldobjbyname 0x0, "__configAddPageInfos"
+	sta v5
+	lda v5
+	ldobjbyname 0x2, "get"
+	sta v4
+	lda v4
+	callthis0withname 0x4, "get", v5
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#configAddPageInfos^1(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x0, "__configAddPageInfos"
+	sta v6
+	lda v6
+	ldobjbyname 0x2, "set"
+	sta v5
+	lda v3
+	sta v7
+	lda v5
+	callthis1withname 0x4, "set", v6, v7
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#heightBp(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	lda v2
+	sta v6
+	lda v6
+	ldobjbyname 0x0, "__heightBp"
+	sta v5
+	lda v5
+	ldobjbyname 0x2, "get"
+	sta v4
+	lda v4
+	callthis0withname 0x4, "get", v5
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#heightBp^1(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x0, "__heightBp"
+	sta v6
+	lda v6
+	ldobjbyname 0x2, "set"
+	sta v5
+	lda v3
+	sta v7
+	lda v5
+	callthis1withname 0x4, "set", v6, v7
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0xb }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#initialRender(any a0, any a1, any a2) <static> {
+	newlexenvwithname 0x1, { 3 [ i32:1, string:"this", i32:0, ]}
+	mov v0, a0
+	mov v1, a1
+	lda a2
+	stlexvar 0x0, 0x0
+	ldlexvar 0x0, 0x0
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "observeComponentCreation2"
+	sta v4
+	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@1>@2*#:(any,any,any,any,any), 0x2
+	sta v6
+	tryldglobalbyname 0x3, "NavDestination"
+	sta v7
+	lda v4
+	callthis2withname 0x4, "observeComponentCreation2", v5, v6, v7
+	tryldglobalbyname 0x6, "NavDestination"
+	sta v5
+	lda v5
+	ldobjbyname 0x7, "pop"
+	sta v4
+	lda v4
+	callthis0withname 0x9, "pop", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#mainTitle(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	lda v2
+	sta v6
+	lda v6
+	ldobjbyname 0x0, "__mainTitle"
+	sta v5
+	lda v5
+	ldobjbyname 0x2, "get"
+	sta v4
+	lda v4
+	callthis0withname 0x4, "get", v5
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#mainTitle^1(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x0, "__mainTitle"
+	sta v6
+	lda v6
+	ldobjbyname 0x2, "set"
+	sta v5
+	lda v3
+	sta v7
+	lda v5
+	callthis1withname 0x4, "set", v6, v7
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x1e }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#purgeVariableDependenciesOnElmtId(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x0, "__configAddPageInfos"
+	sta v6
+	lda v6
+	ldobjbyname 0x2, "purgeDependencyOnElmtId"
+	sta v5
+	lda v3
+	sta v7
+	lda v5
+	callthis1withname 0x4, "purgeDependencyOnElmtId", v6, v7
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x6, "__heightBp"
+	sta v6
+	lda v6
+	ldobjbyname 0x8, "purgeDependencyOnElmtId"
+	sta v5
+	lda v3
+	sta v7
+	lda v5
+	callthis1withname 0xa, "purgeDependencyOnElmtId", v6, v7
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0xc, "__widthBp"
+	sta v6
+	lda v6
+	ldobjbyname 0xe, "purgeDependencyOnElmtId"
+	sta v5
+	lda v3
+	sta v7
+	lda v5
+	callthis1withname 0x10, "purgeDependencyOnElmtId", v6, v7
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x12, "__mainTitle"
+	sta v6
+	lda v6
+	ldobjbyname 0x14, "purgeDependencyOnElmtId"
+	sta v5
+	lda v3
+	sta v7
+	lda v5
+	callthis1withname 0x16, "purgeDependencyOnElmtId", v6, v7
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x18, "__subTitle"
+	sta v6
+	lda v6
+	ldobjbyname 0x1a, "purgeDependencyOnElmtId"
+	sta v5
+	lda v3
+	sta v7
+	lda v5
+	callthis1withname 0x1c, "purgeDependencyOnElmtId", v6, v7
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x4 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#rerender(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	lda v2
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "updateDirtyElements"
+	sta v4
+	lda v4
+	callthis0withname 0x2, "updateDirtyElements", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x15 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#setInitiallyProvidedValue(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	lda v3
+	sta v6
+	lda v6
+	ldobjbyname 0x0, "componentName"
+	sta v5
+	ldundefined
+	strictnoteq 0x2, v5
+	jeqz jump_label_0
+	lda v2
+	sta v5
+	lda v3
+	sta v6
+	lda v6
+	ldobjbyname 0x3, "componentName"
+	stobjbyname 0x5, "componentName", v5
+jump_label_0:
+	lda v3
+	sta v6
+	lda v6
+	ldobjbyname 0x7, "mainTitle"
+	sta v5
+	ldundefined
+	strictnoteq 0x9, v5
+	jeqz jump_label_1
+	lda v2
+	sta v5
+	lda v3
+	sta v6
+	lda v6
+	ldobjbyname 0xa, "mainTitle"
+	stobjbyname 0xc, "mainTitle", v5
+jump_label_1:
+	lda v3
+	sta v6
+	lda v6
+	ldobjbyname 0xe, "subTitle"
+	sta v5
+	ldundefined
+	strictnoteq 0x10, v5
+	jeqz jump_label_2
+	lda v2
+	sta v5
+	lda v3
+	sta v6
+	lda v6
+	ldobjbyname 0x11, "subTitle"
+	stobjbyname 0x13, "subTitle", v5
+jump_label_2:
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#subTitle(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	lda v2
+	sta v6
+	lda v6
+	ldobjbyname 0x0, "__subTitle"
+	sta v5
+	lda v5
+	ldobjbyname 0x2, "get"
+	sta v4
+	lda v4
+	callthis0withname 0x4, "get", v5
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#subTitle^1(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x0, "__subTitle"
+	sta v6
+	lda v6
+	ldobjbyname 0x2, "set"
+	sta v5
+	lda v3
+	sta v7
+	lda v5
+	callthis1withname 0x4, "set", v6, v7
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#updateStateVars(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#widthBp(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	lda v2
+	sta v6
+	lda v6
+	ldobjbyname 0x0, "__widthBp"
+	sta v5
+	lda v5
+	ldobjbyname 0x2, "get"
+	sta v4
+	lda v4
+	callthis0withname 0x4, "get", v5
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>#widthBp^1(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x0, "__widthBp"
+	sta v6
+	lda v6
+	ldobjbyname 0x2, "set"
+	sta v5
+	lda v3
+	sta v7
+	lda v5
+	callthis1withname 0x4, "set", v6, v7
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x1a }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2*#(any a0, any a1, any a2, any a3, any a4) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	tryldglobalbyname 0x0, "NavDestination"
+	sta v7
+	lda v7
+	ldobjbyname 0x1, "create"
+	sta v6
+	definefunc 0x3, &entry.src.main.ets.pages.Index&.#~@1>@2**#:(any,any,any), 0x0
+	sta v8
+	createobjectwithbuffer 0x4, { 4 [ string:"moduleName", string:"entry", string:"pagePath", string:"entry/src/main/ets/pages/Index", ]}
+	sta v9
+	lda v9
+	sta v9
+	lda v6
+	callthis2withname 0x5, "create", v7, v8, v9
+	tryldglobalbyname 0x7, "NavDestination"
+	sta v7
+	lda v7
+	ldobjbyname 0x8, "height"
+	sta v6
+	lda.str "100%"
+	sta v8
+	lda v6
+	callthis1withname 0xa, "height", v7, v8
+	tryldglobalbyname 0xc, "NavDestination"
+	sta v7
+	lda v7
+	ldobjbyname 0xd, "hideTitleBar"
+	sta v6
+	ldtrue
+	sta v8
+	lda v6
+	callthis1withname 0xf, "hideTitleBar", v7, v8
+	tryldglobalbyname 0x11, "NavDestination"
+	sta v7
+	lda v7
+	ldobjbyname 0x12, "backgroundColor"
+	sta v6
+	createobjectwithbuffer 0x14, { 10 [ string:"id", i32:16777223, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v8
+	createemptyarray 0x15
+	sta v9
+	definepropertybyname 0x16, "params", v8
+	lda v8
+	sta v8
+	lda v6
+	callthis1withname 0x18, "backgroundColor", v7, v8
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x4f }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2**#(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x5
+	throw.undefinedifholewithname "BindSheetTitleCustomBuilder"
+	sta v6
+	lda v6
+	ldobjbyname 0x0, "bind"
+	sta v5
+	ldlexvar 0x0, 0x0
+	sta v7
+	lda v5
+	callthis1withname 0x2, "bind", v6, v7
+	sta v4
+	tryldglobalbyname 0x4, "makeBuilderParameterProxy"
+	sta v5
+	lda.str "BindSheetTitleCustomBuilder"
+	sta v6
+	createobjectwithbuffer 0x5, { 24 [ string:"pageInfos", null_value:0, string:"isSubPage", null_value:0, string:"needSetHeight", null_value:0, string:"titlePaddingLeft", null_value:0, string:"mainTitle", null_value:0, string:"subTitle", null_value:0, string:"mainTitleFontWeight", null_value:0, string:"mainTitleFontSize", null_value:0, string:"subTitleFontSize", null_value:0, string:"titleBackgroundColor", null_value:0, string:"padding", null_value:0, string:"menus", null_value:0, ]}
+	sta v7
+	definefunc 0x6, &entry.src.main.ets.pages.Index&.#~@1>@2***#pageInfos:(any,any,any), 0x0
+	definepropertybyname 0x7, "pageInfos", v7
+	definefunc 0x9, &entry.src.main.ets.pages.Index&.#~@1>@2***#isSubPage:(any,any,any), 0x0
+	definepropertybyname 0xa, "isSubPage", v7
+	definefunc 0xc, &entry.src.main.ets.pages.Index&.#~@1>@2***#needSetHeight:(any,any,any), 0x0
+	definepropertybyname 0xd, "needSetHeight", v7
+	definefunc 0xf, &entry.src.main.ets.pages.Index&.#~@1>@2***#titlePaddingLeft:(any,any,any), 0x0
+	definepropertybyname 0x10, "titlePaddingLeft", v7
+	definefunc 0x12, &entry.src.main.ets.pages.Index&.#~@1>@2***#mainTitle:(any,any,any), 0x0
+	definepropertybyname 0x13, "mainTitle", v7
+	definefunc 0x15, &entry.src.main.ets.pages.Index&.#~@1>@2***#subTitle:(any,any,any), 0x0
+	definepropertybyname 0x16, "subTitle", v7
+	definefunc 0x18, &entry.src.main.ets.pages.Index&.#~@1>@2***#mainTitleFontWeight:(any,any,any), 0x0
+	definepropertybyname 0x19, "mainTitleFontWeight", v7
+	definefunc 0x1b, &entry.src.main.ets.pages.Index&.#~@1>@2***#mainTitleFontSize:(any,any,any), 0x0
+	definepropertybyname 0x1c, "mainTitleFontSize", v7
+	definefunc 0x1e, &entry.src.main.ets.pages.Index&.#~@1>@2***#subTitleFontSize:(any,any,any), 0x0
+	definepropertybyname 0x1f, "subTitleFontSize", v7
+	definefunc 0x21, &entry.src.main.ets.pages.Index&.#~@1>@2***#titleBackgroundColor:(any,any,any), 0x0
+	definepropertybyname 0x22, "titleBackgroundColor", v7
+	definefunc 0x24, &entry.src.main.ets.pages.Index&.#~@1>@2***#padding:(any,any,any), 0x0
+	definepropertybyname 0x25, "padding", v7
+	definefunc 0x27, &entry.src.main.ets.pages.Index&.#~@1>@2***#menus:(any,any,any), 0x0
+	definepropertybyname 0x28, "menus", v7
+	lda v7
+	sta v7
+	lda v5
+	callargs2 0x2a, v6, v7
+	sta v5
+	lda v4
+	callarg1 0x2c, v5
+	ldlexvar 0x0, 0x0
+	sta v5
+	lda v5
+	ldobjbyname 0x2e, "observeComponentCreation2"
+	sta v4
+	definefunc 0x30, &entry.src.main.ets.pages.Index&.#~@1>@2***#:(any,any,any,any,any), 0x2
+	sta v6
+	tryldglobalbyname 0x31, "Column"
+	sta v7
+	lda v4
+	callthis2withname 0x32, "observeComponentCreation2", v5, v6, v7
+	ldlexvar 0x0, 0x0
+	sta v5
+	lda v5
+	ldobjbyname 0x34, "observeComponentCreation2"
+	sta v4
+	definefunc 0x36, &entry.src.main.ets.pages.Index&.#~@1>@2***#^1:(any,any,any,any,any), 0x2
+	sta v6
+	tryldglobalbyname 0x37, "Text"
+	sta v7
+	lda v4
+	callthis2withname 0x38, "observeComponentCreation2", v5, v6, v7
+	tryldglobalbyname 0x3a, "Text"
+	sta v5
+	lda v5
+	ldobjbyname 0x3b, "pop"
+	sta v4
+	lda v4
+	callthis0withname 0x3d, "pop", v5
+	ldlexvar 0x0, 0x0
+	sta v5
+	lda v5
+	ldobjbyname 0x3f, "observeComponentCreation2"
+	sta v4
+	definefunc 0x41, &entry.src.main.ets.pages.Index&.#~@1>@2***#^2:(any,any,any,any,any), 0x2
+	sta v6
+	tryldglobalbyname 0x42, "Text"
+	sta v7
+	lda v4
+	callthis2withname 0x43, "observeComponentCreation2", v5, v6, v7
+	tryldglobalbyname 0x45, "Text"
+	sta v5
+	lda v5
+	ldobjbyname 0x46, "pop"
+	sta v4
+	lda v4
+	callthis0withname 0x48, "pop", v5
+	tryldglobalbyname 0x4a, "Column"
+	sta v5
+	lda v5
+	ldobjbyname 0x4b, "pop"
+	sta v4
+	lda v4
+	callthis0withname 0x4d, "pop", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x1c }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#(any a0, any a1, any a2, any a3, any a4) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	tryldglobalbyname 0x0, "Column"
+	sta v7
+	lda v7
+	ldobjbyname 0x1, "create"
+	sta v6
+	lda v6
+	callthis0withname 0x3, "create", v7
+	tryldglobalbyname 0x5, "Column"
+	sta v7
+	lda v7
+	ldobjbyname 0x6, "width"
+	sta v6
+	lda.str "100%"
+	sta v8
+	lda v6
+	callthis1withname 0x8, "width", v7, v8
+	tryldglobalbyname 0xa, "Column"
+	sta v7
+	lda v7
+	ldobjbyname 0xb, "height"
+	sta v6
+	lda.str "auto"
+	sta v8
+	lda v6
+	callthis1withname 0xd, "height", v7, v8
+	tryldglobalbyname 0xf, "Column"
+	sta v7
+	lda v7
+	ldobjbyname 0x10, "backgroundColor"
+	sta v6
+	lda.str "#ffac70e9"
+	sta v8
+	lda v6
+	callthis1withname 0x12, "backgroundColor", v7, v8
+	tryldglobalbyname 0x14, "Column"
+	sta v7
+	lda v7
+	ldobjbyname 0x15, "alignItems"
+	sta v6
+	tryldglobalbyname 0x17, "HorizontalAlign"
+	sta v8
+	lda v8
+	ldobjbyname 0x18, "Start"
+	sta v8
+	lda v6
+	callthis1withname 0x1a, "alignItems", v7, v8
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0xc }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#^1(any a0, any a1, any a2, any a3, any a4) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	tryldglobalbyname 0x0, "Text"
+	sta v7
+	lda v7
+	ldobjbyname 0x1, "create"
+	sta v6
+	ldlexvar 0x0, 0x0
+	sta v8
+	lda v8
+	ldobjbyname 0x3, "componentName"
+	sta v8
+	lda v6
+	callthis1withname 0x5, "create", v7, v8
+	tryldglobalbyname 0x7, "Text"
+	sta v7
+	lda v7
+	ldobjbyname 0x8, "fontSize"
+	sta v6
+	ldai 0x32
+	sta v8
+	lda v6
+	callthis1withname 0xa, "fontSize", v7, v8
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0xd }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#^2(any a0, any a1, any a2, any a3, any a4) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	tryldglobalbyname 0x0, "Text"
+	sta v7
+	lda v7
+	ldobjbyname 0x1, "create"
+	sta v6
+	lda.str "NavigationListPadding(this.widthBp, this.heightBp) value is ["
+	sta v8
+	ldexternalmodulevar 0x6
+	throw.undefinedifholewithname "NavigationListPadding"
+	sta v9
+	ldlexvar 0x0, 0x0
+	sta v10
+	lda v10
+	ldobjbyname 0x3, "widthBp"
+	sta v10
+	ldlexvar 0x0, 0x0
+	sta v11
+	lda v11
+	ldobjbyname 0x5, "heightBp"
+	sta v11
+	lda v9
+	callargs2 0x7, v10, v11
+	add2 0x9, v8
+	sta v8
+	lda.str "]"
+	add2 0xa, v8
+	sta v8
+	lda v6
+	callthis1withname 0xb, "create", v7, v8
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#isSubPage(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldtrue
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x7 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#mainTitle(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldlexvar 0x0, 0x0
+	sta v4
+	lda.str "__mainTitle"
+	sta v5
+	lda v5
+	ldobjbyvalue 0x0, v4
+	callruntime.isfalse 0x2
+	jnez jump_label_0
+	ldlexvar 0x0, 0x0
+	sta v4
+	lda.str "__mainTitle"
+	sta v5
+	lda v5
+	ldobjbyvalue 0x3, v4
+	jmp jump_label_1
+jump_label_0:
+	ldlexvar 0x0, 0x0
+	sta v4
+	lda.str "mainTitle"
+	sta v5
+	lda v5
+	ldobjbyvalue 0x5, v4
+jump_label_1:
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#mainTitleFontSize(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x1
+	throw.undefinedifholewithname "BIND_SHEET_MAIN_FONTSIZE"
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#mainTitleFontWeight(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x2
+	throw.undefinedifholewithname "BIND_SHEET_MAIN_FONT_WEIGHT"
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x1 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#menus(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	createemptyarray 0x0
+	sta v4
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#needSetHeight(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldtrue
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x5 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#padding(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	createobjectwithbuffer 0x0, { 4 [ string:"left", i32:15, string:"right", null_value:0, ]}
+	sta v4
+	ldexternalmodulevar 0x4
+	throw.undefinedifholewithname "BIND_SHEET_TITLE_LEFT_SYMBOL_WEIGHT"
+	sta v5
+	ldai 0xf
+	sta v6
+	ldai 0x2
+	mul2 0x1, v6
+	add2 0x2, v5
+	definepropertybyname 0x3, "right", v4
+	lda v4
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x7 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#pageInfos(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldlexvar 0x0, 0x0
+	sta v4
+	lda.str "__configAddPageInfos"
+	sta v5
+	lda v5
+	ldobjbyvalue 0x0, v4
+	callruntime.isfalse 0x2
+	jnez jump_label_0
+	ldlexvar 0x0, 0x0
+	sta v4
+	lda.str "__configAddPageInfos"
+	sta v5
+	lda v5
+	ldobjbyvalue 0x3, v4
+	jmp jump_label_1
+jump_label_0:
+	ldlexvar 0x0, 0x0
+	sta v4
+	lda.str "configAddPageInfos"
+	sta v5
+	lda v5
+	ldobjbyvalue 0x5, v4
+jump_label_1:
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x7 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#subTitle(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldlexvar 0x0, 0x0
+	sta v4
+	lda.str "__subTitle"
+	sta v5
+	lda v5
+	ldobjbyvalue 0x0, v4
+	callruntime.isfalse 0x2
+	jnez jump_label_0
+	ldlexvar 0x0, 0x0
+	sta v4
+	lda.str "__subTitle"
+	sta v5
+	lda v5
+	ldobjbyvalue 0x3, v4
+	jmp jump_label_1
+jump_label_0:
+	ldlexvar 0x0, 0x0
+	sta v4
+	lda.str "subTitle"
+	sta v5
+	lda v5
+	ldobjbyvalue 0x5, v4
+jump_label_1:
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#subTitleFontSize(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x3
+	throw.undefinedifholewithname "BIND_SHEET_SUB_FONTSIZE"
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x4 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#titleBackgroundColor(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	createobjectwithbuffer 0x0, { 10 [ string:"id", i32:16777222, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v4
+	createemptyarray 0x1
+	sta v5
+	definepropertybyname 0x2, "params", v4
+	lda v4
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x1 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@1>@2***#titlePaddingLeft(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldexternalmodulevar 0x0
+	throw.undefinedifholewithname "BIND_SHEET_DRAG_BAR_HEIGHT"
+	sta v4
+	ldai 0x2
+	div2 0x0, v4
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3<#getEntryName(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	lda.str "CreateNewConfigPage"
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x12 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3=#CreateNewConfigPage(any a0, any a1, any a2, any a3, any a4, any a5, any a6, any a7, any a8) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	mov v5, a5
+	mov v6, a6
+	mov v7, a7
+	mov v8, a8
+	lda v6
+	sta v10
+	ldundefined
+	stricteq 0x0, v10
+	jeqz jump_label_4
+	ldai 0x1
+	sta v10
+	lda v10
+	neg 0x1
+	sta v6
+jump_label_4:
+	lda v7
+	sta v10
+	ldundefined
+	stricteq 0x2, v10
+	jeqz jump_label_5
+	ldundefined
+	sta v7
+jump_label_5:
+	lda v3
+	sta v10
+	lda v5
+	sta v11
+	lda v6
+	sta v12
+	lda v8
+	sta v13
+	supercallthisrange 0x3, 0x4, v10
+	sta v10
+	lda v2
+	throw.ifsupernotcorrectcall 0x1
+	lda v10
+	sta v2
+	lda v7
+	typeof 0x5
+	sta v10
+	lda.str "function"
+	stricteq 0x7, v10
+	jeqz jump_label_6
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	lda v7
+	stobjbyname 0x8, "paramsGenerator_", v10
+jump_label_6:
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v11
+	lda v11
+	ldobjbyname 0xa, "setInitiallyProvidedValue"
+	sta v10
+	lda v4
+	sta v12
+	lda v10
+	callthis1withname 0xc, "setInitiallyProvidedValue", v11, v12
+	lda v2
+	throw.ifsupernotcorrectcall 0x0
+	sta v11
+	lda v11
+	ldobjbyname 0xe, "finalizeConstruction"
+	sta v10
+	lda v10
+	callthis0withname 0x10, "finalizeConstruction", v11
+	lda v2
+try_begin_label_0:
+	throw.ifsupernotcorrectcall 0x0
+try_end_label_0:
+	return
+handler_begin_label_0_0:
+	throw
+:
+
+.catchall try_begin_label_0, try_end_label_0, handler_begin_label_0_0, handler_end_label_0_0
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x11 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3>#aboutToBeDeleted(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	tryldglobalbyname 0x0, "SubscriberManager"
+	sta v7
+	lda v7
+	ldobjbyname 0x1, "Get"
+	sta v6
+	lda v6
+	callthis0withname 0x3, "Get", v7
+	sta v5
+	lda v5
+	ldobjbyname 0x5, "delete"
+	sta v4
+	lda v2
+	sta v7
+	lda v7
+	ldobjbyname 0x7, "id__"
+	sta v6
+	lda v6
+	callthis0withname 0x9, "id__", v7
+	sta v6
+	lda v4
+	callthis1withname 0xb, "delete", v5, v6
+	lda v2
+	sta v5
+	lda v5
+	ldobjbyname 0xd, "aboutToBeDeletedInternal"
+	sta v4
+	lda v4
+	callthis0withname 0xf, "aboutToBeDeletedInternal", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x11 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3>#initialRender(any a0, any a1, any a2) <static> {
+	newlexenvwithname 0x1, { 3 [ i32:1, string:"this", i32:0, ]}
+	mov v0, a0
+	mov v1, a1
+	lda a2
+	stlexvar 0x0, 0x0
+	ldlexvar 0x0, 0x0
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "observeComponentCreation2"
+	sta v4
+	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@3>@2*#:(any,any,any,any,any), 0x2
+	sta v6
+	tryldglobalbyname 0x3, "Column"
+	sta v7
+	lda v4
+	callthis2withname 0x4, "observeComponentCreation2", v5, v6, v7
+	ldlexvar 0x0, 0x0
+	sta v5
+	lda v5
+	ldobjbyname 0x6, "observeComponentCreation2"
+	sta v4
+	definefunc 0x8, &entry.src.main.ets.pages.Index&.#~@3>@2*#^1:(any,any,any,any,any), 0x2
+	sta v6
+	createobjectwithbuffer 0x9, { 2 [ string:"name", string:"CreateNewConfig", ]}
+	sta v7
+	lda v7
+	sta v7
+	lda v4
+	callthis2withname 0xa, "observeComponentCreation2", v5, v6, v7
+	tryldglobalbyname 0xc, "Column"
+	sta v5
+	lda v5
+	ldobjbyname 0xd, "pop"
+	sta v4
+	lda v4
+	callthis0withname 0xf, "pop", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3>#purgeVariableDependenciesOnElmtId(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x4 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3>#rerender(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	lda v2
+	sta v5
+	lda v5
+	ldobjbyname 0x0, "updateDirtyElements"
+	sta v4
+	lda v4
+	callthis0withname 0x2, "updateDirtyElements", v5
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3>#setInitiallyProvidedValue(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3>#updateStateVars(any a0, any a1, any a2, any a3) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x5 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3>@2*#(any a0, any a1, any a2, any a3, any a4) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	tryldglobalbyname 0x0, "Column"
+	sta v7
+	lda v7
+	ldobjbyname 0x1, "create"
+	sta v6
+	lda v6
+	callthis0withname 0x3, "create", v7
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x11 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3>@2*#^1(any a0, any a1, any a2, any a3, any a4) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	mov v3, a3
+	mov v4, a4
+	lda v4
+	callruntime.isfalse 0x0
+	jnez jump_label_0
+	ldlocalmodulevar 0x0
+	throw.undefinedifholewithname "CreateNewConfig"
+	sta v8
+	ldlexvar 0x0, 0x0
+	sta v9
+	createemptyobject
+	sta v10
+	ldundefined
+	sta v11
+	lda v3
+	sta v12
+	definefunc 0x1, &entry.src.main.ets.pages.Index&.#~@3>@2*^1*#:(any,any,any), 0x0
+	sta v13
+	createobjectwithbuffer 0x2, { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:98, string:"col", i32:7, ]}
+	sta v15
+	lda v15
+	sta v14
+	newobjrange 0x3, 0x7, v8
+	sta v6
+	tryldglobalbyname 0x5, "ViewPU"
+	sta v9
+	lda v9
+	ldobjbyname 0x6, "create"
+	sta v8
+	lda v6
+	sta v10
+	lda v8
+	callthis1withname 0x8, "create", v9, v10
+	definefunc 0xa, &entry.src.main.ets.pages.Index&.#~@3>@2*^1*#paramsLambda:(any,any,any), 0x0
+	sta v7
+	lda v6
+	sta v8
+	lda v7
+	stobjbyname 0xb, "paramsGenerator_", v8
+	jmp jump_label_1
+jump_label_0:
+	ldlexvar 0x0, 0x0
+	sta v7
+	lda v7
+	ldobjbyname 0xd, "updateStateVarsOfChildByElmtId"
+	sta v6
+	lda v3
+	sta v8
+	createemptyobject
+	sta v9
+	lda v6
+	callthis2withname 0xf, "updateStateVarsOfChildByElmtId", v7, v8, v9
+jump_label_1:
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3>@2*^1*#(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@3>@2*^1*#paramsLambda(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	createemptyobject
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x33 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.func_main_0(any a0, any a1, any a2) <static> {
+	newlexenvwithname 0x1, { 3 [ i32:1, string:"CreateNewConfigPage", i32:0, ]}
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	definefunc 0x0, &entry.src.main.ets.pages.Index&.#*#CreateNewConfigBuilder:(any,any,any,any,any,any), 0x2
+	stmodulevar 0x1
+	lda.str "finalizeConstruction"
+	sta v6
+	tryldglobalbyname 0x1, "ViewPU"
+	sta v7
+	lda v7
+	ldobjbyname 0x2, "prototype"
+	isin 0x4, v6
+	callruntime.istrue 0x5
+	jnez jump_label_0
+	ldtrue
+	jmp jump_label_1
+jump_label_0:
+	ldfalse
+jump_label_1:
+	callruntime.isfalse 0x6
+	jnez jump_label_2
+	tryldglobalbyname 0x7, "Reflect"
+	sta v7
+	lda v7
+	ldobjbyname 0x8, "set"
+	sta v6
+	tryldglobalbyname 0xa, "ViewPU"
+	sta v8
+	lda v8
+	ldobjbyname 0xb, "prototype"
+	sta v8
+	lda.str "finalizeConstruction"
+	sta v9
+	definefunc 0xd, &entry.src.main.ets.pages.Index&.#*#:(any,any,any), 0x0
+	sta v10
+	lda v6
+	callthis3withname 0xe, "set", v7, v8, v9, v10
+jump_label_2:
+	tryldglobalbyname 0x10, "ViewPU"
+	sta v8
+	defineclasswithbuffer 0x11, &entry.src.main.ets.pages.Index&.#~@1=#CreateNewConfig:(any,any,any,any,any,any,any,any,any), { 13 [ string:"setInitiallyProvidedValue", method:#~@1>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@1>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@1>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@1>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}, 0x3, v8
+	sta v6
+	sta v7
+	lda v6
+	ldobjbyname 0x12, "prototype"
+	sta v9
+	lda.str "configAddPageInfos"
+	sta v10
+	ldundefined
+	sta v11
+	lda v9
+	definemethod 0x14, &entry.src.main.ets.pages.Index&.#~@1>#configAddPageInfos:(any,any,any), 0x0
+	sta v12
+	ldfalse
+	definegettersetterbyvalue v9, v10, v12, v11
+	lda.str "configAddPageInfos"
+	sta v10
+	ldundefined
+	sta v11
+	lda v9
+	definemethod 0x15, &entry.src.main.ets.pages.Index&.#~@1>#configAddPageInfos^1:(any,any,any,any), 0x1
+	sta v12
+	ldfalse
+	definegettersetterbyvalue v9, v10, v11, v12
+	lda.str "heightBp"
+	sta v10
+	ldundefined
+	sta v11
+	lda v9
+	definemethod 0x16, &entry.src.main.ets.pages.Index&.#~@1>#heightBp:(any,any,any), 0x0
+	sta v12
+	ldfalse
+	definegettersetterbyvalue v9, v10, v12, v11
+	lda.str "heightBp"
+	sta v10
+	ldundefined
+	sta v11
+	lda v9
+	definemethod 0x17, &entry.src.main.ets.pages.Index&.#~@1>#heightBp^1:(any,any,any,any), 0x1
+	sta v12
+	ldfalse
+	definegettersetterbyvalue v9, v10, v11, v12
+	lda.str "widthBp"
+	sta v10
+	ldundefined
+	sta v11
+	lda v9
+	definemethod 0x18, &entry.src.main.ets.pages.Index&.#~@1>#widthBp:(any,any,any), 0x0
+	sta v12
+	ldfalse
+	definegettersetterbyvalue v9, v10, v12, v11
+	lda.str "widthBp"
+	sta v10
+	ldundefined
+	sta v11
+	lda v9
+	definemethod 0x19, &entry.src.main.ets.pages.Index&.#~@1>#widthBp^1:(any,any,any,any), 0x1
+	sta v12
+	ldfalse
+	definegettersetterbyvalue v9, v10, v11, v12
+	lda.str "mainTitle"
+	sta v10
+	ldundefined
+	sta v11
+	lda v9
+	definemethod 0x1a, &entry.src.main.ets.pages.Index&.#~@1>#mainTitle:(any,any,any), 0x0
+	sta v12
+	ldfalse
+	definegettersetterbyvalue v9, v10, v12, v11
+	lda.str "mainTitle"
+	sta v10
+	ldundefined
+	sta v11
+	lda v9
+	definemethod 0x1b, &entry.src.main.ets.pages.Index&.#~@1>#mainTitle^1:(any,any,any,any), 0x1
+	sta v12
+	ldfalse
+	definegettersetterbyvalue v9, v10, v11, v12
+	lda.str "subTitle"
+	sta v10
+	ldundefined
+	sta v11
+	lda v9
+	definemethod 0x1c, &entry.src.main.ets.pages.Index&.#~@1>#subTitle:(any,any,any), 0x0
+	sta v12
+	ldfalse
+	definegettersetterbyvalue v9, v10, v12, v11
+	lda.str "subTitle"
+	sta v10
+	ldundefined
+	sta v11
+	lda v9
+	definemethod 0x1d, &entry.src.main.ets.pages.Index&.#~@1>#subTitle^1:(any,any,any,any), 0x1
+	sta v12
+	ldfalse
+	definegettersetterbyvalue v9, v10, v11, v12
+	lda v9
+	definemethod 0x1e, &entry.src.main.ets.pages.Index&.#~@1>#initialRender:(any,any,any), 0x0
+	stownbyname 0x1f, "initialRender", v9
+	lda v9
+	definemethod 0x21, &entry.src.main.ets.pages.Index&.#~@1>#aboutToAppear:(any,any,any), 0x0
+	stownbyname 0x22, "aboutToAppear", v9
+	lda v9
+	definemethod 0x24, &entry.src.main.ets.pages.Index&.#~@1>#aboutToDisappear:(any,any,any), 0x0
+	stownbyname 0x25, "aboutToDisappear", v9
+	lda v9
+	definemethod 0x27, &entry.src.main.ets.pages.Index&.#~@1>#rerender:(any,any,any), 0x0
+	stownbyname 0x28, "rerender", v9
+	lda v6
+	stmodulevar 0x0
+	tryldglobalbyname 0x2a, "ViewPU"
+	sta v8
+	defineclasswithbuffer 0x2b, &entry.src.main.ets.pages.Index&.#~@3=#CreateNewConfigPage:(any,any,any,any,any,any,any,any,any), { 22 [ string:"setInitiallyProvidedValue", method:#~@3>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@3>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@3>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@3>#aboutToBeDeleted, method_affiliate:0, string:"initialRender", method:#~@3>#initialRender, method_affiliate:0, string:"rerender", method:#~@3>#rerender, method_affiliate:0, string:"getEntryName", method:#~@3<#getEntryName, method_affiliate:0, i32:6, ]}, 0x3, v8
+	sta v6
+	sta v7
+	lda v6
+	ldobjbyname 0x2c, "prototype"
+	sta v9
+	lda v6
+	sta v6
+	lda v6
+	stlexvar 0x0, 0x0
+	tryldglobalbyname 0x2e, "registerNamedRoute"
+	sta v6
+	definefunc 0x2f, &entry.src.main.ets.pages.Index&.#*#^1:(any,any,any), 0x0
+	sta v7
+	lda.str ""
+	sta v8
+	createobjectwithbuffer 0x30, { 12 [ string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", string:"pagePath", string:"pages/Index", string:"pageFullPath", string:"entry/src/main/ets/pages/Index", string:"integratedHsp", string:"false", string:"moduleType", string:"followWithHap", ]}
+	sta v9
+	lda v9
+	sta v9
+	lda v6
+	callargs3 0x31, v7, v8, v9
+	ldundefined
+	returnundefined
+}
+
+# ====================
+# STRING
+
+[offset:0xa04, name_value:UIAbility]
+[offset:0xa18, name_value:hilog]
+[offset:0xa66, name_value:DOMAIN]
+[offset:0xc90, name_value:heightBp]
+[offset:0xc9a, name_value:widthBp]
+[offset:0xccb, name_value:NavigationListPadding]
+[offset:0xe09, name_value:BIND_SHEET_DRAG_BAR_HEIGHT]
+[offset:0xe25, name_value:BIND_SHEET_MAIN_FONTSIZE]
+[offset:0xe3f, name_value:BIND_SHEET_MAIN_FONT_WEIGHT]
+[offset:0xe5c, name_value:BIND_SHEET_SUB_FONTSIZE]
+[offset:0xe98, name_value:BIND_SHEET_TITLE_LEFT_SYMBOL_WEIGHT]
+[offset:0x1011, name_value:getResourceString]
+[offset:0x123d, name_value:BindSheetTitleCustomBuilder]
+[offset:0x125a, name_value:__param__]
+[offset:0x1990, name_value:params]
+[offset:0x1dea, name_value:CreateNewConfig]
+[offset:0x1dfb, name_value:CreateNewConfigPage]
+[offset:0x21c2, name_value:initialRender]
+[offset:0x2345, name_value:setInitiallyProvidedValue]
+[offset:0x2394, name_value:aboutToBeDeleted]
+[offset:0x23a6, name_value:rerender]
+[offset:0x23c8, name_value:pages/Index]
+[offset:0x243a, name_value:right]
+[offset:0x2441, name_value:pageInfos]
+[offset:0x244c, name_value:isSubPage]
+[offset:0x2457, name_value:needSetHeight]
+[offset:0x2466, name_value:titlePaddingLeft]
+[offset:0x2478, name_value:mainTitle]
+[offset:0x2483, name_value:subTitle]
+[offset:0x248d, name_value:mainTitleFontWeight]
+[offset:0x24a2, name_value:mainTitleFontSize]
+[offset:0x24b5, name_value:subTitleFontSize]
+[offset:0x24c7, name_value:titleBackgroundColor]
+[offset:0x24dd, name_value:padding]
+[offset:0x24e6, name_value:menus]
+[offset:0x24f9, name_value:info]
+[offset:0x24ff, name_value:testTag]
+[offset:0x2508, name_value:%{public}s]
+[offset:0x2514, name_value:Ability onBackground]
+[offset:0x252a, name_value:Ability onCreate]
+[offset:0x253c, name_value:Ability onDestroy]
+[offset:0x254f, name_value:Ability onForeground]
+[offset:0x2565, name_value:Ability onWindowStageCreate]
+[offset:0x2582, name_value:loadContent]
+[offset:0x258f, name_value:Ability onWindowStageDestroy]
+[offset:0x25ad, name_value:code]
+[offset:0x25b3, name_value:error]
+[offset:0x25ba, name_value:Failed to load the content. Cause: %{public}s]
+[offset:0x25e9, name_value:JSON]
+[offset:0x25ef, name_value:stringify]
+[offset:0x25fa, name_value:Succeeded in loading the content.]
+[offset:0x261d, name_value:prototype]
+[offset:0x2628, name_value:FontWeight]
+[offset:0x2634, name_value:Bold]
+[offset:0x263a, name_value:]
+[offset:0x263c, name_value:observeComponentCreation2]
+[offset:0x2657, name_value:Row]
+[offset:0x265c, name_value:Text]
+[offset:0x2662, name_value:pop]
+[offset:0x2667, name_value:create]
+[offset:0x266f, name_value:ViewPU]
+[offset:0x2677, name_value:paramsGenerator_]
+[offset:0x2689, name_value:updateStateVarsOfChildByElmtId]
+[offset:0x26a9, name_value:function]
+[offset:0x26b3, name_value:componentName]
+[offset:0x26c2, name_value:initializeConsume]
+[offset:0x26d5, name_value:configAddPageInfos]
+[offset:0x26e9, name_value:__configAddPageInfos]
+[offset:0x26ff, name_value:createStorageLink]
+[offset:0x2712, name_value:currentHeightBreakpoint]
+[offset:0x272b, name_value:__heightBp]
+[offset:0x2737, name_value:currentWidthBreakpoint]
+[offset:0x274f, name_value:__widthBp]
+[offset:0x275a, name_value:ObservedPropertySimplePU]
+[offset:0x2774, name_value:__mainTitle]
+[offset:0x2781, name_value:__subTitle]
+[offset:0x278d, name_value:finalizeConstruction]
+[offset:0x27ba, name_value:#aboutToAppear executed]
+[offset:0x27d3, name_value:SubscriberManager]
+[offset:0x27e6, name_value:Get]
+[offset:0x27eb, name_value:delete]
+[offset:0x27f3, name_value:id__]
+[offset:0x27f9, name_value:aboutToBeDeletedInternal]
+[offset:0x2813, name_value:#aboutToDisappear executed]
+[offset:0x282f, name_value:get]
+[offset:0x2834, name_value:set]
+[offset:0x2839, name_value:NavDestination]
+[offset:0x2849, name_value:purgeDependencyOnElmtId]
+[offset:0x2862, name_value:updateDirtyElements]
+[offset:0x2877, name_value:height]
+[offset:0x287f, name_value:100%]
+[offset:0x2885, name_value:hideTitleBar]
+[offset:0x2893, name_value:backgroundColor]
+[offset:0x28a4, name_value:bind]
+[offset:0x28aa, name_value:makeBuilderParameterProxy]
+[offset:0x28c5, name_value:Column]
+[offset:0x28cd, name_value:width]
+[offset:0x28d4, name_value:auto]
+[offset:0x28da, name_value:#ffac70e9]
+[offset:0x28e5, name_value:alignItems]
+[offset:0x28f1, name_value:HorizontalAlign]
+[offset:0x2902, name_value:Start]
+[offset:0x2909, name_value:fontSize]
+[offset:0x2913, name_value:NavigationListPadding(this.widthBp, this.heightBp) value is []
+[offset:0x2952, name_value:]]
+[offset:0x2955, name_value:Reflect]
+[offset:0x295e, name_value:aboutToAppear]
+[offset:0x296d, name_value:aboutToDisappear]
+[offset:0x297f, name_value:registerNamedRoute]

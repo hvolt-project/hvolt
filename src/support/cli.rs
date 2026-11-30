@@ -124,6 +124,12 @@ pub enum Command {
         /// (dev boards / emulators / source-built ROMs; NOT retail devices)
         #[arg(long)]
         local: bool,
+        /// Remote signing: provision the debug profile (debug certificate, the bound
+        /// device UDID, `signing/debug/`). This is what the AGC backend does when no
+        /// channel flag is given, but state it explicitly instead of relying on the
+        /// fallback. Mutually exclusive with `--local` and `--release`.
+        #[arg(long, conflicts_with_all = ["local", "release"])]
+        debug: bool,
         /// Remote signing: provision a release profile instead of the debug one.
         /// Writes `signing/release/release.{p12,csr,p7b,cer}` and points
         /// `[app.signing.default]` at them. Requires the AGC backend.
@@ -687,6 +693,18 @@ pub enum DepAction {
         /// Project directory (default: current directory)
         #[arg(value_name = "DIR")]
         project: Option<PathBuf>,
+    },
+    /// Download registry packages into `vendor/` and record them in `hvolt.lock`
+    Fetch {
+        /// Project directory (default: current directory)
+        #[arg(value_name = "DIR")]
+        project: Option<PathBuf>,
+        /// Package to fetch (`@scope/name`); omit to fetch every declared dependency
+        #[arg(long)]
+        package: Option<String>,
+        /// Version to fetch; required with `--package`
+        #[arg(long)]
+        version: Option<String>,
     },
 }
 

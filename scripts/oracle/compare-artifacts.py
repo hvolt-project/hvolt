@@ -675,6 +675,20 @@ def compare_source_map(golden_path, actual_path, fixture, report, layout):
         if not isinstance(golden_entry, dict) or not isinstance(actual_entry, dict):
             report.append((f"{SOURCE_MAP}:{key}", "a map entry object", "not an object"))
             continue
+        # An empty `mappings` claims nothing, and no per-segment check can fail on it: the
+        # decode yields no segment to validate. The reference records positions for every file
+        # it emits, so an empty string on one side while the other has segments is a map that
+        # describes nothing, not a coarser map. Measured: every component file carried `""` until
+        # the anchors were placed against the file they came from.
+        if (golden_entry.get("mappings") or "").strip(";") and not (
+            actual_entry.get("mappings") or ""
+        ).strip(";"):
+            report.append((
+                f"{SOURCE_MAP}:{key}:mappings",
+                "a non-empty mappings string",
+                actual_entry.get("mappings", "<missing>"),
+            ))
+            continue
         for field in SOURCE_MAP_FIELDS:
             golden_value = golden_entry.get(field, "<missing>")
             actual_value = actual_entry.get(field, "<missing>")
@@ -721,6 +735,14 @@ def compare_diagnostics(golden_path, actual_path, report):
         report.append(("diagnostics.txt:unreported", line, None))
     for line in [item for item in actual if item not in golden_set][:5]:
         report.append(("diagnostics.txt:invented", None, line))
+
+
+def read_verdict(path):
+    """`fail` / `ok` / `unknown` from a one-line verdict file; `None` when there is no file."""
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8", errors="replace").strip()
+    return text or "unknown"
 
 
 def compare_one(name, golden_path, actual_path, report):
@@ -801,6 +823,14 @@ def main():
         )
         elif name == "resources.index":
             compare_bytes(name, gp, ap, report)
+        elif name == SOURCE_MAP:
+            # Judged by `compare_source_map` below, not field by field. Its `mappings` describe
+            # positions in the text each side printed, and the two printers lay the same program
+            # out differently, so comparing the string measures the printer rather than the map.
+            # Doing it here made every fixture that emits a map differ: measured on
+            # fixtures/animatable-extend, whose map entries carry valid positions (the semantic
+            # check reports nothing) while the strings cannot ever match.
+            continue
         else:
             compare_json(name, gp, ap, report)
     # A golden set harvested before this channel existed has no `diagnostics.txt`; it says
@@ -813,6 +843,29 @@ def main():
         if not ap.is_file():
             ap.write_text("", encoding="utf-8")
         compare_diagnostics(gp, ap, report)
+
+    # Did this fixture *have* to fail? The marker says which artifacts are not owed — it is a
+    # declaration. The verdicts say what each build actually did — they are evidence. Judged only
+    # when the golden side carries a verdict: a golden set harvested before this channel existed
+    # has none, and silence is not a claim (the same rule `diagnostics.txt` follows above).
+    golden_verdict = read_verdict(golden / "verdict.txt")
+    if golden_verdict in ("fail", "ok"):
+        actual_verdict = read_verdict(actual / "verdict.txt") if has_actual("verdict.txt") else None
+        # A missing hvolt-side verdict is a difference, not agreement: the reference said what it
+        # did and this run has nothing to set beside it. It cannot be read as either `ok` or
+        # `fail`, and guessing would decide the very question the channel exists to ask.
+        if actual_verdict != golden_verdict:
+            report.append(("verdict:build", golden_verdict, actual_verdict))
+
+        # The marker and the verdict answer the same question two ways. When they disagree the
+        # declaration is stale, and the case worth seeing is the one the fixture's whole shape
+        # hangs on: the reference no longer fails, so the artifacts it *does* produce are not
+        # compared at all (`failing` skips them above). Its own item, so the signal arrives as one
+        # readable line instead of as a pile of `:presence` differences on a later reader.
+        if golden_verdict == "fail" and not failing:
+            report.append(("verdict:marker", "no expect-build-failure declared", "reference build: FAIL"))
+        elif golden_verdict == "ok" and failing:
+            report.append(("verdict:marker", "expect-build-failure declared", "reference build: OK"))
 
     # Judged only when both sides produce a map, so the current absence stays a single global
     # gap instead of one difference per fixture. When both sides do produce one it is judged

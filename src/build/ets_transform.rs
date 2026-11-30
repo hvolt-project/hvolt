@@ -13,6 +13,8 @@ use oxc_ast::ast::{Program, Statement};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
+use crate::build::lex::{tokenize, Kind};
+
 /// One module specifier: the request as written, and the span of its quoted literal.
 pub(crate) struct Specifier {
     pub(crate) request: String,
@@ -767,6 +769,115 @@ pub(crate) fn settle_system_imports(text: &str, source: &str) -> String {
         .unwrap_or_else(|| text.to_string())
 }
 
+/// The reference's `KEEPTS`: the one comment that keeps TypeScript's own emit out of the way
+/// (`process_kit_import.js`, `checkHasKeepTs`).
+const KEEP_TS: &str = "// @keepTs";
+
+/// Whether the reference produces this file with TypeScript's own JavaScript emit.
+///
+/// `getShouldEmitJs` (`lib/fast_build/ets_ui/rollup-plugin-ets-typescript.js`) answers
+/// `project.shouldEmitJs || (hasTsNoCheckOrTsIgnoreFlag(file) && !checkHasKeepTs(file))`, and the
+/// answer picks which half of the reference writes the file `es2abc` compiles:
+///
+/// - **false** — the transformed tree is printed back *as TypeScript* (`printSourceFile`), which
+///   is the shape this pipeline reproduces everywhere: `probe-ts-nocheck-plain` keeps
+///   `const enum E { A = 7 }` in `pages/helper.ts`, so `es2abc` records the enum (`#%#E` in the
+///   disassembly) and the packed abc is 9368 bytes;
+/// - **true** — TypeScript emits **JavaScript** for it (`program.emit`), which erases the
+///   `const enum` declaration outright and names the file `.js`: `probe-tsnocheck-ts` carries no
+///   `#%#E`, its source record reads `…/helper.js`, and its abc is 9120 bytes.
+///
+/// Those two flags are the whole gate, and neither of them reaches the type-export/const-enum
+/// transformer, which runs in **both** branches (`processUISyntax` calls
+/// `getTypeExportImportAndConstEnumTransformer` on every `.ts` file under `processTs`): `@keepTs`
+/// only cancels `@ts-nocheck`/`@ts-ignore` — `probe-keepTs` and `probe-ts-nocheck-plain` are
+/// byte-identical — and an import is marked `import type` either way.
+///
+/// hvolt prints TypeScript for `es2abc` on both branches, so what this answer changes here is the
+/// `const enum` half of the JavaScript emit
+/// ([`crate::build::lower::enum_init::drop_const_enums`]). The `.js` name of the staged file is
+/// decided in `ets_assemble` and is not reproduced.
+pub(crate) fn emits_js(source: &str) -> bool {
+    let tokens = tokenize(source);
+    // ① `checkHasKeepTs`: `getTrailingCommentRanges(text, 0)` stops at the first line break, so
+    // only a comment on the file's first line is the one it reports, and that comment has to be
+    // this text exactly — `// @keepTs`, never a `contains`.
+    if let Some(first) = tokens.iter().find(|token| token.kind == Kind::Comment) {
+        let on_first_line = source[..first.start]
+            .chars()
+            .all(|ch| ch.is_whitespace() && !matches!(ch, '\n' | '\r'));
+        if on_first_line && first.text.trim() == KEEP_TS {
+            return false;
+        }
+    }
+    // ② `@ts-nocheck`: `processCommentPragmas` reads the file's *leading* comments only
+    // (`getLeadingCommentRanges(text, 0)`), and the last `@ts-nocheck`/`@ts-check` among them
+    // decides `checkJsDirective.enabled`.
+    let mut disabled = false;
+    for token in tokens
+        .iter()
+        .take_while(|token| token.kind == Kind::Comment)
+    {
+        match single_line_pragma(token.text) {
+            Some(name) if name == "ts-nocheck" => disabled = true,
+            Some(name) if name == "ts-check" => disabled = false,
+            _ => {}
+        }
+    }
+    if disabled {
+        return true;
+    }
+    // ③ `@ts-ignore`: a comment directive, which the scanner records wherever it sits in the
+    // file.
+    tokens
+        .iter()
+        .any(|token| token.kind == Kind::Comment && is_ignore_directive(token.text))
+}
+
+/// The pragma a single-line comment declares (`// @ts-nocheck`), lowercased.
+///
+/// TypeScript's `singleLinePragmaRegEx` is `^//\/?\s*@(\S+)\s*(.*)\s*$` under the `/i` flag, and
+/// `commentPragmas` then looks the name up in a fixed table; `ts-nocheck` and `ts-check` are the
+/// only entries this gate reads.
+fn single_line_pragma(comment: &str) -> Option<String> {
+    let rest = comment.strip_prefix("//")?;
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let name: String = rest
+        .trim_start()
+        .strip_prefix('@')?
+        .chars()
+        .take_while(|ch| !ch.is_whitespace())
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_lowercase())
+    }
+}
+
+/// Whether a comment is the `@ts-ignore` comment directive (`commentDirective.type === Ignore`).
+///
+/// The scanner records one for the start of a `//` comment and for the **last line** of a
+/// `/* … */` (`commentDirectiveRegExSingleLine` / `commentDirectiveRegExMultiLine`), so the block
+/// form is read from its last line alone. The name is matched case-sensitively and as a prefix,
+/// which is what those regexes do. `@ts-expect-error` is the other directive type and is not part
+/// of the gate.
+fn is_ignore_directive(comment: &str) -> bool {
+    let rest = if let Some(rest) = comment.strip_prefix("//") {
+        rest.strip_prefix('/').unwrap_or(rest)
+    } else {
+        comment
+            .rsplit(&['\n', '\r'][..])
+            .next()
+            .unwrap_or(comment)
+            .trim_start()
+            .trim_start_matches(&['/', '*'][..])
+    };
+    rest.trim_start()
+        .strip_prefix('@')
+        .is_some_and(|name| name.starts_with("ts-ignore"))
+}
+
 /// Whether a request is addressed by the loader's system-module form.
 fn is_system_request(request: &str) -> bool {
     ["@ohos", "@hms", "@system", "@arkts"]
@@ -832,6 +943,7 @@ fn rewrite(
         return None;
     }
     let mut used = used_names(&ret.program);
+    let direct = source.map(direct_component_imports).unwrap_or_default();
     let statements = import_statements_in(text, &ret.program);
     // The lowering erases some decorators (`@InsightIntentLink` goes with the struct), and the
     // reference's usage analysis runs on the source, so a name the source reads keeps its
@@ -892,7 +1004,15 @@ fn rewrite(
             continue;
         }
         let rewrite = resolved.contains(&statement.request);
-        let replacement = render_import(text, statement, &used, request, declares_type, rewrite);
+        let replacement = render_import(
+            text,
+            statement,
+            &used,
+            request,
+            declares_type,
+            rewrite,
+            &direct,
+        );
         let mut end = statement.end;
         // An erased statement takes its line with it, so a file whose imports were all unused
         // does not accumulate blank lines.
@@ -1154,6 +1274,204 @@ fn render_kit_export(text: &str, statement: &ImportStatement) -> Option<String> 
     )
 }
 
+thread_local! {
+    /// `compilerOptions.ets.extend.components` of the SDK's `externalconfig.json`: every
+    /// external component and the attribute class it is typed with.
+    ///
+    /// The reference reads this file itself, at loader start: `ets_checker.js` resolves each
+    /// entry of `process.env.externalApiPaths` to `<entry>/build-tools/ets-loader/components`,
+    /// `ts.readConfigFile`s that directory's `externalconfig.json`, and `concatenateEtsOptions`
+    /// folds its `ets.components` / `ets.extend.components` into the *loader's own* compiler
+    /// options — the ones its `tsconfig.json` fills with the 146 built-in components. The
+    /// transform then walks `compilerOptions.ets.extend.components`
+    /// (`node_modules/typescript/lib/typescript.js`:
+    /// `compilerOptions.ets?.extend.components.forEach(({ name, type, instance }) => …)`), so
+    /// `type` is where `HdsNavigationAttribute` comes from — no place in the loader ever
+    /// builds `<name> + "Attribute"`.
+    ///
+    /// Which field decides it was measured, not inferred. A probe importing `HdsTabs` — in
+    /// `ets.components` and in `ets.extend.components` (`type: "HdsTabsAttribute"`) but *not*
+    /// in `extWhiteList`, which is `["HdsNavigation", "HdsNavDestination"]` — is emitted as
+    /// `import { HdsTabs, HdsTabsAttribute } from "@hms:hds.hdsBaseComponent"`. So the field is
+    /// `ets.extend.components`, not `extWhiteList`: the latter carries no type names at all.
+    static EXTEND_COMPONENT_ATTRIBUTES: std::cell::RefCell<Option<Vec<(String, String)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The attribute class the SDK types an external component with, when it declares one.
+fn extend_component_attribute(name: &str) -> Option<String> {
+    EXTEND_COMPONENT_ATTRIBUTES.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(load_extend_component_attributes());
+        }
+        slot.as_ref()
+            .and_then(|rows| rows.iter().find(|(component, _)| component == name))
+            .map(|(_, attribute)| attribute.clone())
+    })
+}
+
+/// Every external `externalconfig.json` the installed SDK ships.
+///
+/// Three roots, not two, for the reason `ets_assemble::publish_component_attributes` records:
+/// hvigor pushes `sdkInfo.getHmsArkDir()` into `process.env.externalApiPaths` for every build,
+/// so on a DevEco SDK the external components — and this table — come from `hms`. An SDK with
+/// no `hms/ets/build-tools` (the one hvolt installs) resolves nothing, the table stays empty
+/// and no name is ever appended, which is the reference's own behaviour there.
+fn load_extend_component_attributes() -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let Some(sdk) = crate::sdk::manage::sdk_root() else {
+        return rows;
+    };
+    let Ok(entries) = std::fs::read_dir(&sdk) else {
+        return rows;
+    };
+    for entry in entries.flatten() {
+        let root = entry.path();
+        for base in [
+            root.join("ets"),
+            root.join("openharmony/ets"),
+            root.join("hms/ets"),
+        ] {
+            let config = base.join("build-tools/ets-loader/components/externalconfig.json");
+            let Ok(text) = std::fs::read_to_string(&config) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let Some(list) = value
+                .pointer("/compilerOptions/ets/extend/components")
+                .and_then(|list| list.as_array())
+            else {
+                continue;
+            };
+            for declared in list {
+                let Some(name) = declared.get("name").and_then(|value| value.as_str()) else {
+                    continue;
+                };
+                let Some(attribute) = declared.get("type").and_then(|value| value.as_str()) else {
+                    continue;
+                };
+                if !rows.iter().any(|(seen, _)| seen == name) {
+                    rows.push((name.to_string(), attribute.to_string()));
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// The components the *source* imports straight from a system module, before the lowering.
+///
+/// This is what tells the two measured cases apart. `hds-nav-direct` writes
+/// `import { HdsNavigation, HdsNavDestination } from '@hms.hds.hdsBaseComponent'` and the
+/// reference emits four names; `hds-nav-probe` writes `from '@kit.UIDesignKit'` and the
+/// reference emits two single-name statements with no attribute class. The lowered text is
+/// the same shape on both sides — one statement per symbol against the same module — so the
+/// import list it carries cannot decide it, and the source is the only place the difference
+/// still exists.
+fn direct_component_imports(source: &str) -> Vec<String> {
+    // Read on the token stream, not on the tree: the argument is the file the project wrote,
+    // and an `.ets` page is not TypeScript — `struct`, an attribute chain outside a call and a
+    // child block after `Column()` all fail the parser (`ret.errors` is non-empty for every
+    // page), so an AST reading would answer "no imports" for exactly the files that matter.
+    // The token reading is the one `value_requests` / `module_requests` already use for that
+    // reason.
+    use crate::build::lex::Kind;
+    let tokens: Vec<_> = crate::build::lex::tokenize(source)
+        .into_iter()
+        .filter(|token| token.kind != Kind::Comment)
+        .collect();
+    let mut names: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if tokens[index].kind != Kind::Ident || tokens[index].text != "import" {
+            index += 1;
+            continue;
+        }
+        index += 1;
+        // `import type { … }`: the keyword is not a binding.
+        let mut type_only = false;
+        if tokens
+            .get(index)
+            .is_some_and(|token| token.kind == Kind::Ident && token.text == "type")
+        {
+            type_only = true;
+            index += 1;
+        }
+        let mut clause: Vec<String> = Vec::new();
+        // `import X from '…'`
+        if tokens
+            .get(index)
+            .is_some_and(|token| token.kind == Kind::Ident && token.text != "from")
+        {
+            clause.push(tokens[index].text.to_string());
+            index += 1;
+            if tokens.get(index).is_some_and(|token| token.is_punct(',')) {
+                index += 1;
+            }
+        }
+        if tokens.get(index).is_some_and(|token| token.is_punct('*')) {
+            // `import * as X from '…'`
+            if tokens
+                .get(index + 2)
+                .is_some_and(|token| token.kind == Kind::Ident)
+            {
+                clause.push(tokens[index + 2].text.to_string());
+            }
+            index += 3;
+        } else if tokens.get(index).is_some_and(|token| token.is_punct('{')) {
+            index += 1;
+            // `{ A as B }` names `A`: the local half is not the module's export.
+            let mut alias = false;
+            while index < tokens.len() && !tokens[index].is_punct('}') {
+                if tokens[index].kind == Kind::Ident {
+                    if tokens[index].text == "as" {
+                        alias = true;
+                    } else if !alias
+                        && !clause
+                            .iter()
+                            .any(|seen| seen.as_str() == tokens[index].text)
+                    {
+                        clause.push(tokens[index].text.to_string());
+                    }
+                } else if tokens[index].is_punct(',') {
+                    alias = false;
+                }
+                index += 1;
+            }
+            index += 1;
+        }
+        if !tokens
+            .get(index)
+            .is_some_and(|token| token.kind == Kind::Ident && token.text == "from")
+        {
+            continue;
+        }
+        let Some(literal) = tokens
+            .get(index + 1)
+            .filter(|token| token.kind == Kind::Str)
+        else {
+            continue;
+        };
+        // The token carries its quotes; drop them by position, so `from ''` (which has no
+        // content at all, `fixtures/import-forms`) is just the empty request.
+        let request = literal.text[1..literal.text.len().saturating_sub(1)].to_string();
+        // A kit statement names an aggregate, not the declaration module, and a type import
+        // names no value: neither gets an attribute class.
+        if type_only || !is_system_request(&request) {
+            continue;
+        }
+        for name in clause {
+            if !names.iter().any(|seen| seen == &name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
 /// One statement's bindings after the usage decision.
 struct Classified {
     values: Vec<(String, String)>,
@@ -1267,6 +1585,7 @@ fn render_import(
     request: &dyn Fn(&str) -> Option<String>,
     declares_type: &dyn Fn(&str, &str) -> bool,
     resolved: bool,
+    direct: &[String],
 ) -> String {
     // The source's own `import type` / `export type` is a decision this pass reproduces, not
     // one it re-derives: the reference keeps the clause's flag on every line a kit statement
@@ -1287,6 +1606,38 @@ fn render_import(
         default_type,
         keeps_value,
     } = classify(statement, used, declares_type);
+    // An external component's attribute class rides along with the import that names it:
+    // `import { HdsNavigation, HdsNavigationAttribute } from "@hms:hds.hdsBaseComponent"`.
+    // The class is a value the emitted file never reads, so the usage reading has already
+    // elided it; the reference keeps it because the transform put it there, and the file it
+    // comes from is the SDK's `ets.extend.components` table — see
+    // `EXTEND_COMPONENT_ATTRIBUTES`.
+    let mut values = values;
+    if !statement.is_export && is_system_request(&statement.request) {
+        let mut attributes: Vec<(String, String)> = Vec::new();
+        for (written, _) in &statement.bindings {
+            // Only a component this file imports *and* still reads: an elided binding leaves
+            // no statement behind, so it must not leave an attribute behind either.
+            if !direct.iter().any(|seen| seen == written)
+                || !values.iter().any(|(kept, _)| kept == written)
+            {
+                continue;
+            }
+            let Some(attribute) = extend_component_attribute(written) else {
+                continue;
+            };
+            if values.iter().any(|(kept, _)| kept == &attribute)
+                || attributes.iter().any(|(kept, _)| kept == &attribute)
+            {
+                continue;
+            }
+            attributes.push((attribute.clone(), attribute));
+        }
+        // Source order, and after the names the source wrote — which is the order the
+        // reference prints (`HdsNavigation, HdsNavDestination, HdsNavigationAttribute,
+        // HdsNavDestinationAttribute`).
+        values.extend(attributes);
+    }
     let indent = line_indent(text, statement.start);
     let quote = quote_of(&text[statement.start..statement.end], &statement.request);
     let keyword = if statement.is_export {
@@ -2543,5 +2894,61 @@ mod tests {
             sites[0],
             text.find("new CustomDialogController({").expect("first")
         );
+    }
+}
+
+#[cfg(test)]
+mod emit_js_tests {
+    use super::emits_js;
+
+    #[test]
+    fn keep_ts_is_the_exact_first_comment() {
+        assert!(!emits_js("// @keepTs\nlet a = 1;\n"));
+        assert!(!emits_js("// @keepTs\n// @ts-nocheck\nlet a = 1;\n"));
+        assert!(!emits_js("  // @keepTs\n// @ts-nocheck\nlet a = 1;\n"));
+        // Not the first comment, not on the first line, or not that text exactly: no `@keepTs`,
+        // so the flag below keeps its say.
+        assert!(emits_js(
+            "// a note\n// @keepTs\n// @ts-nocheck\nlet a = 1;\n"
+        ));
+        assert!(emits_js("\n// @keepTs\n// @ts-nocheck\nlet a = 1;\n"));
+        assert!(emits_js("// @keepTs please\n// @ts-nocheck\nlet a = 1;\n"));
+        assert!(emits_js("/* @keepTs */\n// @ts-nocheck\nlet a = 1;\n"));
+        // On its own `@keepTs` decides nothing.
+        assert!(!emits_js("// @keepTs\nlet a = 1;\n"));
+    }
+
+    #[test]
+    fn ts_nocheck_is_a_leading_comment_pragma() {
+        assert!(emits_js("// @ts-nocheck\nlet a = 1;\n"));
+        assert!(emits_js("/* header */\n// @ts-nocheck\nlet a = 1;\n"));
+        // The last of the two wins, whichever way round they are written.
+        assert!(emits_js("// @ts-check\n// @ts-nocheck\nlet a = 1;\n"));
+        assert!(!emits_js("// @ts-nocheck\n// @ts-check\nlet a = 1;\n"));
+        // Below the first statement it is not a file pragma.
+        assert!(!emits_js("let a = 1;\n// @ts-nocheck\n"));
+        // Named inside a longer comment, it declares nothing.
+        assert!(!emits_js(
+            "// ArkTS rejects `@ts-nocheck`, so the only reachable behaviour is \"leave it\".\nlet a = 1;\n"
+        ));
+    }
+
+    #[test]
+    fn ts_ignore_counts_anywhere_in_the_file() {
+        assert!(emits_js("let a = 1;\n// @ts-ignore\nlet b = 2;\n"));
+        assert!(emits_js("// @ts-ignore\nlet a = 1;\n"));
+        // A block comment is read from its last line, as the scanner reads it.
+        assert!(emits_js("/*\n * @ts-ignore */\nlet a = 1;\n"));
+        assert!(!emits_js("/*\n * @ts-ignore\n */\nlet a = 1;\n"));
+        assert!(!emits_js("let a = 1; // see @ts-ignore\n"));
+        assert!(!emits_js("// @ts-expect-error\nlet a = 1;\n"));
+    }
+
+    #[test]
+    fn an_ordinary_file_takes_neither_branch() {
+        assert!(!emits_js(""));
+        assert!(!emits_js(
+            "import type { A } from './a';\nlet a: A | undefined;\n"
+        ));
     }
 }

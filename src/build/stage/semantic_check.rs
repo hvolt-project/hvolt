@@ -17,6 +17,7 @@
 //! about a file the real compiler handles.
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Class, ClassElement, MethodDefinitionKind, Program, PropertyKey};
@@ -114,6 +115,10 @@ const AMBIENT: &[&str] = &[
     "registerExtend",
     "getUINativeModule",
     "makeBuilderParameterProxy",
+    // A `MutableBuilder<T>` value is made by this SDK function; the reference resolves it the
+    // same way it resolves the other ambient names (fixtures/r01-mutable-builder-prop golden 22).
+    "mutableBuilder",
+    "wrapBuilder",
     "canIUse",
     "getContext",
 ];
@@ -141,7 +146,70 @@ fn is_checked(name: &str) -> bool {
 
 /// Checks one file's source. `file` is only used for the message.
 pub(crate) fn check_file(file: &str, source: &str) -> Vec<Diagnostic> {
-    check_file_with(file, source, &HashSet::new())
+    check_file_with(file, source, sdk_globals())
+}
+
+/// The names the SDK declares at the top level of its `ets-loader` declarations.
+///
+/// The lowering writes calls to some of them (the `NavigationBuilderRegister(…, wrapBuilder(bf))`
+/// footer a router map produces), and the kit tables bring others in without an import, so a file
+/// may name them without declaring them. The list is read from the SDK rather than kept by hand:
+/// a hand-kept list drifts from the SDK it is meant to describe, and every new global name then
+/// shows up as a false `is not defined` until someone adds it.
+fn sdk_globals() -> &'static HashSet<String> {
+    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut names = HashSet::new();
+        let Ok(env) = crate::sdk::manage::detect("") else {
+            return names;
+        };
+        let root = env.ohos_sdk;
+        let default = root.join("default/openharmony/ets/build-tools/ets-loader/declarations");
+        if default.is_dir() {
+            collect_declared_names(&default, &mut names);
+        } else if let Ok(versions) = std::fs::read_dir(&root) {
+            for version in versions.flatten() {
+                collect_declared_names(
+                    &version
+                        .path()
+                        .join("openharmony/ets/build-tools/ets-loader/declarations"),
+                    &mut names,
+                );
+            }
+        }
+        names
+    })
+}
+
+/// `declare function name…` / `declare const name…` / `declare var name…`, top level only.
+fn collect_declared_names(dir: &std::path::Path, out: &mut HashSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("ts") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let line = line.trim_start();
+            for keyword in ["declare function ", "declare const ", "declare var "] {
+                let Some(rest) = line.strip_prefix(keyword) else {
+                    continue;
+                };
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+                    .collect();
+                if !name.is_empty() {
+                    out.insert(name);
+                }
+            }
+        }
+    }
 }
 
 /// The same check, with names the caller knows the environment supplies.

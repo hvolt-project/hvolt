@@ -69,7 +69,9 @@ pub fn run_with(
         crate::build::deps::sdk_facts::compatible_api(&app.app.compatible_sdk_version)
             .unwrap_or_default();
     let facts = crate::build::deps::sdk_facts::SdkFacts::detect(&sdk_root, compatible_api)?;
-    let build_mode = "debug";
+    // The configured mode, which is `debug` when the key is unwritten. The package's
+    // `app.buildMode` and `app.debug`, and the profile values restool reads, all follow from it.
+    let build_mode = app.app.build_mode.as_str();
 
     let res_dir = out_dir.join("res");
     let table_path = crate::build::artifacts::res_compile::run(
@@ -101,10 +103,11 @@ pub fn run_with(
     //     `.scratch/multi-module/baseline/hello-world-before.txt`), a multi-package build does
     //     not (`.scratch/multi-module/truth/{entry,shared}/contents.txt`).
     // Shared packages never carry one: it is entry-package content.
-    let multi_package = modules.iter().any(|(_, cfg)| cfg.module.is_hsp());
     let entry_package = module_cfg.module.module_type.is_empty();
-    let wants_rpcid = entry_package
-        && (!multi_package || crate::support::config::is_open_harmony(&app.app.runtime_os));
+    // HarmonyOS does not: the reference's entry package of a plain ArkTS project carries no
+    // `rpcid.sc` (WebReader, measured 2026-11-28), and the legacy single-package baseline that
+    // recorded one describes hvolt's old output, not the reference.
+    let wants_rpcid = entry_package && crate::support::config::is_open_harmony(&app.app.runtime_os);
     if wants_rpcid {
         let syscap_path = crate::build::artifacts::syscap::generate(
             &sdk_root,
@@ -113,6 +116,13 @@ pub fn run_with(
             &module_cfg.module.device_types,
         )?;
         println!("  rpcid.sc            {}", syscap_path.display());
+    } else {
+        // A file an earlier build left here must not ride into this package: the packer takes
+        // `hvolt-out/rpcid.sc` whenever it exists, so the absence has to be made real.
+        let stale = out_dir.join("rpcid.sc");
+        if stale.exists() {
+            let _ = std::fs::remove_file(&stale);
+        }
     }
 
     // 4) lift resources.index and resources/ to the hvolt-out root
@@ -135,6 +145,7 @@ pub fn run_with(
         crate::build::artifacts::module_json::module_dependencies(project, app, module_cfg);
     let pack_info = crate::build::artifacts::pack_info::render(
         &crate::build::artifacts::pack_info::PackInput {
+            module_dir: None,
             // The package carries the module's declared name, not its source directory.
             module_name: &logical_name,
             module: module_cfg,

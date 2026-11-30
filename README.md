@@ -195,8 +195,12 @@ device_types = ["phone", "tablet", "2in1", "car"]
 
 A native module is a directory with its own `hvolt.toml` (`type = "native"`), a `CMakeLists.txt`,
 C++ sources and an `Index.d.ts` type declaration. It is declared **only** in `[dependencies]` —
-never in `members`. The module `name` fixes the artifact: `name = "hello"` → `libhello.so`, which is
-also what the CMake target, `nm_modname` and the ArkTS `import` must say. The build compiles the
+never in `members`. The module `name` fixes the artifact: `name = "hello"` → `libhello.so`.
+
+Two different strings follow from it, because the runtime strips the first three characters of an
+imported `.so` name (assuming a `lib` prefix): `import 'libhello.so'` resolves to `hello`, while
+`import 'hello.so'` would resolve to `lo`. So the ArkTS `import` says `lib<name>.so`, the CMake
+target says `<name>`, and `nm_modname` says `<name>` — **not** `lib<name>`. The build compiles the
 sources with the SDK toolchain, generates `types/<dependency>/`, and wires the resulting `.so`
 into the packed package.
 

@@ -181,6 +181,14 @@ pub fn pack(inputs: &PackInputs, out: &Path) -> Result<(), String> {
         .compression_method(zip::CompressionMethod::Deflated)
         .unix_permissions(0o644)
         .with_alignment(4);
+    // rawfile is read through getRawFd, which hands back a byte offset into the stored
+    // payload: a deflated entry yields compressed bytes plus a length that is not the asset
+    // size (measured: a 10 MB tokenizer arrived as 5 MB, and the app parsed the deflate
+    // stream as its header). Store it.
+    let stored_word_aligned = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .unix_permissions(0o644)
+        .with_alignment(4);
     for (name, path) in &entries {
         let mut body = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
         if name.starts_with("resources/") && name.ends_with(".json") {
@@ -188,6 +196,8 @@ pub fn pack(inputs: &PackInputs, out: &Path) -> Result<(), String> {
         }
         let options = if name.starts_with("ets/") || name.starts_with("libs/") {
             page_aligned
+        } else if name.starts_with("resources/rawfile/") {
+            stored_word_aligned
         } else {
             word_aligned
         };

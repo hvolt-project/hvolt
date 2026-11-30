@@ -5,12 +5,19 @@
 //! applies to the `deviceInfo` the SDK declares — a local object that happens to have a method
 //! named `apiAvailable` keeps its call (measured: `fixtures/api-available-shadow`).
 //!
-//! `process_available_statement.js` decides the four things this module reproduces:
+//! The reference splits across two chains. `lib/process_available_statement.js` is the webpack
+//! legacy chain — its `__mockApiAvailable` helper is never reached by this SDK. The live chain is
+//! `lib/fast_build/system_api/`, which folds the call into a comparison at compile time (measured:
+//! `fixtures/api-available/golden/Index.ts:32` is `deviceInfo.sdkApiVersion >= 11`, and no golden
+//! in the tree contains `__mockApiAvailable`). The four points below are what this module
+//! reproduces from that live chain:
 //!
-//! * `transformAvailableStatement` reads the single argument: a numeric literal is an API level
-//!   (`isValidNumericVersion`: `^(?:[1-9]\d?)$` and 0 < v < 26), a string literal or a
-//!   no-substitution template literal is a version, encoded by `convertToDistributeVersion` as
-//!   `major + minor.padStart(2,'0') + patch.padStart(2,'0')` with an optional `(api)` suffix;
+//! * the single argument decides the comparison: a numeric literal is an API level (1..25), a
+//!   string literal or a no-substitution template literal is a version encoded as
+//!   `major + minor.padStart(2,'0') + patch.padStart(2,'0')` with an optional `(api)` suffix.
+//!   (`transformAvailableStatement`, `isValidNumericVersion` and `convertToDistributeVersion` are
+//!   names from that legacy chain's description: `rg -l` finds **0 files** for each of them in
+//!   this SDK, so do not reintroduce them as if they were reachable symbols.);
 //! * `transformExpression` rewrites the *callee*, so an element access stays an element access
 //!   and a `?.` chain keeps its chain: `deviceInfo['apiAvailable'](11)` becomes
 //!   `deviceInfo["sdkApiVersion"] >= 11`, `deviceInfo?.apiAvailable(11)` becomes
@@ -45,6 +52,56 @@ thread_local! {
 #[allow(dead_code)]
 pub(crate) fn set_compatible_version(version: &str) {
     COMPATIBLE_VERSION.with(|slot| *slot.borrow_mut() = Some(version.to_string()));
+}
+
+/// Whether the project's compatible SDK version reaches the point release whose recycle
+/// frame carries a render stack: `Reusable(…)`, the `isPreRender` parameter, `recycFlag` and
+/// the `RecycleElmtIdToRenderStack` push. The pop guard arrives a release earlier and asks
+/// `uses_recycle_pop` instead.
+///
+/// The fixtures measured before that release keep the plain frame
+/// (`createRecycle(componentCall, recycleNode !== null, …)`, three callback parameters), so the
+/// emitter asks this before writing any of those additions.
+pub(crate) fn uses_recycle_render_stack() -> bool {
+    point_version()
+}
+
+/// Whether the recycle frame carries the render-stack pop guard.
+///
+/// The frame does not arrive in one step: measured against the reference on one project whose
+/// `compatible_sdk_version` alone changed, `6.0.0(20)` already emits
+/// `___popRecycleElmtIdToRenderStack` while `5.0.5(17)` does not, and the push, `isPreRender` and
+/// `recycFlag` wait for the point release (`uses_recycle_render_stack`).
+pub(crate) fn uses_recycle_pop() -> bool {
+    COMPATIBLE_VERSION.with(|slot| slot.borrow().as_deref().is_some_and(has_recycle_pop))
+}
+
+/// `6.0.0(20)` and above: the API number in the version's parentheses reaches 20, or the major
+/// release alone already is 6 or more (the point versions carry no parentheses).
+fn has_recycle_pop(version: &str) -> bool {
+    let text = version.trim_matches(|c| c == '\'' || c == '"');
+    // The parenthetical is the API level (`5.0.5(17)`, `6.0.0(20)`); a malformed one carries no
+    // level, and the major release decides.
+    let (core, api_level) = match text.find('(') {
+        Some(at) if text.ends_with(')') => {
+            let inner = &text[at + 1..text.len() - 1];
+            let digits = !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit());
+            let level = if digits {
+                inner.parse::<u32>().ok()
+            } else {
+                None
+            };
+            (&text[..at], level)
+        }
+        Some(_) => (text, None),
+        None => (text, None),
+    };
+    let major = core
+        .split('.')
+        .next()
+        .filter(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+        .and_then(|part| part.parse::<u32>().ok());
+    api_level.is_some_and(|level| level >= 20) || major.is_some_and(|major| major >= 6)
 }
 
 /// Whether the published version is a point version, i.e. whether the rewrite is skipped.
@@ -399,6 +456,33 @@ mod tests {
         set_compatible_version("5.0.5(17)");
         assert_eq!(rewrite(src), "if (deviceInfo.sdkApiVersion >= 11) {}");
         COMPATIBLE_VERSION.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    /// The pop guard arrives a release before the rest of the API26 frame, and both gates read
+    /// the one published version.
+    #[test]
+    fn the_pop_guard_arrives_before_the_rest_of_the_frame() {
+        set_compatible_version("5.0.5(17)");
+        assert!(!uses_recycle_pop());
+        assert!(!uses_recycle_render_stack());
+        set_compatible_version("6.0.0(20)");
+        assert!(uses_recycle_pop());
+        assert!(!uses_recycle_render_stack());
+        set_compatible_version("26.0.0");
+        assert!(uses_recycle_pop());
+        assert!(uses_recycle_render_stack());
+        COMPATIBLE_VERSION.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    /// The level in the parentheses decides first; without one, the major release does.
+    #[test]
+    fn the_pop_guard_reads_the_api_level_or_the_major() {
+        for version in ["5.0.0(12)", "5.0.5", "5.0.5(17)", "'5.0.5(17)'"] {
+            assert!(!has_recycle_pop(version), "{version}");
+        }
+        for version in ["6.0.0", "6.0.0(20)", "26.0.0", "26.0.0(1)", "'26.1.2'"] {
+            assert!(has_recycle_pop(version), "{version}");
+        }
     }
 
     /// The point-version pattern is the reference's own.

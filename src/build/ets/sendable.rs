@@ -4,7 +4,16 @@
 //! parser. It is blanked before parsing and re-inserted as the `"use sendable"` directive at
 //! the head of the body it decorated, which is the form the byte-code compiler reads.
 
-use crate::build::lex::{matching_delimiter, tokenize, Kind};
+use crate::build::lex::{matching_delimiter, tokenize, Kind, Token};
+
+/// Words that may stand between `@Sendable` and the declaration it decorates. The reference
+/// finds the decorator by name in the declaration's modifier list — `hasDecorator` walks every
+/// decorator and never looks at its position — so `@Sendable export class`, `@Sendable abstract
+/// class` and `@Sendable @Observed class` all decorate a class. Recognising only the adjacent
+/// keyword left the decorator blanked with no directive put back, which is a silently wrong
+/// compile rather than a missing one.
+const DECLARATION_MODIFIERS: [&str; 6] =
+    ["export", "default", "abstract", "declare", "const", "async"];
 
 /// Blank every `@Sendable`, returning the decorated class and function names.
 pub(crate) fn mask_sendable(source: &str) -> (String, Vec<String>, Vec<String>) {
@@ -31,20 +40,37 @@ pub(crate) fn mask_sendable(source: &str) -> (String, Vec<String>, Vec<String>) 
             " ".repeat(name.end - tokens[index].start),
         ));
         // The declaration it decorates decides where the directive goes.
-        let Some(keyword) = tokens.get(index + 2) else {
-            break;
+        let Some(keyword) = declaration_keyword(&tokens, index + 2) else {
+            index += 2;
+            continue;
         };
-        let kind = keyword.text;
-        if kind == "class" || kind == "function" {
-            if let Some(declared) = tokens.get(index + 3) {
-                if declared.kind == Kind::Ident {
-                    if kind == "class" {
-                        classes.push(declared.text.to_string());
-                    } else {
-                        functions.push(declared.text.to_string());
+        let kind = tokens[keyword].text;
+        match kind {
+            "class" | "function" => {
+                if let Some(declared) = tokens.get(keyword + 1) {
+                    if declared.kind == Kind::Ident {
+                        if kind == "class" {
+                            classes.push(declared.text.to_string());
+                        } else {
+                            functions.push(declared.text.to_string());
+                        }
                     }
                 }
             }
+            // `processSendableType` (`process_sendable.js`) rebuilds the alias from its name,
+            // its type parameters and its type only: every modifier, `export` included, is
+            // dropped, so the modifiers are blanked here.
+            "type" => {
+                for token in &tokens[index + 2..keyword] {
+                    // A comment between the modifiers is not a modifier: blanking it would
+                    // delete source text the comparison still reads.
+                    if token.kind == Kind::Comment {
+                        continue;
+                    }
+                    edits.push((token.start, token.end, " ".repeat(token.end - token.start)));
+                }
+            }
+            _ => {}
         }
         index += 2;
     }
@@ -53,6 +79,41 @@ pub(crate) fn mask_sendable(source: &str) -> (String, Vec<String>, Vec<String>) 
         classes,
         functions,
     )
+}
+
+/// The `class`, `function` or `type` keyword the decorator belongs to, walking forward over
+/// modifiers and over any further decorators (`@Name` or `@Name(...)`).
+fn declaration_keyword(tokens: &[Token<'_>], from: usize) -> Option<usize> {
+    let mut index = from;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        if token.is_punct('@') {
+            index += 2;
+            if tokens.get(index).is_some_and(|t| t.is_punct('(')) {
+                let mut depth = 0i32;
+                while index < tokens.len() {
+                    if tokens[index].is_punct('(') {
+                        depth += 1;
+                    } else if tokens[index].is_punct(')') {
+                        depth -= 1;
+                        if depth == 0 {
+                            index += 1;
+                            break;
+                        }
+                    }
+                    index += 1;
+                }
+            }
+            continue;
+        }
+        if token.kind == Kind::Ident && DECLARATION_MODIFIERS.contains(&token.text) {
+            index += 1;
+            continue;
+        }
+        return (token.kind == Kind::Ident && matches!(token.text, "class" | "function" | "type"))
+            .then_some(index);
+    }
+    None
 }
 
 /// Insert `"use sendable";` at the head of every masked class and function body.
@@ -93,37 +154,163 @@ pub(crate) fn inject_sendable(source: &str, classes: &[String], functions: &[Str
         };
         // A class carries the directive inside a constructor the compiler generates when the
         // source declares none; a function carries it as its first statement.
-        let (at, text) = if keyword.text == "class" {
-            match constructor_body(source, &tokens, index + 2) {
-                Some(at) => (at, " \"use sendable\";".to_string()),
-                None => {
+        if keyword.text == "class" {
+            match constructor_insertion(source, &tokens, index + 2) {
+                // An existing constructor takes the directive as its first statement.
+                ConstructorInsertion::InBody(at) => {
+                    edits.push((at, at, " \"use sendable\";".to_string()))
+                }
+                // `updateSendableConstructor` (`process_sendable.js`) leaves a declaration
+                // without a body alone, and `addConstructorForSendableClass` only runs when the
+                // class declares no constructor at all: a bodiless one therefore carries no
+                // directive. Writing it into the next member's brace — which is what "the first
+                // `{` after `constructor`" finds — is a different program.
+                ConstructorInsertion::DeclaredWithoutBody => {}
+                ConstructorInsertion::Synthesize => {
                     // `addConstructorForSendableClass` (`process_sendable.js`): the synthesized
                     // constructor forwards to the base when the class extends one
                     // (`n = heritageClauses.some(ExtendsKeyword)`) — a subclass constructor
                     // without `super(...)` throws at run time, so the shape is not cosmetic.
-                    let inherited = tokens
-                        .iter()
-                        .skip(index)
-                        .take_while(|t| !t.is_punct('{'))
-                        .any(|t| t.kind == Kind::Ident && t.text == "extends");
-                    let text = if inherited {
+                    let text = if inherits(&tokens, index) {
                         " constructor(...args) { \"use sendable\"; super(...args); }"
                     } else {
                         " constructor() { \"use sendable\"; }"
                     };
-                    (open.start + 1, text.to_string())
+                    edits.push((open.start + 1, open.start + 1, text.to_string()));
                 }
             }
+            optional_members(source, &tokens, open.start, close, &mut edits);
         } else {
-            (open.start + 1, " \"use sendable\";".to_string())
-        };
-        edits.push((at, at, text));
-        if keyword.text == "class" {
-            optional_members(&tokens, open.start, close, &mut edits);
+            edits.push((
+                open.start + 1,
+                open.start + 1,
+                " \"use sendable\";".to_string(),
+            ));
         }
         index += 2;
     }
     crate::build::ets_assemble::apply_replacements(source, &edits)
+}
+
+/// Where the directive goes in a class, according to the constructors the source declares.
+enum ConstructorInsertion {
+    /// An existing constructor body starts at this offset.
+    InBody(usize),
+    /// The class declares constructors but none has a body: no directive, and none synthesized.
+    DeclaredWithoutBody,
+    /// The class declares no constructor: one is synthesized at the head of the body.
+    Synthesize,
+}
+
+/// `true` when the class's heritage clauses extend a base class. `extends` inside the type
+/// parameter list (`class Box<T extends Base>`) is a constraint, not a heritage clause, so the
+/// parameter list is skipped first: the reference reads `heritageClauses`, where that `extends`
+/// never appears.
+fn inherits(tokens: &[Token<'_>], class_index: usize) -> bool {
+    let mut index = class_index + 1;
+    if tokens.get(index).is_some_and(|t| t.kind == Kind::Ident) {
+        index += 1;
+    }
+    // Type parameters, with nested generic arguments counted: `Box<T extends Map<A, B>>`.
+    if tokens.get(index).is_some_and(|t| t.is_punct('<')) {
+        let mut depth = 0i32;
+        while index < tokens.len() {
+            let token = &tokens[index];
+            // `=>` in a type argument (`<T extends () => void>`) closes no argument list.
+            if token.is_punct('=') && tokens.get(index + 1).is_some_and(|t| t.is_punct('>')) {
+                index += 2;
+                continue;
+            }
+            if token.is_punct('<') {
+                depth += 1;
+            } else if token.is_punct('>') {
+                depth -= 1;
+                if depth == 0 {
+                    index += 1;
+                    break;
+                }
+            }
+            index += 1;
+        }
+    }
+    while let Some(token) = tokens.get(index) {
+        if token.is_punct('{') {
+            return false;
+        }
+        if token.kind == Kind::Ident && token.text == "extends" {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// The opening brace of the class body's constructor, when it declares one.
+fn constructor_insertion(source: &str, tokens: &[Token<'_>], from: usize) -> ConstructorInsertion {
+    let Some(class_open) = tokens.iter().skip(from).find(|t| t.is_punct('{')) else {
+        return ConstructorInsertion::Synthesize;
+    };
+    let Some(class_end) = matching_delimiter(source, class_open.start) else {
+        return ConstructorInsertion::Synthesize;
+    };
+    // A constructor's body is the brace that follows its parameter list, so the parameter list
+    // has to be skipped by its own delimiter: `constructor(o: Record<string, number> = {})`
+    // holds a brace of its own, and taking it put the directive inside the default value.
+    let mut declared = false;
+    let mut depth = 0i32;
+    for (index, token) in tokens.iter().enumerate() {
+        if token.start < class_open.start {
+            continue;
+        }
+        if token.start > class_end {
+            break;
+        }
+        if token.is_punct('{') {
+            depth += 1;
+            continue;
+        }
+        if token.is_punct('}') {
+            depth -= 1;
+            continue;
+        }
+        // Members sit one level inside the class body; a nested class keeps its own.
+        if depth != 1 || token.kind != Kind::Ident || token.text != "constructor" {
+            continue;
+        }
+        let Some(open_paren) = tokens.get(index + 1) else {
+            continue;
+        };
+        if !open_paren.is_punct('(') {
+            declared = true;
+            continue;
+        }
+        let Some(close_paren) = matching_delimiter(source, open_paren.start) else {
+            declared = true;
+            continue;
+        };
+        let Some(close_index) = token_index_at(tokens, close_paren) else {
+            declared = true;
+            continue;
+        };
+        match tokens.get(close_index + 1) {
+            Some(body) if body.is_punct('{') => {
+                return ConstructorInsertion::InBody(body.start + 1)
+            }
+            // `constructor();` is a declaration, not a body: the next constructor — an
+            // overload implementation — is the one that carries the directive.
+            _ => declared = true,
+        }
+    }
+    if declared {
+        ConstructorInsertion::DeclaredWithoutBody
+    } else {
+        ConstructorInsertion::Synthesize
+    }
+}
+
+/// The index of the token that starts at `offset`.
+fn token_index_at(tokens: &[Token<'_>], offset: usize) -> Option<usize> {
+    tokens.iter().position(|t| t.start == offset)
 }
 
 /// `transformOptionalMemberForSendable` (`process_sendable.js`): in a `@Sendable` class, a
@@ -132,11 +319,17 @@ pub(crate) fn inject_sendable(source: &str, classes: &[String], functions: &[Str
 ///
 /// The reference builds the member from the AST; here the member is edited in place: the `?` is
 /// removed, ` | undefined` is written before the initializer (or before the terminator), and
-/// `= undefined` is added when the source wrote none. A member whose type is a function type is
-/// left alone — the shape needs parentheses this text pass does not decide, and the ArkTS linter
-/// rejects a function-typed sendable property anyway.
+/// `= undefined` is added when the source wrote none.
+///
+/// Two shapes need care. A type that is already a union containing `undefined` is reused as it
+/// stands — the reference looks for an `UndefinedKeyword` member of the union and only builds a
+/// new union when there is none — so `name?: string | undefined` must not grow a second
+/// `| undefined`. A function type is a union member only in parentheses
+/// (`(() => void) | undefined = undefined`), which the reference gets from the printer and this
+/// text pass writes itself.
 fn optional_members(
-    tokens: &[crate::build::lex::Token<'_>],
+    source: &str,
+    tokens: &[Token<'_>],
     body_open: usize,
     body_close: usize,
     edits: &mut Vec<(usize, usize, String)>,
@@ -149,13 +342,18 @@ fn optional_members(
         if token.start < body_open {
             continue;
         }
-        if token.is_punct('{') {
-            depth += 1;
-            continue;
-        }
-        if token.is_punct('}') {
-            depth -= 1;
-            continue;
+        // Every delimiter opens a scope, parentheses and brackets included: a parameter
+        // (`constructor(a?: number)`) or an argument is not a class member, and treating one as
+        // a member removed its `?` and wrote `| undefined` into the member's body.
+        if token.kind == Kind::Punct {
+            if token.is_punct('{') || token.is_punct('(') || token.is_punct('[') {
+                depth += 1;
+                continue;
+            }
+            if token.is_punct('}') || token.is_punct(')') || token.is_punct(']') {
+                depth -= 1;
+                continue;
+            }
         }
         // Members sit one level inside the class body.
         if depth != 1 || token.kind != Kind::Ident {
@@ -167,82 +365,236 @@ fn optional_members(
             continue;
         }
         let question = tokens[index + 1];
-        let Some((insert_at, suffix)) = member_terminator(tokens, index + 3, body_close) else {
+        let Some(written) = member_type(source, tokens, index + 3, body_close) else {
             continue;
         };
         edits.push((question.start, question.end, String::new()));
-        edits.push((insert_at, insert_at, suffix.to_string()));
+        // A function type joins the union only in parentheses; one that is already a single
+        // parenthesized group is left as written.
+        if written.function && !written.parenthesized && !written.reuses_undefined() {
+            edits.push((written.start, written.start, "(".to_string()));
+            edits.push((written.end, written.end, ")".to_string()));
+        }
+        let suffix = match (written.reuses_undefined(), written.initializer) {
+            (true, true) => "",
+            (true, false) => " = undefined",
+            (false, true) => " | undefined",
+            (false, false) => " | undefined = undefined",
+        };
+        if !suffix.is_empty() {
+            edits.push((written.end, written.end, suffix.to_string()));
+        }
     }
 }
 
-/// Where a member's type ends and what has to be written there: ` | undefined = undefined` for
-/// a member with no initializer, ` | undefined` for one that writes its own.
-fn member_terminator(
-    tokens: &[crate::build::lex::Token<'_>],
+/// The type a member was declared with, as far as this text pass has to know it.
+struct MemberType {
+    /// Byte offset where the type starts.
+    start: usize,
+    /// Byte offset just past the type's last token.
+    end: usize,
+    /// The source writes its own initializer after the type.
+    initializer: bool,
+    /// The type is a union (`|` at its own level).
+    union: bool,
+    /// The type names `undefined` at its own level.
+    undefined: bool,
+    /// The type is a function type (`=>` at its own level).
+    function: bool,
+    /// The whole type is one parenthesized group.
+    parenthesized: bool,
+}
+
+impl MemberType {
+    /// The reference reuses a union that already contains `undefined`
+    /// (`transformOptionalMemberForSendable`).
+    fn reuses_undefined(&self) -> bool {
+        self.union && self.undefined
+    }
+}
+
+/// Where a member's type ends and what it consists of.
+fn member_type(
+    source: &str,
+    tokens: &[Token<'_>],
     from: usize,
     body_close: usize,
-) -> Option<(usize, &'static str)> {
+) -> Option<MemberType> {
+    let first = tokens.get(from)?;
+    if first.start >= body_close {
+        return None;
+    }
+    let mut written = MemberType {
+        start: first.start,
+        end: first.start,
+        initializer: false,
+        union: false,
+        undefined: false,
+        function: false,
+        parenthesized: false,
+    };
     let mut depth = 0i32;
-    let mut arrow_type = false;
-    let mut previous: Option<&crate::build::lex::Token<'_>> = None;
-    for (offset, token) in tokens.iter().enumerate().skip(from) {
+    let mut previous: Option<&Token<'_>> = None;
+    let mut end: Option<usize> = None;
+    let mut index = from;
+    while index < tokens.len() {
+        let token = &tokens[index];
         if token.start >= body_close {
             // The member runs to the closing brace: the source wrote no `;`.
-            let at = previous.map_or(token.start, |t| t.end);
-            return (!arrow_type).then_some((at, " | undefined = undefined"));
-        }
-        if token.kind == Kind::Punct {
-            if token.is_punct('=') && tokens.get(offset + 1).is_some_and(|t| t.is_punct('>')) {
-                // A function type: ` | undefined` would bind to its return type without the
-                // parentheses this pass does not decide, so the member is left as written.
-                arrow_type = true;
-            }
-            for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
-                if token.is_punct(open) {
-                    depth += 1;
-                } else if token.is_punct(close) {
-                    depth -= 1;
-                }
-            }
-            // The type ends before the separator, so the write goes at its last token.
-            let end = previous.map_or(token.start, |t| t.end);
-            if depth == 0 && token.is_punct(';') {
-                return (!arrow_type).then_some((end, " | undefined = undefined"));
-            }
-            if depth == 0 && token.is_punct('=') && !arrow_type {
-                // A lone `=` starts the initializer; `==` and `=>` are neither.
-                let next = tokens.get(offset + 1);
-                if !next.is_some_and(|t| t.is_punct('=')) {
-                    return Some((end, " | undefined"));
-                }
-            }
-        }
-        previous = Some(token);
-    }
-    None
-}
-
-/// The opening brace of the class body's constructor, when it declares one.
-fn constructor_body(
-    source: &str,
-    tokens: &[crate::build::lex::Token<'_>],
-    from: usize,
-) -> Option<usize> {
-    let class_open = tokens.iter().skip(from).find(|t| t.is_punct('{'))?;
-    let class_end = matching_delimiter(source, class_open.start)?;
-    for (index, token) in tokens.iter().enumerate().skip(from) {
-        if token.start >= class_end {
+            end = Some(previous.map_or(token.start, |t| t.end));
             break;
         }
-        if token.kind != Kind::Ident || token.text != "constructor" {
+        if token.kind == Kind::Punct {
+            if token.is_punct('=') && tokens.get(index + 1).is_some_and(|t| t.is_punct('>')) {
+                // A function type. `>` here closes no generic argument list.
+                if depth == 0 {
+                    written.function = true;
+                }
+                previous = tokens.get(index + 1);
+                index += 2;
+                continue;
+            }
+            // The type ends before the separator, so the write goes at its last token.
+            let at = previous.map_or(token.start, |t| t.end);
+            if depth == 0 && token.is_punct(';') {
+                end = Some(at);
+                break;
+            }
+            if depth == 0 && token.is_punct('=') {
+                // A lone `=` starts the initializer; `==` is not one.
+                if !tokens.get(index + 1).is_some_and(|t| t.is_punct('=')) {
+                    written.initializer = true;
+                    end = Some(at);
+                    break;
+                }
+            }
+            if token.is_punct('{')
+                || token.is_punct('(')
+                || token.is_punct('[')
+                || token.is_punct('<')
+            {
+                depth += 1;
+            } else if token.is_punct('}')
+                || token.is_punct(')')
+                || token.is_punct(']')
+                || token.is_punct('>')
+            {
+                depth -= 1;
+            } else if depth == 0 && token.is_punct('|') {
+                written.union = true;
+            }
+        } else if token.kind == Kind::Ident
+            && token.text == "undefined"
+            && depth == 0
+            // `undefined[]` is an array of undefined, not a member of the union.
+            && !tokens
+                .get(index + 1)
+                .is_some_and(|t| t.is_punct('[') || t.is_punct('.') || t.is_punct('<'))
+        {
+            written.undefined = true;
+        }
+        previous = Some(token);
+        index += 1;
+    }
+    written.end = end?;
+    // One parenthesized group around the whole type needs no second pair.
+    written.parenthesized = first.is_punct('(')
+        && matching_delimiter(source, first.start).map(|close| close + 1) == Some(written.end);
+    Some(written)
+}
+
+/// Blank every `@Concurrent`, returning the decorated function names.
+///
+/// `@Concurrent` is ArkTS-only and a TypeScript parser rejects a decorator on a function
+/// declaration, so it is blanked before the parse and re-inserted as the `"use concurrent"`
+/// directive at the head of the body — the form `es2abc` reads to mark the function as runnable
+/// by the task pool. The component lowering does this through `process_ui_syntax::mask`, but a
+/// plain module never enters that path, so taking only it left every `@Concurrent` function
+/// unmarked and the pool refuses it with `The function is not marked as concurrent`
+/// (measured: `probeLayaOffMain` present in `ets/modules.abc`, `"use concurrent"` absent).
+pub(crate) fn mask_concurrent(source: &str) -> (String, Vec<String>) {
+    let tokens = tokenize(source);
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut functions: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if !tokens[index].is_punct('@') {
+            index += 1;
             continue;
         }
-        let open = tokens.iter().skip(index + 1).find(|t| t.is_punct('{'))?;
-        if open.start < class_end {
-            return Some(open.start + 1);
+        let Some(name) = tokens.get(index + 1) else {
+            break;
+        };
+        if name.kind != Kind::Ident || name.text != "Concurrent" {
+            index += 2;
+            continue;
         }
+        edits.push((
+            tokens[index].start,
+            name.end,
+            " ".repeat(name.end - tokens[index].start),
+        ));
+        let mut at = index + 2;
+        while at < tokens.len()
+            && tokens[at].kind == Kind::Ident
+            && DECLARATION_MODIFIERS.contains(&tokens[at].text)
+        {
+            at += 1;
+        }
+        if at + 1 < tokens.len() && tokens[at].text == "function" {
+            let declared = &tokens[at + 1];
+            if declared.kind == Kind::Ident {
+                functions.push(declared.text.to_string());
+            }
+        }
+        index = at + 1;
     }
-    None
+    (apply_edits(source, edits), functions)
+}
+
+/// Puts the `"use concurrent"` directive at the head of each decorated function's body.
+pub(crate) fn inject_concurrent(source: &str, functions: &[String]) -> String {
+    if functions.is_empty() {
+        return source.to_string();
+    }
+    let tokens = tokenize(source);
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut index = 0usize;
+    while index + 1 < tokens.len() {
+        if tokens[index].kind != Kind::Ident || tokens[index].text != "function" {
+            index += 1;
+            continue;
+        }
+        let name = &tokens[index + 1];
+        if !functions.iter().any(|candidate| candidate == name.text) {
+            index += 1;
+            continue;
+        }
+        let Some(open) = tokens.iter().skip(index + 2).find(|t| t.is_punct('{')) else {
+            index += 2;
+            continue;
+        };
+        edits.push((open.end, open.end, " \"use concurrent\";".to_string()));
+        index += 2;
+    }
+    apply_edits(source, edits)
+}
+
+/// Applies `(start, end, text)` edits in source order.
+fn apply_edits(source: &str, mut edits: Vec<(usize, usize, String)>) -> String {
+    if edits.is_empty() {
+        return source.to_string();
+    }
+    edits.sort_by_key(|(start, _, _)| *start);
+    let mut out = String::with_capacity(source.len() + edits.len() * 16);
+    let mut prev = 0usize;
+    for (start, end, text) in edits {
+        out.push_str(&source[prev..start]);
+        out.push_str(&text);
+        prev = end;
+    }
+    out.push_str(&source[prev..]);
+    out
 }
 
 #[cfg(test)]
@@ -263,6 +615,54 @@ mod tests {
             restored.contains("constructor() { \"use sendable\"; }"),
             "a class without a constructor gets one: {restored}"
         );
+    }
+
+    /// A modifier between the decorator and the class does not lose the directive: the
+    /// reference finds the decorator by name, wherever it stands in the modifier list.
+    #[test]
+    fn a_modifier_after_the_decorator_keeps_the_directive() {
+        for src in [
+            "@Sendable\nexport class Box {\n  value: number = 0;\n}\n",
+            "@Sendable\nabstract class Box {\n  value: number = 0;\n}\n",
+        ] {
+            let (masked, classes, functions) = mask_sendable(src);
+            assert_eq!(classes, vec!["Box".to_string()], "{src}");
+            let restored = inject_sendable(&masked, &classes, &functions);
+            assert!(
+                restored.contains("constructor() { \"use sendable\"; }"),
+                "{src} -> {restored}"
+            );
+            assert!(!restored.contains("@Sendable"), "{restored}");
+        }
+    }
+
+    /// A second decorator after `@Sendable` is walked over as well.
+    #[test]
+    fn another_decorator_after_sendable_keeps_the_directive() {
+        let src = "@Sendable\n@Observed\nclass Box {\n  value: number = 0;\n}\n";
+        let (masked, classes, functions) = mask_sendable(src);
+        assert_eq!(classes, vec!["Box".to_string()]);
+        let restored = inject_sendable(&masked, &classes, &functions);
+        assert!(
+            restored.contains("constructor() { \"use sendable\"; }"),
+            "{restored}"
+        );
+    }
+
+    /// `@Sendable` on a type alias drops every modifier, `export` included, and puts no
+    /// directive anywhere (`processSendableType`).
+    #[test]
+    fn a_sendable_type_alias_loses_its_modifiers() {
+        let src = "@Sendable\nexport type Callback = (n: number) => string;\n";
+        let (masked, classes, functions) = mask_sendable(src);
+        assert!(classes.is_empty() && functions.is_empty());
+        let restored = inject_sendable(&masked, &classes, &functions);
+        assert!(
+            restored.contains("type Callback = (n: number) => string;"),
+            "{restored}"
+        );
+        assert!(!restored.contains("export"), "{restored}");
+        assert!(!restored.contains("use sendable"), "{restored}");
     }
 
     /// A `@Sendable` class member written `name?: T` gets `| undefined` and an initializer.
@@ -286,6 +686,31 @@ mod tests {
         assert!(out.contains("init: string | undefined = 'i'"), "{out}");
     }
 
+    /// A type that already is a union containing `undefined` is reused, not extended.
+    #[test]
+    fn an_existing_undefined_union_is_reused() {
+        let src = "@Sendable\nclass Box {\n  value?: string | undefined;\n}\n";
+        let (masked, classes, functions) = mask_sendable(src);
+        let out = inject_sendable(&masked, &classes, &functions);
+        assert!(
+            out.contains("value: string | undefined = undefined"),
+            "{out}"
+        );
+        assert!(!out.contains("undefined | undefined"), "{out}");
+    }
+
+    /// A function-typed member joins the union in parentheses.
+    #[test]
+    fn a_function_typed_member_is_parenthesized() {
+        let src = "@Sendable\nclass Box {\n  cb?: () => void;\n}\n";
+        let (masked, classes, functions) = mask_sendable(src);
+        let out = inject_sendable(&masked, &classes, &functions);
+        assert!(
+            out.contains("cb: (() => void) | undefined = undefined"),
+            "{out}"
+        );
+    }
+
     /// A member without the question token is untouched.
     #[test]
     fn a_required_member_is_untouched() {
@@ -293,6 +718,17 @@ mod tests {
         let (masked, classes, functions) = mask_sendable(src);
         let out = inject_sendable(&masked, &classes, &functions);
         assert!(out.contains("plain: boolean = false;"), "{out}");
+    }
+
+    /// A parameter's `?` is not a member's: the constructor is left as written.
+    #[test]
+    fn a_constructor_parameter_is_not_an_optional_member() {
+        let src = "@Sendable\nclass Box {\n  a: number = 1;\n  constructor(a?: number) {\n    this.a = a ?? 1;\n  }\n}\n";
+        let (masked, classes, functions) = mask_sendable(src);
+        let out = inject_sendable(&masked, &classes, &functions);
+        assert!(out.contains("constructor(a?: number)"), "{out}");
+        assert!(out.contains("this.a = a ?? 1;"), "{out}");
+        assert!(!out.contains("this.a | undefined"), "{out}");
     }
 
     /// A class that is not `@Sendable` keeps its optional member as written.
@@ -314,6 +750,67 @@ mod tests {
         assert!(
             restored.contains("function run() { \"use sendable\";"),
             "{restored}"
+        );
+    }
+
+    /// The directive goes inside the constructor's body, not inside a braced default value in
+    /// its parameter list.
+    #[test]
+    fn a_braced_default_value_does_not_take_the_directive() {
+        let src = "@Sendable\nclass Box {\n  a: number = 1;\n  constructor(o: Record<string, number> = {}) {\n    this.a = 1;\n  }\n}\n";
+        let (masked, classes, functions) = mask_sendable(src);
+        let out = inject_sendable(&masked, &classes, &functions);
+        assert!(out.contains("= {})"), "{out}");
+        assert!(!out.contains("= { \"use sendable\""), "{out}");
+        // The directive is written at the head of the body, on the brace's own line.
+        assert!(out.contains("= {}) { \"use sendable\";"), "{out}");
+    }
+
+    /// A bodiless constructor declaration takes no directive, and none is synthesized.
+    #[test]
+    fn a_bodiless_constructor_takes_no_directive() {
+        let src = "@Sendable\nclass Box {\n  a: number = 1;\n  constructor();\n  method(): number {\n    return this.a;\n  }\n}\n";
+        let (masked, classes, functions) = mask_sendable(src);
+        let out = inject_sendable(&masked, &classes, &functions);
+        assert!(!out.contains("use sendable"), "{out}");
+        assert!(
+            out.contains("method(): number {\n    return this.a;"),
+            "{out}"
+        );
+    }
+
+    /// An overloaded constructor puts the directive in the implementation's body.
+    #[test]
+    fn an_overloaded_constructor_takes_the_directive_in_its_body() {
+        let src = "@Sendable\nclass Box {\n  a: number = 1;\n  constructor();\n  constructor(a?: number) {\n    this.a = a ?? 1;\n  }\n}\n";
+        let (masked, classes, functions) = mask_sendable(src);
+        let out = inject_sendable(&masked, &classes, &functions);
+        assert!(
+            out.contains("constructor();\n  constructor(a?: number) { \"use sendable\";"),
+            "{out}"
+        );
+    }
+
+    /// `extends` in the type parameter list is a constraint: no `super(...args)`.
+    #[test]
+    fn a_type_parameter_constraint_is_not_inheritance() {
+        let src =
+            "@Sendable\nclass Box<T extends Base> {\n  value: T | undefined = undefined;\n}\n";
+        let (masked, classes, functions) = mask_sendable(src);
+        let out = inject_sendable(&masked, &classes, &functions);
+        assert!(out.contains("constructor() { \"use sendable\"; }"), "{out}");
+        assert!(!out.contains("super(...args)"), "{out}");
+    }
+
+    /// A real base class still forwards the arguments.
+    #[test]
+    fn a_base_class_forwards_the_arguments() {
+        let src = "@Sendable\nclass Box<T extends Base> extends Base {\n  value: number = 0;\n}\n";
+        let (masked, classes, functions) = mask_sendable(src);
+        let out = inject_sendable(&masked, &classes, &functions);
+        assert!(
+            out.contains("constructor(...args) { \"use sendable\"; super(...args); }"),
+            "{out}"
         );
     }
 }

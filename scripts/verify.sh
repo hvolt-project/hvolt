@@ -48,6 +48,37 @@ case "$tests" in
   *) say "tests" "$tests"; fail=1 ;;
 esac
 
+# 下面 oracle 段与再下面的 artifacts 段都只是**执行** `target/debug/hvolt`，谁也没有重建它。
+# 所以这个门禁判的是磁盘上碰巧存在的那个二进制——上一个 `cargo build` 留下的。实测
+# 2026-11-27：`target/debug/hvolt` 的 mtime 从 16:29:02 跳到 16:38:50，而 tree 在 16:21→16:28
+# 之间零写入；同一棵树的三次门禁报出 783 / 793 / 840 tests，互不相容，原因就是各读了一个
+# 不同的二进制。以过期可执行文件为证据的门禁，判的不是当前树。
+#
+# `--offline` 与 test/clippy 段一致：网络不属于这道门禁。clippy 只产出元数据（不做 codegen），
+# 所以这一编译不是零成本；但依赖已被 test/clippy 编过，只有本 crate 的二进制要重新 codegen，
+# 比整棵树冷编小一个量级。实测这个证明：`src/build/stage/ets_checker.rs` 写于 16:50:53，
+# 同一分钟 16:51:04 就出现了新的 `target/debug/hvolt`。
+build_log="$(mktemp "${TMPDIR:-/tmp}/verify-build.XXXXXX")"
+built=1
+if cargo build --offline > "$build_log" 2>&1; then
+  say "build" "ok"
+else
+  say "build" "FAIL"
+  tail -20 "$build_log"
+  fail=1
+  built=0
+fi
+rm -f "$build_log"
+# 编不出来的树没有 hvolt 侧可比：每个 fixture 都会变成 `ACTUAL FAIL`，artifacts 段会给每个
+# fixture 记一条差异，读起来像比较器有缺陷。给一行说清楚发生了什么。
+if [ "$built" = "0" ]; then
+  say "oracle" "skipped (target/debug/hvolt does not build)"
+  say "artifacts" "skipped (target/debug/hvolt does not build)"
+  exit $fail
+fi
+# 二进制路径以本脚本下面的实际使用为准：`run-hvolt.sh` 用 `target/debug/hvolt`，所以这里是
+# debug profile 的 `cargo build`（不带 `--release`）。
+
 oracle_args=()
 [ "${1:-}" = "--regen" ] && oracle_args+=(--regen)
 # A per-run log: a fixed name is shared by every concurrent verify, so two runs overwrite each

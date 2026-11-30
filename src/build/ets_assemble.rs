@@ -58,262 +58,6 @@ fn es2abc_under(ark: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
-/// Resolve the SDK's `kit_configs` directory (the ets-loader kit table es2abc
-/// imports by `@ohos:`). DevEco-style roots carry `ets/...` directly; hvolt
-/// downloads land under `openharmony/ets/...`.
-/// Every `kit_configs` directory in the SDK, not just the first one found.
-///
-/// An SDK ships two: the OpenHarmony one and the HMS one. Some kits exist in only one of
-/// them (`@kit.DeskTopExtensionKit` is HMS-only), so picking a single directory silently
-/// drops those kits and leaves their imports unresolvable on the device.
-/// Publishes the names of the system modules the installed SDK declares, for the type pass.
-///
-/// The reference resolves `@ohos.*` against the SDK's `api` directories and reports a request it
-/// cannot find there (`process_system_module.js`). The same list is what this publishes; when no
-/// declaration files are found the set stays unpublished, and the checker then claims nothing —
-/// an SDK laid out differently must not turn every system import into an error.
-fn publish_system_modules() {
-    use std::collections::HashSet;
-    let Some(sdk) = crate::sdk::manage::sdk_root() else {
-        return;
-    };
-    let mut modules: HashSet<String> = HashSet::new();
-    let Ok(entries) = std::fs::read_dir(&sdk) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let root = entry.path();
-        for candidate in [
-            root.join("ets/api"),
-            root.join("openharmony/ets/api"),
-            root.join("hms/ets/api"),
-            // `@kit.*` 聚合模块的声明在 `ets/kits/` 下（`@kit.ArkTS.d.ts`）；不扫这一层，
-            // 具名导入的成员就没法按模块声明的名字判定
-            // （`fixtures/system-module-named-import`）。
-            root.join("ets/kits"),
-            root.join("openharmony/ets/kits"),
-            root.join("hms/ets/kits"),
-        ] {
-            let Ok(files) = std::fs::read_dir(&candidate) else {
-                continue;
-            };
-            for file in files.flatten() {
-                let name = file.file_name();
-                let Some(name) = name.to_str() else { continue };
-                // `@hms.core.map.MapComponent` is declared as `.d.ets`, the ArkUI-shaped
-                // declaration file; both suffixes name a module.
-                let Some(module) = name
-                    .strip_suffix(".d.ts")
-                    .or_else(|| name.strip_suffix(".d.ets"))
-                else {
-                    continue;
-                };
-                if module.starts_with('@') {
-                    modules.insert(module.to_string());
-                }
-            }
-        }
-    }
-    if modules.is_empty() {
-        return;
-    }
-    // The names each of those modules declares, read from its declaration file: a named import
-    // the file does not have is what `process_system_module.js` reports
-    // (`fixtures/ohos-missing-symbol`). `None` marks a module whose file re-exports everything.
-    let mut symbols: std::collections::HashMap<String, Option<std::collections::HashSet<String>>> =
-        std::collections::HashMap::new();
-    let Ok(entries) = std::fs::read_dir(&sdk) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let root = entry.path();
-        for candidate in [
-            root.join("ets/api"),
-            root.join("openharmony/ets/api"),
-            root.join("hms/ets/api"),
-            // `@kit.*` 聚合模块的声明在 `ets/kits/` 下（`@kit.ArkTS.d.ts`）；不扫这一层，
-            // 具名导入的成员就没法按模块声明的名字判定
-            // （`fixtures/system-module-named-import`）。
-            root.join("ets/kits"),
-            root.join("openharmony/ets/kits"),
-            root.join("hms/ets/kits"),
-        ] {
-            let Ok(files) = std::fs::read_dir(&candidate) else {
-                continue;
-            };
-            for file in files.flatten() {
-                let name = file.file_name();
-                let Some(name) = name.to_str() else { continue };
-                let Some(module) = name
-                    .strip_suffix(".d.ts")
-                    .or_else(|| name.strip_suffix(".d.ets"))
-                else {
-                    continue;
-                };
-                if !modules.contains(module) || symbols.contains_key(module) {
-                    continue;
-                }
-                let Ok(text) = std::fs::read_to_string(file.path()) else {
-                    continue;
-                };
-                symbols.insert(module.to_string(), declared_names(&text));
-            }
-        }
-    }
-    if !symbols.is_empty() {
-        crate::build::stage::ets_checker::set_system_module_symbols(symbols.clone());
-    }
-    // `typeof <module>` only carries the module's *values*: an `interface` sits in the type space
-    // and a member read on the module answers `Property 'X' does not exist on type 'typeof m'.`
-    // (`fixtures/system-module-member`, where `util.AutoFinalizer` is an interface).
-    let mut values: std::collections::HashMap<String, std::collections::HashSet<String>> =
-        std::collections::HashMap::new();
-    let mut links: Vec<(String, String)> = Vec::new();
-    for entry in std::fs::read_dir(&sdk).into_iter().flatten().flatten() {
-        let root = entry.path();
-        for candidate in [
-            root.join("ets/api"),
-            root.join("openharmony/ets/api"),
-            root.join("hms/ets/api"),
-            // `@kit.*` 聚合模块的声明在 `ets/kits/` 下（`@kit.ArkTS.d.ts`）；不扫这一层，
-            // 具名导入的成员就没法按模块声明的名字判定
-            // （`fixtures/system-module-named-import`）。
-            root.join("ets/kits"),
-            root.join("openharmony/ets/kits"),
-            root.join("hms/ets/kits"),
-        ] {
-            let Ok(files) = std::fs::read_dir(&candidate) else {
-                continue;
-            };
-            for file in files.flatten() {
-                let name = file.file_name();
-                let Some(name) = name.to_str() else { continue };
-                let Some(module) = name
-                    .strip_suffix(".d.ts")
-                    .or_else(|| name.strip_suffix(".d.ets"))
-                else {
-                    continue;
-                };
-                if !modules.contains(module) || values.contains_key(module) {
-                    continue;
-                }
-                let Ok(text) = std::fs::read_to_string(file.path()) else {
-                    continue;
-                };
-                if let Some(names) = declared_value_names(&text) {
-                    values.insert(module.to_string(), names);
-                }
-                // 聚合模块（`@kit.CoreFileKit`）只是重导出：`export { default as fs } from
-                // '@ohos.file.fs'`。记下它指向的模块，稍后把对方的声明名并进来，否则
-                // `fs.openSync` 会被判成不存在（`fixtures/configuration-page` 的 1209:21）。
-                for line in text.lines() {
-                    let Some(at) = line.find("from '") else {
-                        continue;
-                    };
-                    let rest = &line[at + "from '".len()..];
-                    let Some(end) = rest.find('\'') else {
-                        continue;
-                    };
-                    let target = &rest[..end];
-                    if target.starts_with('@') {
-                        links.push((module.to_string(), target.to_string()));
-                    }
-                }
-            }
-        }
-    }
-    // 把聚合模块指向的声明名并进它自己的集合（两遍：先收直连的，再收一层传递的）。
-    for _ in 0..2 {
-        let snapshot = values.clone();
-        for (kit, target) in &links {
-            if let Some(names) = snapshot.get(target) {
-                values
-                    .entry(kit.clone())
-                    .or_default()
-                    .extend(names.iter().cloned());
-            }
-        }
-    }
-    if std::env::var("HVOLT_DEBUG_VALUES").is_ok() {
-        eprintln!(
-            "DEBUG values: modules={} values={} util={:?} has_fs={:?} fs_opensync={:?} has_autofinalizer={:?}",
-            modules.len(),
-            values.len(),
-            values.contains_key("@ohos.util"),
-            values.get("@ohos.file.fs").map(|set| set.len()),
-            values
-                .get("@ohos.file.fs")
-                .map(|set| set.contains("openSync")),
-            values
-                .get("@ohos.util")
-                .map(|names| names.contains("AutoFinalizer"))
-        );
-    }
-    if !values.is_empty() {
-        crate::build::stage::ets_checker::set_system_module_values(values);
-    }
-    crate::build::stage::ets_checker::set_system_modules(modules);
-    // `@kit.*` 的每个成员实际来自哪个模块：kit 文件是 `import util from '@ohos.util'` 的
-    // 聚合，成员判定要按源模块的名字来。
-    let mut kit_members: std::collections::HashMap<
-        String,
-        std::collections::HashMap<String, String>,
-    > = std::collections::HashMap::new();
-    for entry in std::fs::read_dir(&sdk).into_iter().flatten().flatten() {
-        let root = entry.path();
-        for candidate in [
-            root.join("ets/kits"),
-            root.join("openharmony/ets/kits"),
-            root.join("hms/ets/kits"),
-        ] {
-            let Ok(files) = std::fs::read_dir(&candidate) else {
-                continue;
-            };
-            for file in files.flatten() {
-                let name = file.file_name();
-                let Some(name) = name.to_str() else { continue };
-                let Some(kit) = name.strip_suffix(".d.ts") else {
-                    continue;
-                };
-                if !kit.starts_with('@') {
-                    continue;
-                }
-                let Ok(text) = std::fs::read_to_string(file.path()) else {
-                    continue;
-                };
-                let mut members: std::collections::HashMap<String, String> =
-                    std::collections::HashMap::new();
-                for line in text.lines() {
-                    let trimmed = line.trim_start();
-                    let Some(rest) = trimmed.strip_prefix("import ") else {
-                        continue;
-                    };
-                    let Some(from_at) = rest.find(" from ") else {
-                        continue;
-                    };
-                    let local = rest[..from_at].trim();
-                    if local.is_empty() || local.contains('{') || local.contains('*') {
-                        continue;
-                    }
-                    let specifier = rest[from_at + " from ".len()..]
-                        .trim()
-                        .trim_matches(|c| c == '"' || c == '\'' || c == ';')
-                        .to_string();
-                    if specifier.starts_with('@') {
-                        members.insert(local.to_string(), specifier);
-                    }
-                }
-                if !members.is_empty() {
-                    kit_members.insert(kit.to_string(), members);
-                }
-            }
-        }
-    }
-    if !kit_members.is_empty() {
-        crate::build::stage::ets_checker::set_kit_members(kit_members);
-    }
-}
-
 /// Names the installed SDK declares in the global scope, for the redeclaration rule.
 ///
 /// The reference reports `Cannot redeclare block-scoped variable 'Counter'.` when a file declares a
@@ -321,14 +65,11 @@ fn publish_system_modules() {
 /// `declare class` / `declare interface` heads of the SDK's `ets/api/*.d.ts` and
 /// `ets/component/*.d.ts`; when no such files are found the set stays unpublished and the checker
 /// claims nothing.
-pub fn publish_global_declarations() {
+pub(crate) fn read_global_declarations(sdk: &Path) -> Option<std::collections::HashSet<String>> {
     use std::collections::HashSet;
-    let Some(sdk) = crate::sdk::manage::sdk_root() else {
-        return;
-    };
     let mut names: HashSet<String> = HashSet::new();
-    let Ok(entries) = std::fs::read_dir(&sdk) else {
-        return;
+    let Ok(entries) = std::fs::read_dir(sdk) else {
+        return None;
     };
     for entry in entries.flatten() {
         let root = entry.path();
@@ -389,10 +130,7 @@ pub fn publish_global_declarations() {
             }
         }
     }
-    if names.is_empty() {
-        return;
-    }
-    crate::build::stage::ets_checker::set_global_declarations(names);
+    (!names.is_empty()).then_some(names)
 }
 
 /// Members of the primitive types, from the TypeScript standard library the loader ships.
@@ -419,7 +157,13 @@ pub fn publish_resource_names(project_dir: &Path, member: &str) {
     // 资源按 qualifier 分层：`resources/base/element/string.json`。只有文件名是资源名的地方
     // 才取 json 条目里的 `name`，所以整棵树都要走一遍。
     collect_resource_names(&root, &mut names, &mut rawfiles);
-    crate::build::stage::ets_checker::set_resource_names(names, rawfiles);
+    // Member level: one table per module, so it goes to the model by member rather than through
+    // the project-level install (`stage/program.rs`).
+    crate::build::stage::program::publish_resources(
+        project_dir,
+        member,
+        crate::build::stage::program::ResourceNames::from_parts(names, rawfiles),
+    );
 }
 
 fn collect_resource_names(
@@ -495,7 +239,7 @@ fn collect_rawfiles(root: &Path, dir: &Path, out: &mut std::collections::HashSet
 pub fn publish_extend_styles(root: &Path) {
     let mut names: std::collections::HashSet<String> = Default::default();
     collect_extend_styles(root, &mut names);
-    crate::build::stage::ets_checker::set_extend_styles(names);
+    crate::build::stage::program::publish_styles(names);
 }
 
 fn collect_extend_styles(dir: &Path, out: &mut std::collections::HashSet<String>) {
@@ -550,14 +294,11 @@ fn collect_extend_styles(dir: &Path, out: &mut std::collections::HashSet<String>
     }
 }
 
-pub fn publish_dialog_options() {
+pub(crate) fn read_dialog_options(sdk: &Path) -> Option<std::collections::HashSet<String>> {
     use std::collections::HashSet;
-    let Some(sdk) = crate::sdk::manage::sdk_root() else {
-        return;
-    };
     let mut names: HashSet<String> = HashSet::new();
-    let Ok(entries) = std::fs::read_dir(&sdk) else {
-        return;
+    let Ok(entries) = std::fs::read_dir(sdk) else {
+        return None;
     };
     for entry in entries.flatten() {
         for base in [
@@ -590,9 +331,7 @@ pub fn publish_dialog_options() {
             }
         }
     }
-    if !names.is_empty() {
-        crate::build::stage::ets_checker::set_dialog_options(names);
-    }
+    (!names.is_empty()).then_some(names)
 }
 
 /// Every `interface Name { … }` in one standard-library file, name paired with its body text.
@@ -665,14 +404,13 @@ fn standard_library_members(body: &str) -> Vec<String> {
     out
 }
 
-pub fn publish_primitive_members() {
+pub(crate) fn read_primitive_members(
+    sdk: &Path,
+) -> Option<std::collections::HashMap<String, std::collections::HashSet<String>>> {
     use std::collections::{HashMap, HashSet};
-    let Some(sdk) = crate::sdk::manage::sdk_root() else {
-        return;
-    };
     let mut members: HashMap<String, HashSet<String>> = HashMap::new();
-    let Ok(entries) = std::fs::read_dir(&sdk) else {
-        return;
+    let Ok(entries) = std::fs::read_dir(sdk) else {
+        return None;
     };
     for entry in entries.flatten() {
         let root = entry.path();
@@ -716,10 +454,7 @@ pub fn publish_primitive_members() {
             }
         }
     }
-    if members.is_empty() {
-        return;
-    }
-    crate::build::stage::ets_checker::set_primitive_members(members);
+    (!members.is_empty()).then_some(members)
 }
 
 /// Reads the ArkUI attribute names the reference accepts, for the component attribute check.
@@ -731,14 +466,13 @@ pub fn publish_primitive_members() {
 /// The components the SDK declares outside the ArkUI component metadata: `@Component struct`s under
 /// `hms/ets/api/*.d.ets` (`external_component_map`). Each carries its non-method members with the
 /// type text the reference prints, so a parameter literal can be judged against it.
-pub fn publish_external_components() {
+pub(crate) fn read_external_components(
+    sdk: &Path,
+) -> Option<crate::build::stage::ets_checker::ExternalMembers> {
     use std::collections::HashMap;
-    let Some(sdk) = crate::sdk::manage::sdk_root() else {
-        return;
-    };
     let mut table: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    let Ok(entries) = std::fs::read_dir(&sdk) else {
-        return;
+    let Ok(entries) = std::fs::read_dir(sdk) else {
+        return None;
     };
     for entry in entries.flatten() {
         for base in [
@@ -763,9 +497,7 @@ pub fn publish_external_components() {
             }
         }
     }
-    if !table.is_empty() {
-        crate::build::stage::ets_checker::set_external_components(table);
-    }
+    (!table.is_empty()).then_some(table)
 }
 
 /// Every `@Component … struct Name { … }` in one declaration file, with its non-method members.
@@ -850,21 +582,330 @@ fn struct_member(line: &str) -> Option<(String, String)> {
     Some((name.to_string(), spelling))
 }
 
-pub fn publish_component_attributes() {
-    use std::collections::{HashMap, HashSet};
-    let Some(sdk) = crate::sdk::manage::sdk_root() else {
-        return;
+/// 组件 json 里 `systemApi` 的**真值**，按 JS 的真值表判。
+///
+/// 参考实现写的是 `COMPONENT_MAP[e].systemApi && …`，不是「有没有这个键」：`component3d.json`
+/// 明写 `"systemApi": false`，照键判会把 `environment` / `renderWidth` 这些普通属性名也豁免掉。
+fn systemapi_component(value: &serde_json::Value) -> bool {
+    match value.get("systemApi") {
+        Some(serde_json::Value::Bool(found)) => *found,
+        Some(serde_json::Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
+        Some(serde_json::Value::String(text)) => !text.is_empty(),
+        Some(serde_json::Value::Array(items)) => !items.is_empty(),
+        Some(serde_json::Value::Object(map)) => !map.is_empty(),
+        _ => false,
+    }
+}
+
+/// `component/*.d.ts` 里一个 `declare class` 的解析结果：基类名、类体第一层声明的成员名。
+type Declarations =
+    std::collections::HashMap<String, (Option<String>, std::collections::HashSet<String>)>;
+
+fn is_ident_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$'
+}
+
+fn is_ident_continue(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
+}
+
+/// 一个类体（不含外层花括号）里**第一层**声明的成员名。
+///
+/// 认的是「名字后面跟着 `(`」，不按行切：签名可以跨行（`web.d.ts` 的 `onInterceptRequest`
+/// 是一行，别处有把参数写进下一行的），按行切会把名字与括号分开、整条漏掉。只看第一层：
+/// `someMethod(options: { nested(x: number): void })` 里的 `nested` 是参数类型的成员，不是
+/// 组件属性，收进来会让判据凭空变宽。
+fn class_members(body: &str) -> std::collections::HashSet<String> {
+    const MODIFIERS: [&str; 9] = [
+        "public",
+        "private",
+        "protected",
+        "readonly",
+        "static",
+        "abstract",
+        "declare",
+        "get",
+        "set",
+    ];
+    let bytes = body.as_bytes();
+    let mut members = std::collections::HashSet::new();
+    let mut depth = 0usize;
+    let mut member_start = true;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'{' {
+            depth += 1;
+            member_start = false;
+            index += 1;
+            continue;
+        }
+        if byte == b'}' {
+            depth = depth.saturating_sub(1);
+            member_start = depth == 0;
+            index += 1;
+            continue;
+        }
+        if depth > 0 {
+            index += 1;
+            continue;
+        }
+        if byte == b';' {
+            member_start = true;
+            index += 1;
+            continue;
+        }
+        if !member_start || !is_ident_start(byte) {
+            if !byte.is_ascii_whitespace() {
+                member_start = false;
+            }
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && is_ident_continue(bytes[index]) {
+            index += 1;
+        }
+        let name = &body[start..index];
+        // 名字与 `(` 之间可以夹 `?`（可选成员）和类型参数列表（`foo<T>(…)`）。
+        let mut probe = index;
+        loop {
+            while probe < bytes.len() && bytes[probe].is_ascii_whitespace() {
+                probe += 1;
+            }
+            match bytes.get(probe) {
+                Some(b'?') => probe += 1,
+                Some(b'<') => {
+                    let mut angle = 0i32;
+                    while probe < bytes.len() {
+                        match bytes[probe] {
+                            b'<' => angle += 1,
+                            b'>' if bytes.get(probe.saturating_sub(1)) != Some(&b'=') => {
+                                angle -= 1;
+                                if angle == 0 {
+                                    probe += 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        probe += 1;
+                    }
+                }
+                _ => break,
+            }
+        }
+        if bytes.get(probe) == Some(&b'(') {
+            members.insert(name.to_string());
+            member_start = false;
+            index = probe;
+            continue;
+        }
+        // 修饰符后面的真名另起一轮；其余形态（`id?: string;`、函数类型的字段）不是成员名。
+        member_start = MODIFIERS.contains(&name);
+    }
+    members
+}
+
+/// `<dir>/*.d.ts` 里每个 `declare class <Name>[<泛型>] extends <Base>[<…>] { … }`，收成
+/// 「类名 → (基类, 类体第一层成员)」。
+///
+/// 三种头部都要认：不带泛型（`declare class WebAttribute extends CommonMethod<WebAttribute>`）、
+/// 带泛型（`declare class ProgressAttribute<Type extends keyof ProgressStyleMap = …> extends
+/// CommonMethod<…>` —— 泛型夹在名字与 `extends` 之间，`<…>` 里的 `extends` 不是基类）、以及
+/// `implements`。
+fn collect_declarations(dir: &std::path::Path) -> Declarations {
+    const DECLARE: &str = "declare class ";
+    let mut declarations = Declarations::new();
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return declarations;
     };
+    for file in files.flatten() {
+        let path = file.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if !name.ends_with(".d.ts") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        // 注释先整段抹掉：JSDoc 里的花括号（`{@link …}`）会让「数花括号找类体」错位，注释里
+        // 的散文也会被当成成员名。
+        let text = crate::build::lex::without_comments(&text);
+        let bytes = text.as_bytes();
+        let mut search = 0usize;
+        while let Some(at) = text[search..].find(DECLARE) {
+            let head = search + at + DECLARE.len();
+            let mut cursor = head;
+            while cursor < bytes.len() && is_ident_continue(bytes[cursor]) {
+                cursor += 1;
+            }
+            if cursor == head {
+                search = head;
+                continue;
+            }
+            let mut brace = cursor;
+            let mut angle = 0i32;
+            let mut base: Option<String> = None;
+            while brace < bytes.len() {
+                match bytes[brace] {
+                    b'<' => angle += 1,
+                    b'>' => {
+                        if angle > 0 && bytes.get(brace.saturating_sub(1)) != Some(&b'=') {
+                            angle -= 1;
+                        }
+                    }
+                    b'{' if angle == 0 => break,
+                    b'e' if angle == 0 && bytes[brace..].starts_with(b"extends ") => {
+                        let mut from = brace + "extends ".len();
+                        while from < bytes.len() && bytes[from].is_ascii_whitespace() {
+                            from += 1;
+                        }
+                        let mut to = from;
+                        while to < bytes.len() && is_ident_continue(bytes[to]) {
+                            to += 1;
+                        }
+                        if to > from {
+                            base = Some(text[from..to].to_string());
+                            brace = to;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+                brace += 1;
+            }
+            let class = text[head..cursor].to_string();
+            // 下一个声明从头找：类体判错（注释已抹掉，理论上不会）也不会吞掉后面的类。
+            search = cursor;
+            if brace >= bytes.len() {
+                continue;
+            }
+            let body_start = brace + 1;
+            let mut depth = 1usize;
+            let mut body_end = body_start;
+            while body_end < bytes.len() {
+                match bytes[body_end] {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                body_end += 1;
+            }
+            let members = class_members(&text[body_start..body_end.min(bytes.len())]);
+            let entry = declarations
+                .entry(class)
+                .or_insert((base, std::collections::HashSet::new()));
+            entry.1.extend(members);
+        }
+    }
+    declarations
+}
+
+/// 一个组件的属性集合：`<Name>Attribute` 优先，其次 `<Name>`（`PageTransitionEnter` 这类不带
+/// `Attribute` 后缀的声明），再把基类链上的成员并进来 —— `declare class ListAttribute extends
+/// ScrollableCommonMethod<ListAttribute>`，`onWillScroll` / `flingSpeedLimit` 这些只在
+/// `ScrollableCommonMethod` 上。
+///
+/// `None` 表示 SDK 里**没有**这个组件的声明类：`ArcList`、`HdsTabs`、`LocationButton`、
+/// `PageTransitionEnter` 等 52 个（`components/*.json` 有、`component/*.d.ts` 里连名字都不
+/// 出现），它们的属性名只有摘要 JSON 可依。
+fn declared_attributes(
+    name: &str,
+    declarations: &Declarations,
+) -> Option<std::collections::HashSet<String>> {
+    let mut current = if declarations.contains_key(&format!("{name}Attribute")) {
+        format!("{name}Attribute")
+    } else if declarations.contains_key(name) {
+        name.to_string()
+    } else {
+        return None;
+    };
+    let mut members = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        if !seen.insert(current.clone()) {
+            break;
+        }
+        let Some((base, own)) = declarations.get(&current) else {
+            break;
+        };
+        members.extend(own.iter().cloned());
+        let Some(base) = base else {
+            break;
+        };
+        current = base.clone();
+    }
+    Some(members)
+}
+
+pub(crate) fn read_component_attributes(
+    sdk: &Path,
+) -> (
+    Option<crate::build::stage::ets_checker::ComponentTables>,
+    crate::build::stage::program::ComponentStyleNames,
+) {
+    use std::collections::{HashMap, HashSet};
     let mut attributes: HashMap<String, HashSet<String>> = HashMap::new();
+    // `components/*.json` 的 `attrs`：每个组件一份**摘要**，与声明文件不全等（`web.json` 55 个
+    // 名字，`WebAttribute` 164 个）。它仍然要留着，见下面属性表那段的第 3、4 条。
+    let mut json_attrs: HashMap<String, HashSet<String>> = HashMap::new();
+    // `component/*.d.ts` 的全部 `declare class`，属性表的真正来源。
+    let mut declarations = Declarations::new();
     let mut parents: HashMap<String, Vec<String>> = HashMap::new();
     let mut children: HashMap<String, Vec<String>> = HashMap::new();
     let mut common: HashSet<String> = HashSet::new();
-    let Ok(entries) = std::fs::read_dir(&sdk) else {
-        return;
+    // `components/common_attrs.json` 的 `attrs`：参考侧 `COMMON_ATTRS`（210 个名字）。它与上面
+    // `common.d.ts` 的 `CommonMethod`（214 个）**不是**一张表：16 个只有 JSON 有、20 个只有声明有。
+    // 两套都留着 —— `10505001` 判据是声明，`10905228`/`10905360` 判据是这一套（见属性表那段第 5 条）。
+    let mut common_json: HashSet<String> = HashSet::new();
+    // 有 `attrs` 键的组件（`"attrs": []` 也算有）：`validate_ui_syntax.js::checkComponentAttrs`
+    // 的第一层是 `!(!COMPONENT_MAP[e] || !COMPONENT_MAP[e].attrs)`，没有这个键的组件连公共属性
+    // 都不认，所以「空集」和「没有这个键」必须分开记。
+    let mut has_attrs_key: HashSet<String> = HashSet::new();
+    // `COMPONENT_SYSTEMAPI_NAMES`（`component_map.js`）：`systemApi` 为真的那些组件的属性名
+    // 并集。`validateStruct` 拿它做豁免 —— 内建属性同名检查是
+    // `BUILDIN_STYLE_NAMES.has(t) && !COMPONENT_SYSTEMAPI_NAMES.has(t)` —— 所以只藏在系统
+    // API 后面的组件，会把自己的属性名让给用户 struct。
+    let mut systemapi: HashSet<String> = HashSet::new();
+    // `WHITELISTNEW` (`external_component_map.js`): every component file is `require`d and
+    // the one carrying `extWhiteList` assigns it — `Array.from(new Set(t.extWhiteList ||
+    // []))`, so the last file with the key wins and duplicates are dropped.
+    let mut ext_white_list: Vec<String> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(sdk) else {
+        return (
+            None,
+            crate::build::stage::program::ComponentStyleNames::default(),
+        );
     };
     for entry in entries.flatten() {
         let root = entry.path();
-        for base in [root.join("ets"), root.join("openharmony/ets")] {
+        // Three roots, not two: the HMS one is where the external (Hds) components live.
+        // hvigor pushes `sdkInfo.getHmsArkDir()` into `process.env.externalApiPaths` for
+        // every build, and the reference resolves each entry to
+        // `<entry>/build-tools/ets-loader/components` — so on a DevEco SDK the external
+        // component map and `EXT_WHITE_LIST` come from `hms`, never from
+        // `openharmony`. An SDK without `hms/ets/build-tools` (the one hvolt installs)
+        // resolves nothing here and the tables keep the 146 OpenHarmony components.
+        for base in [
+            root.join("ets"),
+            root.join("openharmony/ets"),
+            root.join("hms/ets"),
+        ] {
+            for (class, (parent, members)) in collect_declarations(&base.join("component")) {
+                let entry = declarations
+                    .entry(class)
+                    .or_insert((parent, HashSet::new()));
+                entry.1.extend(members);
+            }
             let components = base.join("build-tools/ets-loader/components");
             if let Ok(files) = std::fs::read_dir(&components) {
                 for file in files.flatten() {
@@ -874,7 +915,27 @@ pub fn publish_component_attributes() {
                     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                         continue;
                     };
+                    if let Some(list) = value.get("extWhiteList").and_then(|list| list.as_array()) {
+                        ext_white_list.clear();
+                        for declared in list.iter().filter_map(|entry| entry.as_str()) {
+                            if !ext_white_list.iter().any(|seen| seen == declared) {
+                                ext_white_list.push(declared.to_string());
+                            }
+                        }
+                    }
+                    let attrs: Vec<&str> = value
+                        .get("attrs")
+                        .and_then(|attrs| attrs.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|attribute| attribute.as_str())
+                        .collect();
+                    // `components/common_attrs.json` 是唯一没有 `name` 的那个文件：它的 `attrs`
+                    // 就是参考侧的 `COMMON_ATTRS`。别的没有 `name` 的文件照旧跳过。
                     let Some(name) = value.get("name").and_then(|name| name.as_str()) else {
+                        for attribute in attrs {
+                            common_json.insert(attribute.to_string());
+                        }
                         continue;
                     };
                     if let Some(list) = value.get("children").and_then(|list| list.as_array()) {
@@ -894,19 +955,32 @@ pub fn publish_component_attributes() {
                             .map(|parent| parent.to_string())
                             .collect();
                         if !allowed.is_empty() {
-                            parents.insert(name.to_string(), allowed);
+                            // A name both roots declare keeps both lists: the reference
+                            // merges them (`addExternalComponents` unions `parents`), and
+                            // `TabContent` is exactly that case — `Tabs` from the
+                            // OpenHarmony root, `HdsTabs` from the HMS one.
+                            let merged = parents.entry(name.to_string()).or_default();
+                            for parent in allowed {
+                                if !merged.contains(&parent) {
+                                    merged.push(parent);
+                                }
+                            }
                         }
                     }
-                    let set = attributes.entry(name.to_string()).or_default();
-                    for attribute in value
-                        .get("attrs")
-                        .and_then(|attrs| attrs.as_array())
-                        .into_iter()
-                        .flatten()
-                    {
-                        if let Some(attribute) = attribute.as_str() {
-                            set.insert(attribute.to_string());
+                    // `COMPONENT_MAP[e].attrs && COMPONENT_MAP[e].attrs.length && …`：属性表为空的
+                    // 组件（`Screen`、`RootScene`、`WindowScene`）一个名字都不让，哪怕它
+                    // `systemApi` 为真。
+                    if !attrs.is_empty() && systemapi_component(&value) {
+                        for attribute in &attrs {
+                            systemapi.insert((*attribute).to_string());
                         }
+                    }
+                    if value.get("attrs").is_some_and(serde_json::Value::is_array) {
+                        has_attrs_key.insert(name.to_string());
+                    }
+                    let set = json_attrs.entry(name.to_string()).or_default();
+                    for attribute in attrs {
+                        set.insert(attribute.to_string());
                     }
                 }
             }
@@ -929,12 +1003,71 @@ pub fn publish_component_attributes() {
             }
         }
     }
-    if attributes.is_empty() || common.is_empty() {
-        return;
+    // ---- 属性表 ---------------------------------------------------------------------------
+    //
+    // `10505001 Property 'x' does not exist on type '<C>Attribute'.` 的判据是**声明文件**，
+    // 不是 `components/*.json` 的 `attrs` 摘要：
+    //
+    // 1. 消息本身就是 TypeScript 的 2339（`ets-loader/node_modules/typescript/lib/typescript.js`
+    //    里 `Property_0_does_not_exist_on_type_1_2339` 的原文），SDK 的 `ets_checker.js` 把 TS
+    //    诊断原样打印（`printErrorCode` 的 TSC 分支）。
+    // 2. 用 SDK 自带的那份 typescript（4.9.5）对 `component/index-full.d.ts`（138 条
+    //    `/// <reference>`）做类型检查，取到的诊断是：`onInterceptRequest` 无诊断（`web.json`
+    //    的 55 个名字里没有它，`web.d.ts:6612` 有它）；而 `webDebuggingAccess`、
+    //    `DatePicker.useMilitaryTime`、`Counter.onStateChange`、`Gauge.labelConfig`、
+    //    `Navigation.menuCount`、`List.onScrollBegin`、`Scroll.onScrollBegin` 全部 2339 ——
+    //    这些名字在 `components/*.json` 的 `attrs` 里**有**、声明里没有。所以「attrs ∪ 声明」
+    //    会继续放过这 56 个名字（18 个组件），与参考侧不符：属性集合以声明为准。
+    // 3. JSON 的 `attrs` 在参考侧另有用途，所以字段照旧读：`component_map.js` 把它并进
+    //    `BUILDIN_STYLE_NAMES`（`10905228` 的判据）与 `COMPONENT_SYSTEMAPI_NAMES`，
+    //    `validate_ui_syntax.js::checkComponentAttrs`（`10905360` 的判据）读的也是这个集合。
+    //    P2 起这**两套判据分开发出**：声明侧只服务 `10505001`（`set_component_attributes`），
+    //    JSON 侧服务 `10905228`/`10905360`（`set_builtin_style_tables`）。拆开之前它们混用
+    //    同一张声明侧表，偏差是**双向**的，不是「只会少报」：`10905228` 的全局集合窄 56 个
+    //    名字、宽 208 个；`10905360` 的逐组件判据宽 3487 对、窄 2807 对
+    //    （`P2-SPLIT-ANALYSIS.md` §1.3 / §1.5 / §4）。
+    // 4. 声明里没有这个组件（`ArcList`、`HdsTabs`、`LocationButton` 等 52 个）时保留 JSON 的
+    //    `attrs`：`component_accepts` 对「表里有这个组件、集合为空」返回 `Some(false)`，空集
+    //    会把它们的**每一个**属性名都判成缺失。
+    // 5. 两套 `common` 不要混：这里的 `common` 来自 `common.d.ts` 的 `CommonMethod`（214 个），
+    //    参考侧的 `COMMON_ATTRS` 来自 `components/common_attrs.json`（210 个，16 缺 / 20 多），
+    //    上面读进 `common_json` 的那份才是 `10905360` 的判据；并把 `has_attrs_key` 一起交出去
+    //    —— JSON 里没有 `attrs` 键的 9 个组件，参考侧连公共表都不认。合起来会让 `10505001`
+    //    立刻变宽（16 个不存在的名字被放过），所以两边分开存、分开查。
+    for (name, attrs) in &json_attrs {
+        let set = attributes.entry(name.clone()).or_default();
+        match declared_attributes(name, &declarations) {
+            Some(members) => set.extend(members),
+            None => set.extend(attrs.iter().cloned()),
+        }
     }
-    crate::build::stage::ets_checker::set_component_attributes(
-        attributes, common, parents, children,
-    );
+    // `EXT_WHITE_LIST` is what decides whether the Hds nav components take the
+    // `processTabAndNav` treatment; an SDK with no HMS components directory publishes an
+    // empty list, and every consumer falls back to the two built-ins (`pre_define.rs`).
+    // ADR §6.3: it belongs to the JSON side, so it travels with `json_attrs` and is published
+    // by `ProgramModel::install` whether or not the declaration table came out non-empty.
+    // The JSON side as a whole (this list included) now travels that way: `json_attrs`,
+    // `has_attrs_key` and `common_json` go into `ComponentStyleNames`, which `install` hands to
+    // the checker as its own table — never merged into the declarations above.
+    let tables = if attributes.is_empty() || common.is_empty() {
+        None
+    } else {
+        Some(
+            crate::build::stage::ets_checker::ComponentTables::from_parts(
+                attributes, common, parents, children,
+            ),
+        )
+    };
+    (
+        tables,
+        crate::build::stage::program::ComponentStyleNames::from_json(
+            json_attrs,
+            has_attrs_key,
+            common_json,
+            systemapi,
+            ext_white_list,
+        ),
+    )
 }
 
 /// Top-level names a declaration file introduces, or `None` when it re-exports everything
@@ -943,7 +1076,7 @@ pub fn publish_component_attributes() {
 ///
 /// `declared_names` also counts `interface`/`type`, which live in the type space only; a member
 /// read on the imported namespace finds just these.
-fn declared_value_names(text: &str) -> Option<std::collections::HashSet<String>> {
+pub(crate) fn declared_value_names(text: &str) -> Option<std::collections::HashSet<String>> {
     // `export *` 的模块仍要收本文件自己声明的名字：`@ohos.file.fs` 既有 `export *` 又有
     // `function openSync(…)`、`enum OpenMode`，整份放弃会把它们全判成不存在
     // （`fixtures/configuration-page` 的 1209:21、1210:10）。re-export 来的名字收不到。
@@ -1094,7 +1227,7 @@ fn declared_returns(text: &str) -> Vec<(String, String)> {
     out
 }
 
-fn declared_names(text: &str) -> Option<std::collections::HashSet<String>> {
+pub(crate) fn declared_names(text: &str) -> Option<std::collections::HashSet<String>> {
     if text.contains("export *") {
         return None;
     }
@@ -1150,6 +1283,14 @@ fn declared_names(text: &str) -> Option<std::collections::HashSet<String>> {
     Some(names)
 }
 
+/// Resolve the SDK's `kit_configs` directory (the ets-loader kit table es2abc
+/// imports by `@ohos:`). DevEco-style roots carry `ets/...` directly; hvolt
+/// downloads land under `openharmony/ets/...`.
+/// Every `kit_configs` directory in the SDK, not just the first one found.
+///
+/// An SDK ships two: the OpenHarmony one and the HMS one. Some kits exist in only one of
+/// them (`@kit.DeskTopExtensionKit` is HMS-only), so picking a single directory silently
+/// drops those kits and leaves their imports unresolvable on the device.
 pub fn sdk_kit_configs() -> Result<Vec<PathBuf>, String> {
     let sdk = crate::sdk::manage::sdk_root().ok_or_else(|| "no SDK root resolved".to_string())?;
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -1251,12 +1392,111 @@ pub struct AbcPackage<'a> {
     pub compile_context_info: Option<&'a Path>,
 }
 
+/// The card (widget) pages of the module being built — the reference's `projectConfig.cardObj`.
+///
+/// The reference fills that map while it loads the project (`main.js::readCardForm`, reached
+/// from `loadEntryObj -> setCardPages -> readCardResource`): a `module.json5`
+/// `extensionAbilities[].metadata[].resource` names a `$profile:<name>`, that `<name>.json`
+/// carries the widget definitions, and every definition with `type === "eTS"` or
+/// `uiSyntax === "arkts"` whose source exists contributes
+/// `cardObj[path.resolve(projectPath, "..", form.src + ".ets")] =
+/// sourcePath.replace(/^\.\//, "")` — that is the widget source without its `.ets` and
+/// without its `./` — with `projectPath` the module's `ets` source root. The value is
+/// what the entry function emits as its card string literal
+/// (`addCardStringliteral`: `<bundle>/<module>/<value>`).
+///
+/// hvolt carries the same table as `[[module.forms]]` (`support/config.rs::FormDef`, filled by
+/// `project::import::form_defs` out of `form_config.json`) and names a file the same way
+/// (`ets/<page>.ets`, relative to `src/main`, which is what `check_types` hands the checker), so
+/// [`publish_card_pages`] keys the table by the form's `src` with `./` and the separator
+/// normalised and the `.ets` kept (that is the page the checker names), and stores the
+/// reference's value for that same form.
+///
+/// The table is replaced per module, not accumulated: the keys are module-relative, so two
+/// modules that both carry `ets/pages/Index.ets` would otherwise collide, and the checker walks
+/// one module's files at a time.
+///
+/// Nothing reads it yet: the codes it gates (`10905215`, `10905216`, `10906218`) are read by
+/// `process_ui_syntax::diagnostics::ProjectSwitches::card`, whose per-file resolver is that
+/// module's `for_file` — wiring it is a change in `src/build/stage/ets_checker.rs`, which
+/// another agent owns. Publishing changes no artifact.
+static CARD_PAGES: std::sync::OnceLock<
+    std::sync::RwLock<std::collections::BTreeMap<String, String>>,
+> = std::sync::OnceLock::new();
+
+fn card_pages() -> &'static std::sync::RwLock<std::collections::BTreeMap<String, String>> {
+    CARD_PAGES.get_or_init(|| std::sync::RwLock::new(std::collections::BTreeMap::new()))
+}
+
+/// The key both sides use: `src/main`-relative, `/`-separated, no `./`.
+fn card_page_key(page: &str) -> String {
+    page.replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string()
+}
+
+/// Publish one module's card pages from its `[[module.forms]]`.
+///
+/// `module_dir` is the module's `ets` source root — the same directory the loop below stages
+/// its files from — so a form's `src` resolves against its parent the way the reference's
+/// `path.resolve(projectPath, "..", form.src + ".ets")` does; the existence check below names
+/// the second root a hvolt tree may use.
+pub(crate) fn publish_card_pages(module_dir: &Path, forms: &[crate::support::config::FormDef]) {
+    let Ok(mut table) = card_pages().write() else {
+        return;
+    };
+    table.clear();
+    for form in forms {
+        // `type === "eTS" || uiSyntax === "arkts"`; hvolt's `FormDef` has no `type` (the import
+        // defaults `uiSyntax` to `arkts`), so the second half is the whole filter.
+        if form.ui_syntax != "arkts" {
+            continue;
+        }
+        let mut source = form.src.trim_start_matches("./").to_string();
+        if !source.ends_with(".ets") {
+            source.push_str(".ets");
+        }
+        // `readCardForm` keeps a card only when the `.ets` it resolves exists
+        // (`fs.existsSync(cardPath)`). The reference resolves it against the parent of its
+        // `ets` root (`<module>/src/main/ets` -> `<module>/src/main/<src>`); a hvolt tree keeps
+        // the ETS root at the module directory itself, where the same `src` names
+        // `<module>/<src>`. Both candidates are tried so a card is not dropped over the layout.
+        let reference_path = module_dir.join("..").join(&source);
+        let module_path = module_dir.join(source.strip_prefix("ets/").unwrap_or(&source));
+        if !reference_path.is_file() && !module_path.is_file() {
+            continue;
+        }
+        // The reference stores `sourcePath.replace(/^\.\//, "")`: the page without its
+        // extension, which is the tail of the card string literal.
+        let card = source.strip_suffix(".ets").unwrap_or(&source).to_string();
+        table.insert(card_page_key(&source), card);
+    }
+}
+
+/// `projectConfig.cardObj[file]` for one file: the value the reference stores (the widget
+/// source without its `.ets` and its `./`).
+///
+/// The caller is `process_ui_syntax::diagnostics::ProjectSwitches::for_file`, whose per-file
+/// hook is the build's console path; until that is wired this stays unread, hence the
+/// `allow(dead_code)` and its counterpart on the diagnostics module.
+#[allow(dead_code)]
+pub(crate) fn card_page(file: &str) -> Option<String> {
+    let table = card_pages().read().ok()?;
+    table.get(&card_page_key(file)).cloned()
+}
+
 pub fn assemble(
     modules: &[StageModule<'_>],
     ts_root: &Path,
     out_abc: &Path,
     opts: &AssembleOptions<'_>,
 ) -> Result<std::path::PathBuf, String> {
+    // `compile-ets` / `assemble-ets` enter here instead of `deps::pipeline`, so the project's
+    // bundle name is published from the one place every entry reaches; the transpiler appends
+    // it to `XComponent.create` as `<bundle>/<module>` (process_component_build.rs, measured on
+    // fixtures/probe-xcomp-*).
+    crate::build::stage::process_component_build::set_project_bundle(opts.bundle);
     let names: Vec<String> = modules.iter().map(|m| m.name.to_string()).collect();
     let entry_module = modules.first().map(|m| m.name).unwrap_or("");
     let packages = [AbcPackage {
@@ -1296,12 +1536,10 @@ pub fn assemble_packages(
         debug,
     } = *opts;
     let kits = load_kit_configs(kit_configs_dir).unwrap_or_default();
-    publish_system_modules();
-    publish_component_attributes();
-    publish_external_components();
-    publish_primitive_members();
-    publish_dialog_options();
-    publish_global_declarations();
+    // Every table the installed SDK decides, read once and handed to the checker from one
+    // place (`stage/program.rs`, ADR `ProgramModel`). These six publishes used to run here,
+    // each filling one `thread_local` on its own.
+    crate::build::stage::program::ProgramModel::build().install();
     // `$r('app.<kind>.<name>')` has to become the object literal the runtime expects: left
     // as a call it resolves against the system table only, and an app resource comes back as
     // an invalid id (`getStringSync` → 401).
@@ -1618,6 +1856,15 @@ pub fn assemble_packages(
     for (module_index, (m, files, staged_at)) in staged.iter().enumerate() {
         let module = m.name;
         let ets_dir = m.dir;
+        // `projectConfig.cardObj`. The reference collects the module's card pages while it loads
+        // the project (`main.js::readCardForm`), and the card codes `process_ui_syntax` raises
+        // gate on that map per file. hvolt carries the same table as `[[module.forms]]`, read
+        // back here with the same reader the pipeline stages the module with — widening
+        // `StageModule` for it would touch its two constructors instead.
+        match crate::build::deps::routes::module_config(m.dir) {
+            Ok(config) => publish_card_pages(m.dir, &config.module.forms),
+            Err(_) => publish_card_pages(m.dir, &[]),
+        }
         let _ = (bundle, m.entry_file);
         for f in files {
             let source_rel = f
@@ -1631,11 +1878,84 @@ pub fn assemble_packages(
                 .unwrap_or(source_rel);
             // The staged tree keeps the module root followed by the source path; the addressable
             // record name adds the module source root in one place (`abc_compile::module_path`).
-            let dest = ts_root.join(module).join(rel).with_extension("ts");
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-            }
+            // Two reference rewrites of this staged text have no input on either side of this
+            // build, so the write below is always the reference's debug form.
+            //
+            // Release obfuscation — `process_module_files.js` `writeFileSyncByNode`
+            // (`ets-loader/lib/process_module_files.js:1:760`): the staged file is written
+            // plainly when `isDebug(mergeConfig)` (`…:1:1637`), i.e. when
+            // `mergeConfig.buildMode === "debug"` (`fast_build/ark_compiler/utils.js:1:2649`
+            // against `common/ark_define.js:1:5262`), and through
+            // `ark_utils.writeObfuscatedSourceCode` (`ark_utils.js:1:14227`) otherwise: that
+            // writes arkguard's text back over the same path (moving it when
+            // `enableFileNameObfuscation` is on), writes the text as is under
+            // `compileTool === "rollup"` with no obfuscator (`ark_utils.js:1:22523`), and
+            // falls to terser's `writeMinimizedSourceCode` (`ark_utils.js:1:18584`) outside
+            // rollup. hvigor only resolves an obfuscator for a build that is not
+            // `debuggable`: `tasks/abstract-ark-compile.js:1:25189` returns early with
+            // "Obfuscation is only enabled in release mode.", and otherwise reads
+            // `buildOption.arkOptions.obfuscation` → `ruleOptions.enable` plus the
+            // `ruleOptions.files` / `consumerFiles` the module's build-profile.json5 names (a
+            // missing file is OBFUSCATION_FILE_LOST). A non-debug build is the `release`
+            // build option — `release:{debuggable:!1}` in `build-option-util.js:1:657`, picked
+            // by `build-mode-manager.js:1:9868`. So the one gate that would have to flip is
+            // `mergeConfig.buildMode`, fed from `getBuildMode()`
+            // (`tasks/abstract/abstract-compile-node.js:1:17868`); hvolt builds only debug —
+            // both `AssembleOptions` are constructed with `build_mode: "debug"`
+            // (`deps/pipeline.rs`, `cli/build.rs`), so is `artifacts/assemble_hap.rs`'s local,
+            // and `hvolt.toml` has no key for another mode (`support/config.rs`; the only
+            // `--build-mode` flag is `render-module-json`'s, which renders JSON and builds
+            // nothing) — and no fixture enables `module.obfuscation`, which only
+            // `project::import` reads, to copy `obfuscation-rules.txt`. This write is
+            // therefore always `writeFileSyncCaseAware`.
+            //
+            // `globalThis.exports.default` — `result_process.js:1:1087` runs only when
+            // `projectConfig.compileMode === JSBUNDLE` and the file is an ability entry
+            // (`abilityEntryFile` ∪ `projectAbilityPath` ∪ `testRunnerFile`), replacing the
+            // first `exports.default`. The loader reads `compileMode` from the build info
+            // hvigor hands it (`main.js:1055`-`1058`: `buildJsonInfo.compileMode`; only
+            // `main.js:95`'s fallback defaults to `jsbundle`), i.e. `loader.json`'s
+            // `compileMode` (`tasks/generate-loader-json.js:1:20682`) — and `module.json`
+            // carries the same derived value (`tasks/process-profile.js:1:8464`). That value
+            // is `jsbundle` only for the FA project model or compile API < 9, `esmodule`
+            // otherwise (`model/module/core-module-model-impl.js:1:7448`, through
+            // `tasks/task/ohos-hap-task.js:1:253`). hvolt models only the stage form and emits
+            // `module.json` `compileMode = "esmodule"` (`artifacts/module_json.rs`), so this
+            // branch has no input on either side.
+            // The reference names the file by the half of `getShouldEmitJs` that wrote it, and
+            // that name is what es2abc stores. Which half registers the module decides the writer
+            // and with it the extension:
+            //
+            // - false — the transform prints the tree back (`printSourceFile`) and `processKitImport`,
+            //   which runs in both halves, registers the **transformed AST**:
+            //   `ModuleSourceFile.newSourceFile(l, s, f, …)` with
+            //   `s = ts.visitEachChild(getTypeExportImportAndConstEnumTransformer(a)(e), p, a)`.
+            //   `ModuleSourceFile.writeSourceFile` keys on that (`this.isSourceNode && …`) and
+            //   calls `process_module_files.writeFileSyncByNode`, which writes the text at the
+            //   path `genTemporaryPath` took from the source, translating only the extension
+            //   (`p.endsWith(EXTNAME_ETS) && (p = p.replace(/\.ets$/, EXTNAME_TS))`).
+            // - true — `processKitImport` returns before that registration
+            //   (`if (ts.hasTsNoCheckOrTsIgnoreFlag(e) && !o) { …; return n }`), so the file is
+            //   registered by `transformForModule` with the **emitted text**
+            //   (`ModuleSourceFile.newSourceFile(r, e, a, …)`, `e` a string from `program.emit`),
+            //   `writeSourceFile` then routes it to `writeFileContentToTempDir`, and
+            //   `ark_compiler/utils.writeFileContent` overrides the extension:
+            //   `isSpecifiedExt(id, EXTNAME_JS) || (target = changeFileExtension(target, EXTNAME_JS))`
+            //   — `.js` whatever the source was. That text is TypeScript's JavaScript emit: types
+            //   gone, imports elided, a non-const `enum` downlevelled.
+            //
+            // So the two halves differ in name **and** text, and the name is what es2abc reads: it
+            // picks TypeScript for a `.ts` input and JavaScript for a `.js` one whatever the
+            // filesInfo column claims (`…;ts`) and whatever `--extension` says — measured on the
+            // `@ts-nocheck` probe: the same staged text merges at `pages/helper.ts` and fails at
+            // `pages/helper.js` with `SyntaxError: Unexpected token. [helper.js:1:13]` (`import
+            // type` on line 1). Both halves are reproduced now — the text by
+            // `lower::ets_js_emit::js_half`, the name below — so the record name is the
+            // reference's `…/helper.js`, and 12 of the 16 B that separated this build's two probes
+            // from the reference's come back with it: 232 B before, 244 B after, against the
+            // reference's 248 B. What is left is the shape difference both probes share
+            // (`.language`, the source-map key strings the reference stores in the abc, its
+            // `use strict`).
             // The reference names the file it is lowering once, before it picks a route
             // (`process_ui_syntax.resourceFileName`), and every `{ page, line, col }` object it
             // writes reads that name back. The staging loop is the same boundary here: without
@@ -1654,8 +1974,31 @@ pub fn assemble_packages(
                 module,
                 &source_key(source_rel),
             );
-            let src =
+            let source =
                 std::fs::read_to_string(f).map_err(|e| format!("read {}: {e}", f.display()))?;
+            // A `.visual` beside this page replaces the entry component's `build()` body.
+            // Runs here, before anything reads the source, because the reference splices the
+            // codegen'd ETS into the page text and both the checker and the lowering then read
+            // the spliced form (`stage::process_visual`).
+            let src = visual_pass(f, ets_dir, &source);
+            // The reference names the file by the half of `getShouldEmitJs` that wrote it, and that
+            // name is what es2abc stores: `program.emit` hands its text to
+            // `ark_compiler/utils.writeFileContent`, which renames the file with
+            // `isSpecifiedExt(id, EXTNAME_JS) || (target = changeFileExtension(target, EXTNAME_JS))`,
+            // while every other file is written by `writeFileSyncByNode`, which only translates
+            // `.ets` to `.ts`. `ets_transform::emits_js` is that answer, and it is the same one the
+            // lowering used to pick the text: a `.js` name over TypeScript text merges nowhere, and
+            // a `.ts` name over the JavaScript emit loses the record name.
+            let emits_js = crate::build::ets_transform::emits_js(&src);
+            let dest =
+                ts_root
+                    .join(module)
+                    .join(rel)
+                    .with_extension(if emits_js { "js" } else { "ts" });
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            }
             // Judged on the source the project wrote, not on the lowered text: the diagnostic
             // carries a line and a column the reader resolves against their own file, and
             // lowering moves both (`fixtures/type-error` pins the positions).
@@ -1941,13 +2284,18 @@ pub fn assemble_packages(
             if !profile_needed[module_index] && imports_build_profile(&content, &profile_record) {
                 profile_needed[module_index] = true;
             }
+            // The map names the file the project wrote, so its positions have to resolve in
+            // that file: `source` is the unspliced text, `src` the one the visual pass spliced.
             map_entries.push(source_map_entry(
-                module,
-                m.entry_file,
-                rel,
-                &src,
-                &content,
+                SourceMapFile {
+                    module,
+                    entry_file: m.entry_file,
+                    rel,
+                    source: &source,
+                    content: &content,
+                },
                 is_component,
+                emits_js,
                 &project_builders,
             ));
             if std::env::var("HVOLT_TRACE_WRITE").is_ok()
@@ -2119,7 +2467,8 @@ pub fn assemble_packages(
                 ts_root,
                 es2abc,
                 out_abc: package.out_abc,
-                file_threads: 8,
+                // `gen_merged_abc.js`: `os.cpus().length < 16 ? os.cpus().length : 16`.
+                file_threads: crate::build::compile::abc_compile::default_file_threads(),
                 target_api_version,
                 debug,
                 version,
@@ -2638,19 +2987,62 @@ fn used_packages(
     collect_staged(ts_root, &mut files)?;
     let mut used = std::collections::BTreeSet::new();
     for file in &files {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        for package in packages {
-            let marker = format!("N&&&{}/", package.alias);
-            let bare = format!("from '{}'", package.alias);
-            let bare_double = format!("from \"{}\"", package.alias);
-            if text.contains(&marker) || text.contains(&bare) || text.contains(&bare_double) {
-                used.insert(package.name.clone());
+        mark_imported(file, packages, &mut used);
+    }
+    // A package may import another (`@tencentcloud/cos` imports `@tencentcloud/foundation`
+    // without naming it in its own `oh-package.json5`). The project's sources never mention that
+    // inner import, so a scan of the project alone leaves the inner package unused — staged
+    // nowhere, compiled nowhere — and the device fails with
+    // `cannot find record '&@tencentcloud/foundation/Index&1.0.0'`. Walk the packages already
+    // found until the set stops growing.
+    let mut visited: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    loop {
+        let pending: Vec<String> = used
+            .iter()
+            .filter(|name| !visited.contains(*name))
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            break;
+        }
+        let mut grew = false;
+        for name in pending {
+            visited.insert(name.clone());
+            let Some(package) = packages.iter().find(|p| p.name == name) else {
+                continue;
+            };
+            let mut inner: Vec<std::path::PathBuf> = Vec::new();
+            collect_staged(&package.dir, &mut inner)?;
+            for file in inner {
+                grew |= mark_imported(&file, packages, &mut used);
             }
+        }
+        if !grew {
+            break;
         }
     }
     Ok(used)
+}
+
+/// Records every package `file` imports; answers whether the set grew.
+fn mark_imported(
+    file: &std::path::Path,
+    packages: &[crate::build::deps::npm::Package],
+    used: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    let mut grew = false;
+    for package in packages {
+        let marker = format!("N&&&{}/", package.alias);
+        let bare = format!("from '{}'", package.alias);
+        let bare_double = format!("from \"{}\"", package.alias);
+        if text.contains(&marker) || text.contains(&bare) || text.contains(&bare_double) {
+            grew |= used.insert(package.name.clone());
+        }
+    }
+    grew
 }
 
 fn collect_staged(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
@@ -3243,6 +3635,9 @@ fn source_closure(
             .unwrap_or_else(|| Path::new(""));
         for request in crate::build::ets_transform::value_requests(&text) {
             let Some(next) = resolve_source(root, from, &request) else {
+                if std::env::var("HVOLT_TRACE_MISS").is_ok() {
+                    eprintln!("[closure-miss] from={:?} req={:?}", from, request);
+                }
                 continue;
             };
             if queued.insert(next.clone()) {
@@ -3575,11 +3970,24 @@ fn stage_package(
     // staged/compiled mismatch came back the first time. A post-staging reachability pass would
     // be the shape that does not depend on them, and nothing needs it today.
     if !wanted.is_empty() {
-        let reachable = package_closure(&package.source_root, wanted)?;
+        let mut reachable = package_closure(&package.source_root, wanted)?;
         // A closure that resolves nothing means the specifiers are shaped differently from what
         // this walk understands; keeping the whole tree is the safe side, and the staged count
         // then shows up in the merge as before.
         if !reachable.is_empty() {
+            // The package entry itself is requested as `from '@scope/name'` — an empty path in
+            // `wanted`. The closure walk resolves specifiers inside the package and cannot name
+            // the entry from `""`, so without this the entry file is dropped and the device has
+            // no `&@scope.name/Index&` to resolve even though every internal record exists.
+            if wanted.contains("") {
+                if let Some(entry) = crate::build::deps::npm::entry_file_name(package) {
+                    for file in &files {
+                        if file.file_name().and_then(|name| name.to_str()) == Some(entry.as_str()) {
+                            reachable.insert(file.clone());
+                        }
+                    }
+                }
+            }
             files.retain(|file| reachable.contains(file));
         }
     }
@@ -4770,6 +5178,106 @@ mod tests {
         );
         assert_eq!(out.matches(", this)").count(), 1, "{out}");
     }
+    /// A module's widget definitions become its card pages, keyed the way the checker names a
+    /// file, and only when the `.ets` exists and the form is ArkTS.
+    ///
+    /// The three drops are the reference's three (`main.js::readCardForm`): a form whose
+    /// `uiSyntax` is not `arkts` (hvolt has no `type` field, so that half of the conjunct is the
+    /// import's default), a form whose source file is missing (`fs.existsSync`), and a page the
+    /// module does not declare as a widget at all.
+    #[test]
+    fn a_widget_definition_becomes_a_card_page() {
+        use super::{card_page, publish_card_pages};
+        use crate::support::config::FormDef;
+        let root = std::env::temp_dir().join(format!("hvolt-card-pages-{}", std::process::id()));
+        let ets = root.join("src/main/ets");
+        std::fs::create_dir_all(ets.join("widget/pages")).expect("mkdir");
+        std::fs::write(ets.join("widget/pages/WidgetCard.ets"), "struct Card {}\n").expect("write");
+
+        let form = |name: &str, src: &str, ui_syntax: &str| FormDef {
+            name: name.to_string(),
+            display_name: String::new(),
+            description: String::new(),
+            src: src.to_string(),
+            ui_syntax: ui_syntax.to_string(),
+            window: None,
+            color_mode: "auto".to_string(),
+            is_dynamic: false,
+            is_default: false,
+            update_enabled: false,
+            scheduled_update_time: None,
+            update_duration: None,
+            default_dimension: String::new(),
+            support_dimensions: Vec::new(),
+        };
+        publish_card_pages(
+            &ets,
+            &[
+                form("card", "./ets/widget/pages/WidgetCard.ets", "arkts"),
+                form("gone", "ets/widget/pages/Gone.ets", "arkts"),
+                form("hml", "ets/widget/pages/WidgetCard.ets", "hml"),
+            ],
+        );
+
+        assert_eq!(
+            card_page("ets/widget/pages/WidgetCard.ets").as_deref(),
+            Some("ets/widget/pages/WidgetCard"),
+            "keyed by the page the checker names, valued with the reference's own string"
+        );
+        assert_eq!(
+            card_page("./ets/widget/pages/WidgetCard.ets").as_deref(),
+            Some("ets/widget/pages/WidgetCard"),
+            "the `./` a form_config.json writes is normalised away"
+        );
+        assert!(
+            card_page("ets/pages/Index.ets").is_none(),
+            "a page the module does not declare as a widget is not a card page"
+        );
+
+        // The table is replaced per module, so an empty module leaves no card behind.
+        publish_card_pages(&ets, &[]);
+        assert!(card_page("ets/widget/pages/WidgetCard.ets").is_none());
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    /// A tree whose ETS root *is* the module directory finds the same widget: the check tries
+    /// the module-relative path with the checker's `ets/` prefix dropped as well as the
+    /// reference's parent-of-root one.
+    #[test]
+    fn a_flat_tree_finds_its_widget_source() {
+        use super::{card_page, publish_card_pages};
+        use crate::support::config::FormDef;
+        let root =
+            std::env::temp_dir().join(format!("hvolt-card-pages-flat-{}", std::process::id()));
+        let ets = root.join("src");
+        std::fs::create_dir_all(ets.join("widget/pages")).expect("mkdir");
+        std::fs::write(ets.join("widget/pages/FlatCard.ets"), "struct Card {}\n").expect("write");
+        publish_card_pages(
+            &ets,
+            &[FormDef {
+                name: "card".to_string(),
+                display_name: String::new(),
+                description: String::new(),
+                src: "./ets/widget/pages/FlatCard.ets".to_string(),
+                ui_syntax: "arkts".to_string(),
+                window: None,
+                color_mode: "auto".to_string(),
+                is_dynamic: false,
+                is_default: false,
+                update_enabled: false,
+                scheduled_update_time: None,
+                update_duration: None,
+                default_dimension: String::new(),
+                support_dimensions: Vec::new(),
+            }],
+        );
+        assert_eq!(
+            card_page("ets/widget/pages/FlatCard.ets").as_deref(),
+            Some("ets/widget/pages/FlatCard")
+        );
+        publish_card_pages(&ets, &[]);
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
 }
 
 #[cfg(test)]
@@ -4884,34 +5392,60 @@ mod shared_module_tests {
     }
 }
 
+/// The per-file half of a source-map entry: the module the file belongs to, the name the project
+/// wrote for it, and the two texts the anchors are resolved between.
+///
+/// They are one value because they always travel together, and because `source_map_entry` takes the
+/// two decisions (a component file, a JavaScript emit) beside them: eight loose arguments is what
+/// this crate's lint stops at, and it is right to.
+struct SourceMapFile<'a> {
+    module: &'a str,
+    entry_file: &'a str,
+    rel: &'a std::path::Path,
+    source: &'a str,
+    content: &'a str,
+}
+
 /// The source-map entry for one staged file.
 ///
-/// The path in the key is the module-relative path of the emitted `.ts`: hvolt's own staging is
-/// flat, but the map speaks the module layout every tool reads (`<module>/src/main/ets/...`), and
-/// the entry ability lives under `entryability/` there. Only files hvolt actually compiles are
-/// recorded — a map entry is a claim that the file exists in the build.
+/// The path in the key is the module-relative path of the file `es2abc` compiles: hvolt's own
+/// staging is flat, but the map speaks the module layout every tool reads
+/// (`<module>/src/main/ets/...`), and the entry ability lives under `entryability/` there. A file
+/// the reference emits as JavaScript is compiled from `…/helper.js`, so the key says `.js` while
+/// `file` and `sources` still name the file the project wrote (`helper.ts`) — the reference's own
+/// `sourceMaps.map` for `fixtures/probe-tsnocheck-ts` reads
+/// `entry|entry|1.0.0|src/main/ets/pages/helper.js` for the key and `helper.ts` for `file`. Only
+/// files hvolt actually compiles are recorded — a map entry is a claim that the file exists in the
+/// build.
 fn source_map_entry(
-    module: &str,
-    entry_file: &str,
-    rel: &std::path::Path,
-    source: &str,
-    content: &str,
+    file: SourceMapFile<'_>,
     is_component: bool,
+    emits_js: bool,
     project_builders: &[String],
 ) -> crate::build::compile::ets_source_map::MapEntry {
+    let SourceMapFile {
+        module,
+        entry_file,
+        rel,
+        source,
+        content,
+    } = file;
     let stem = rel
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
         .unwrap_or_default();
     let ability = entry_file.trim_start_matches("./");
-    let module_path = if rel == std::path::Path::new(ability) {
-        format!("src/main/ets/entryability/{stem}.ts")
+    // The module-relative path without an extension: the key adds the one `es2abc` compiles, `file`
+    // and `sources` the one the project wrote.
+    let module_stem = if rel == std::path::Path::new(ability) {
+        format!("src/main/ets/entryability/{stem}")
     } else {
         format!(
-            "src/main/ets/{}.ts",
+            "src/main/ets/{}",
             rel.with_extension("").to_string_lossy().replace('\\', "/")
         )
     };
+    let module_path = format!("{module_stem}.{}", if emits_js { "js" } else { "ts" });
     let anchors = if is_component {
         match crate::build::lower::ets_component::parse_components(source, project_builders) {
             Ok(components) => {
@@ -4938,12 +5472,9 @@ fn source_map_entry(
     let extension = source_extension.as_str();
     crate::build::compile::ets_source_map::MapEntry {
         module: module.to_string(),
-        module_path: module_path.clone(),
+        module_path,
         file: format!("{stem}.{extension}"),
-        source: format!(
-            "{module}/{}.{extension}",
-            module_path.trim_end_matches(".ts")
-        ),
+        source: format!("{module}/{module_stem}.{extension}"),
         anchors,
     }
 }
@@ -4993,10 +5524,10 @@ fn prune_unreached(
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or(entry);
-            let declared = rel.ends_with(&format!("/{stem}.ts"));
+            let declared = staged_stem_is(&rel, stem);
             let listed = module.entries.iter().any(|root| {
                 let root = root.trim_start_matches("./").trim_end_matches(".ets");
-                rel.ends_with(&format!("/{root}.ts"))
+                staged_stem_is(&rel, root)
             });
             declared || listed
         })
@@ -5030,6 +5561,22 @@ fn prune_unreached(
 }
 
 /// The staged file a request names: a relative path, or the ohm-url the lowering rewrote it to.
+/// Collapses  and  components so a relative request () matches the
+/// staged file list, which stores plain paths.
+fn normalize_staged_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn staged_target(
     ts_root: &std::path::Path,
     staged_files: &[std::path::PathBuf],
@@ -5037,10 +5584,14 @@ fn staged_target(
     request: &str,
 ) -> Option<std::path::PathBuf> {
     let resolve = |base: &std::path::Path, relative: &str| -> Option<std::path::PathBuf> {
-        let candidate = base.join(relative);
-        [candidate.clone(), candidate.with_extension("ts")]
-            .into_iter()
-            .find(|attempt| staged_files.contains(attempt))
+        let candidate = normalize_staged_path(base.join(relative));
+        [
+            candidate.clone(),
+            candidate.with_extension("ts"),
+            candidate.with_extension("js"),
+        ]
+        .into_iter()
+        .find(|attempt| staged_files.contains(attempt))
     };
     if request.starts_with('.') {
         return resolve(from.parent().unwrap_or(ts_root), request);
@@ -5055,7 +5606,9 @@ fn staged_target(
     resolve(&ts_root.join(module), relative)
 }
 
-/// Every `.ts` under `dir`.
+/// Every compiled source under `dir`: a `.ts`, or a `.js` for the files the reference emits as
+/// JavaScript (`ets_transform::emits_js`). A walk that skipped the `.js` ones would treat a module
+/// reachable only through one as unloaded and prune it.
 fn collect_staged_ts(
     dir: &std::path::Path,
     out: &mut Vec<std::path::PathBuf>,
@@ -5065,11 +5618,19 @@ fn collect_staged_ts(
         let path = entry.path();
         if path.is_dir() {
             collect_staged_ts(&path, out)?;
-        } else if path.extension().is_some_and(|ext| ext == "ts") {
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext == "ts" || ext == "js")
+        {
             out.push(path);
         }
     }
     Ok(())
+}
+
+/// Whether a staged path names `stem`, with either extension a staged file can carry.
+fn staged_stem_is(rel: &str, stem: &str) -> bool {
+    rel.ends_with(&format!("/{stem}.ts")) || rel.ends_with(&format!("/{stem}.js"))
 }
 
 /// Write `sourceMaps.map` where the reference keeps it: once in the module build directory
@@ -5297,42 +5858,202 @@ fn fail_on_undefined() {
 /// The file is named the way the reference names it — `ets/…` is the path under the module's
 /// `src/main` — because that string is what a reader matches against their own tree and what the
 /// oracle's golden set stores.
+/// The supervisual pass for one staged source: the text every later stage reads.
+///
+/// The reference resolves the visual root per module (`aceSuperVisualPath`) and per file
+/// (`findVisualFile`), so both are derived here from the module's source root rather than
+/// carried through the stage. A page with no `.visual` sibling is returned unchanged — which is
+/// every file in a project that has no `supervisual/` tree at all.
+fn visual_pass(page: &std::path::Path, ets_root: &std::path::Path, source: &str) -> String {
+    let Some(root) = crate::build::stage::process_visual::supervisual_root(ets_root) else {
+        return source.to_string();
+    };
+    let Some(visual) = crate::build::stage::process_visual::find_visual_file(page, ets_root, &root)
+    else {
+        return source.to_string();
+    };
+    let file = format!(
+        "ets/{}",
+        page.strip_prefix(ets_root)
+            .unwrap_or(page)
+            .to_string_lossy()
+            .replace('\\', "/")
+    );
+    let (spliced, diagnostics) = crate::build::stage::process_visual::apply(&file, source, &visual);
+    for line in &diagnostics {
+        eprintln!("{line}");
+    }
+    if !diagnostics.is_empty() {
+        // Both messages stop the reference's compile before it emits a tree, so they stop this
+        // one at the same place: `fail_on_types` reports and exits.
+        for _ in &diagnostics {
+            type_errors::bump();
+        }
+    }
+    spliced
+}
+
+/// `class X extends B` pairs written in `text`, in source order.
+///
+/// Text rather than a parse: this is the heritage of a file the current parse does not own, and
+/// all the walker needs from it is the pair of names. `extends` has to follow the name closely,
+/// so a stray `extends` far below a `class` keyword cannot be attributed to it.
+fn class_extends(text: &str) -> Vec<(String, String)> {
+    fn ident(chars: &str) -> String {
+        chars
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect()
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut from = 0usize;
+    while let Some(offset) = text[from..].find("class ") {
+        let start = from + offset + "class ".len();
+        let rest = &text[start..];
+        let name = ident(rest);
+        if name.is_empty() {
+            from = start;
+            continue;
+        }
+        if let Some(at) = rest.find("extends ") {
+            if at < 200 {
+                let base = ident(&rest[at + "extends ".len()..]);
+                if !base.is_empty() {
+                    out.push((name, base));
+                }
+            }
+        }
+        from = start;
+    }
+    out
+}
+
+/// The relative specifiers `source` imports from, without duplicates.
+///
+/// A named import may be written over several lines — the closing `} from "./x"` then starts
+/// with a brace rather than the keyword, and reading only `import`-led lines misses it. Both
+/// shapes end in `from` followed by the specifier, so that is what is matched.
+fn relative_imports(source: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in source.lines() {
+        let line = line.trim_start();
+        let head =
+            line.starts_with("import ") || line.starts_with("export ") || line.starts_with('}');
+        if !head {
+            continue;
+        }
+        let Some(at) = line.rfind("from ") else {
+            continue;
+        };
+        let rest = line[at + "from ".len()..].trim();
+        let specifier = rest
+            .trim_end_matches(';')
+            .trim()
+            .trim_matches(|c| c == '\'' || c == '"');
+        if !specifier.starts_with('.') {
+            continue;
+        }
+        if !out.iter().any(|seen| seen == specifier) {
+            out.push(specifier.to_string());
+        }
+    }
+    out
+}
+
+/// Heritage of the classes `source` imports: name → the names its `extends` clause lists.
+///
+/// The reference answers this from one whole-program type graph; a per-file checker has to walk
+/// the importing edges itself. Depth is bounded because a cycle of files re-exporting each other
+/// must not turn into an infinite walk, and a name already recorded is never re-resolved (the
+/// first definition wins, matching the binder's own preference).
+pub(crate) fn imported_bases(
+    source: &str,
+    dir: Option<&std::path::Path>,
+) -> std::collections::HashMap<String, Vec<String>> {
+    fn walk(
+        text: &str,
+        dir: &std::path::Path,
+        out: &mut std::collections::HashMap<String, Vec<String>>,
+        depth: usize,
+    ) {
+        if depth > 4 {
+            return;
+        }
+        for specifier in relative_imports(text) {
+            for suffix in [".ets", ".ts"] {
+                let path = dir.join(format!("{specifier}{suffix}"));
+                let Ok(imported) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                for (name, base) in class_extends(&imported) {
+                    out.entry(name).or_insert_with(|| vec![base]);
+                }
+                let next = path.parent().unwrap_or(dir);
+                walk(&imported, next, out, depth + 1);
+                break;
+            }
+        }
+    }
+
+    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    if let Some(dir) = dir {
+        walk(source, dir, &mut out, 0);
+    }
+    out
+}
+
+/// 被 import 的声明文件里的函数返回类型（`declared → 返回类型原文`）。
+///
+/// 参考侧把它们纳入类型检查（`fixtures/dts-return-type-mismatch`：
+/// `Type 'string' is not assignable to type 'number'.`）。读在这里 —— `ets_assemble` 才是
+/// 「一个 import 说明符 → 一个文件」的解码处；形状归 `program::FileModel`。
+pub(crate) fn imported_returns(
+    source: &str,
+    dir: Option<&std::path::Path>,
+) -> Vec<(String, String)> {
+    let mut returns: Vec<(String, String)> = Vec::new();
+    let Some(dir) = dir else {
+        return returns;
+    };
+    for line in source.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("import ") else {
+            continue;
+        };
+        let Some(from) = rest.split(" from ").nth(1) else {
+            continue;
+        };
+        let specifier = from
+            .trim()
+            .trim_end_matches(';')
+            .trim()
+            .trim_matches(|c| c == '\'' || c == '"');
+        if !specifier.starts_with('.') {
+            continue;
+        }
+        for candidate in [format!("{specifier}.d.ts"), format!("{specifier}.d.ets")] {
+            let path = dir.join(&candidate);
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                returns.extend(declared_returns(&text));
+                break;
+            }
+        }
+    }
+    returns
+}
+
 fn check_types(rel: &std::path::Path, source: &str, dir: Option<&std::path::Path>) {
     if !crate::build::stage::ets_checker::enabled() {
         return;
     }
     let file = format!("ets/{}", rel.to_string_lossy().replace('\\', "/"));
-    // 被 import 的声明文件里的函数返回类型：参考侧把它们纳入类型检查
-    // （`fixtures/dts-return-type-mismatch`：`Type 'string' is not assignable to type 'number'.`）。
-    let mut returns: Vec<(String, String)> = Vec::new();
-    if let Some(dir) = dir {
-        for line in source.lines() {
-            let line = line.trim();
-            let Some(rest) = line.strip_prefix("import ") else {
-                continue;
-            };
-            let Some(from) = rest.split(" from ").nth(1) else {
-                continue;
-            };
-            let specifier = from
-                .trim()
-                .trim_end_matches(';')
-                .trim()
-                .trim_matches(|c| c == '\'' || c == '"');
-            if !specifier.starts_with('.') {
-                continue;
-            }
-            for candidate in [format!("{specifier}.d.ts"), format!("{specifier}.d.ets")] {
-                let path = dir.join(&candidate);
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    returns.extend(declared_returns(&text));
-                    break;
-                }
-            }
-        }
-    }
-    let diagnostics =
-        crate::build::stage::ets_checker::check_with_declarations(&file, source, &returns);
+    // 逐文件的三张表（T3 索引、被 import 的返回类型、被 import 的 `extends` 子句）加工程级模型
+    // 合成一个 `FileModel`：入口只剩三个参数（ADR §2.1.2 的 `check_with_imports(file, source,
+    // &model)`）。原来在这里分三步取表，现在三步都进了 `FileModel::for_source`，读法一行没改。
+    let diagnostics = crate::build::stage::program::current(|program| {
+        let model = crate::build::stage::program::FileModel::for_source(program, dir, source);
+        crate::build::stage::ets_checker::check_with_imports(&file, source, &model)
+    });
     for diagnostic in diagnostics {
         eprintln!("{}", diagnostic.line());
         if diagnostic.severity == "ERROR" {

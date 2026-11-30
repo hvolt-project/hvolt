@@ -71,63 +71,227 @@ pub struct MergeInput<'a> {
     pub package_modules: Option<&'a [String]>,
 }
 
+/// The symbol-table / proto-cache switches of this build: `gen_merged_abc.js`'s
+/// `projectConfig.patch`, `enableMap` and `cachePath`.
+///
+/// Published once per build instead of carried on [`MergeInput`], for the reason the three
+/// project-wide tables in this file (`SHARED_MODULES`, `MODULE_ENTRIES`, `PACKAGE_PREFIXES`) are
+/// statics: `cli/build.rs` builds a `MergeInput` too and is outside this change's write scope,
+/// while the switches are project-wide rather than per-merge.
+///
+/// Nothing in a hvolt build publishes anything but the default:
+///
+/// - `patch_symbol_table` (`projectConfig.patch` + `inOldSymbolTablePath`) makes the run a patch
+///   generator against a previous build's symbol table. `hvolt.toml` declares neither, and every
+///   build stages a fresh `ts_root`, so a second build has no table to patch against. Verifying
+///   the branch needs a two-build patch project built by hvigor.
+/// - `dump_symbol_table` (`projectConfig.enableMap`) is `false` in the reference's default
+///   project too, so an empty value is the same behaviour rather than a fallback.
+/// - `cache_file` (`cachePath/modules.cache`): the reference always writes the manifest
+///   (`generateAbcCacheFilesInfo`) and passes it unless it dumps a symbol table. hvolt keeps no
+///   proto cache between runs, so there is none to point es2abc at.
+#[derive(Clone, Default)]
+pub struct MergeSwitches {
+    /// `--input-symbol-table <path> --generate-patch`.
+    pub patch_symbol_table: Option<PathBuf>,
+    /// `--dump-symbol-table <path>`.
+    pub dump_symbol_table: Option<PathBuf>,
+    /// `--cache-file "@<path>"`.
+    pub cache_file: Option<PathBuf>,
+}
+
+static MERGE_SWITCHES: std::sync::OnceLock<MergeSwitches> = std::sync::OnceLock::new();
+
+/// Publish this build's merge switches (first publish wins, like the tables above).
+#[allow(dead_code)] // 无 hvolt 构建形态发布非默认值；见 [`MergeSwitches`]
+pub fn set_merge_switches(switches: MergeSwitches) {
+    let _ = MERGE_SWITCHES.set(switches);
+}
+
+/// The published switches, or the reference's default project (`patch = false`,
+/// `enableMap = false`, no cache manifest).
+fn merge_switches() -> MergeSwitches {
+    MERGE_SWITCHES.get().cloned().unwrap_or_default()
+}
+
 /// One fileInfo line, split out for the tests.
 #[allow(dead_code)] // 单测的形状，构建走 `write_files_info`
 pub fn files_info_line(
     ts_path: &Path,
     record_name: &str,
-    entry_module: &str,
+    source_file: &str,
     package_name: &str,
-    source_rel: &str,
-    lang: &str,
+    origin_source_lang: &str,
     shared: bool,
 ) -> String {
     files_info_line_v(
         ts_path,
         record_name,
-        entry_module,
+        crate::build::stage::gen_abc_plugin::ModuleKind::Esm,
+        source_file,
         package_name,
-        "1.0.0",
-        source_rel,
-        lang,
         shared,
+        origin_source_lang,
     )
 }
 
-/// As [`files_info_line`], for a package whose version is its own rather than the module's.
+/// As [`files_info_line`], with the module kind spelled out.
 ///
-/// The fourth field starts with the *carrying module*, not the package name: the reference
-/// writes `entry|@mcui/mccharts|2.8.9|src/main/ets/pageView/Tooltip.ts` (measured by building
-/// clashbox with hvigor, 2026-11-06). es2abc groups shared modules by that first segment, so
-/// writing the package name there merges every file of one package into a single shared module
-/// and their exports collide.
+/// The columns are the live module-mode ones
+/// (`module_mode.js::generateCompileFilesInfo`): a single package-relative `sourceFile` path in
+/// column 4 and the package name in column 5. (An earlier hvolt wrote the carrier/package/
+/// version triple into column 4 as a `|`-joined string; the reference has no such column, and
+/// es2abc groups a shared module by the record name, which already carries the module.)
 ///
 /// Field 6 is the shared-module flag: the reference writes `true` for a file whose source
 /// declares `"use shared"` and `false` otherwise (measured: `fixtures/use-shared`, where the
 /// page line carries `true` while the ability and resource-table lines carry `false`).
-#[allow(clippy::too_many_arguments)]
 pub fn files_info_line_v(
     ts_path: &Path,
     record_name: &str,
-    carrier: &str,
+    kind: crate::build::stage::gen_abc_plugin::ModuleKind,
+    source_file: &str,
     package_name: &str,
-    version: &str,
-    source_rel: &str,
-    lang: &str,
     shared: bool,
+    origin_source_lang: &str,
 ) -> String {
     crate::build::stage::gen_abc_plugin::render_files_info(&[
         crate::build::stage::gen_abc_plugin::ModuleInfo {
-            ts_path: ts_path.to_path_buf(),
+            cache_file_path: ts_path.to_path_buf(),
             record_name: record_name.to_string(),
-            carrier: carrier.to_string(),
+            kind,
+            source_file: source_file.to_string(),
             package_name: package_name.to_string(),
-            version: version.to_string(),
-            source_rel: source_rel.to_string(),
-            lang: lang.to_string(),
             shared,
+            origin_source_lang: origin_source_lang.to_string(),
         },
     ])
+}
+
+/// A proto-shard row has five columns: `tmp;recordName;(commonjs|esm);sourceFile;packageName`
+/// (`gen_module_abc.js::js2abcByWorkers`).
+#[allow(dead_code)] // 单测的形状，构建走 `merge()`
+pub const PROTO_SHARD_COLUMNS: usize = 5;
+
+/// `_pre_define.FILESINFO`: the stem of a shard's file name.
+const PROTO_SHARD_STEM: &str = "filesInfo";
+
+/// The proto pass's worker split (`getSplittedModulesByNumber`).
+///
+/// Fewer modules than workers puts every module in its own shard; otherwise the modules are
+/// dealt round-robin (`t[e % workerNumber].push(e)`), so shard sizes differ by at most one and
+/// the earlier shards carry the extra row.
+#[allow(dead_code)] // 见 [`proto_pass`]：hvolt 的 merge 不需要中间产物
+pub fn proto_shards(count: usize, workers: usize) -> Vec<Vec<usize>> {
+    let workers = workers.max(1);
+    if count < workers {
+        return (0..count).map(|index| vec![index]).collect();
+    }
+    let mut shards: Vec<Vec<usize>> = (0..workers).map(|_| Vec::new()).collect();
+    for index in 0..count {
+        shards[index % workers].push(index);
+    }
+    shards
+}
+
+/// One shard's table text (`js2abcByWorkers`).
+///
+/// Five columns, rows joined by a single newline and **no** trailing newline
+/// (`e < t.length - 1 && (o += "\n")`).
+#[allow(dead_code)] // 见 [`proto_pass`]
+pub fn render_proto_shard(
+    records: &[crate::build::stage::gen_abc_plugin::ModuleInfo],
+    indices: &[usize],
+) -> String {
+    let mut text = String::new();
+    for (position, index) in indices.iter().enumerate() {
+        let record = &records[*index];
+        if position > 0 {
+            text.push('\n');
+        }
+        text.push_str(&format!(
+            "{};{};{};{};{}",
+            record.cache_file_path.display(),
+            record.record_name,
+            record.kind.as_str(),
+            record.source_file,
+            record.package_name
+        ));
+    }
+    text
+}
+
+/// The worker's shard file name: `filesInfo_<n>.txt`, counted from 1
+/// (`FILESINFO + "_" + (worker + 1) + EXTNAME_TXT`).
+#[allow(dead_code)] // 见 [`proto_pass`]
+pub fn proto_shard_name(worker: usize) -> String {
+    format!("{PROTO_SHARD_STEM}_{}.txt", worker + 1)
+}
+
+/// A shard's argv tail: `--input-file "<cachePath>/filesInfo_<n>.txt" --output-proto
+/// --merge-abc` (`js2abcByWorkers`).
+#[allow(dead_code)] // 见 [`proto_pass`]
+pub fn proto_args(shard: &Path) -> Vec<String> {
+    vec![
+        "--input-file".to_string(),
+        shard.display().to_string(),
+        "--output-proto".to_string(),
+        "--merge-abc".to_string(),
+    ]
+}
+
+/// Write one worker's shard table under `cache_path` (`process.env.cachePath`), returning the
+/// path the worker would pass to `--input-file`.
+#[allow(dead_code)] // 见 [`proto_pass`]
+pub fn write_proto_shard(
+    cache_path: &Path,
+    worker: usize,
+    records: &[crate::build::stage::gen_abc_plugin::ModuleInfo],
+    indices: &[usize],
+) -> Result<PathBuf, String> {
+    let path = cache_path.join(proto_shard_name(worker));
+    std::fs::write(&path, render_proto_shard(records, indices))
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Run the proto pass: one `es2abc <base args> --input-file <shard> --output-proto --merge-abc`
+/// per shard, which leaves `<tmp>.proto.bin` beside every compiled file.
+///
+/// **Not reachable from a hvolt build.** The reference needs this intermediate because its
+/// module mode splits the work across worker processes and reuses the `.proto.bin` files on an
+/// incremental rebuild (`gen_module_abc.js`, driven by `manage_workers.js`). hvolt hands the
+/// whole `filesInfo.txt` to a single `es2abc --merge-abc` invocation, which performs the same
+/// proto pass in-process, and it stages a fresh `ts_root` per build, so there is no cache to
+/// reuse. The shapes above keep the pass expressible (and unit-tested) for a caller that wants
+/// the intermediate; `merge()` does not call it.
+#[allow(dead_code)]
+pub fn proto_pass(
+    es2abc: &Path,
+    cache_path: &Path,
+    base_args: &[String],
+    records: &[crate::build::stage::gen_abc_plugin::ModuleInfo],
+    workers: usize,
+) -> Result<Vec<PathBuf>, String> {
+    let mut shards = Vec::new();
+    for (worker, indices) in proto_shards(records.len(), workers).iter().enumerate() {
+        let shard = write_proto_shard(cache_path, worker, records, indices)?;
+        let output = Command::new(es2abc)
+            .args(base_args)
+            .args(proto_args(&shard))
+            .output()
+            .map_err(|e| format!("run es2abc on {}: {e}", shard.display()))?;
+        if !output.status.success() {
+            return Err(format!(
+                "es2abc proto shard {} failed: {}{}",
+                worker + 1,
+                String::from_utf8_lossy(&output.stdout).trim_end(),
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            ));
+        }
+        shards.push(shard);
+    }
+    Ok(shards)
 }
 
 /// The source-root segment the device prepends when it addresses a module-internal
@@ -283,6 +447,18 @@ pub(crate) fn record_version(module: &str, entry_module: &str) -> &'static str {
 /// the packaged record is that path: `truth/shared/modules.disasm` carries
 /// `&shared.src.main.Index&`, while `truth/entry/modules.disasm` carries
 /// `&entry.src.main.ets.pages.Index&`.
+/// Record prefix per package alias (`@tencentcloud/cos` → `@tencentcloud.cos`), as the package
+/// itself declares it. A package whose sources sit at its own root has no `src/main/ets` layer,
+/// and naming one anyway emits records the device never asks for: it requests
+/// `&@tencentcloud/foundation/Index&1.0.0`, not `&@tencentcloud.foundation.src.main.ets.Index&`.
+static PACKAGE_PREFIXES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+    std::sync::OnceLock::new();
+
+/// Publish each package's record prefix for this build.
+pub(crate) fn set_package_prefixes(prefixes: std::collections::BTreeMap<String, String>) {
+    let _ = PACKAGE_PREFIXES.set(prefixes);
+}
+
 pub fn module_path(module: &str, rel: &str) -> String {
     // Build-generated modules (`build/...`) sit beside the source root, not inside it.
     if rel.starts_with("build/") {
@@ -290,6 +466,18 @@ pub fn module_path(module: &str, rel: &str) -> String {
     }
     if is_shared_module(module) {
         return format!("{module}/{MODULE_SOURCE_ROOT_SHARED}/{rel}");
+    }
+    // A package's own layout decides its record prefix: flat packages carry none.
+    if std::env::var("HVOLT_TRACE_PREFIX").is_ok() {
+        eprintln!(
+            "prefix? module={module} table={:?}",
+            PACKAGE_PREFIXES
+                .get()
+                .map(|map| map.keys().cloned().collect::<Vec<_>>())
+        );
+    }
+    if let Some(prefix) = PACKAGE_PREFIXES.get().and_then(|map| map.get(module)) {
+        return format!("{prefix}/{rel}");
     }
     format!("{module}/{MODULE_SOURCE_ROOT}/{rel}")
 }
@@ -361,15 +549,16 @@ pub fn write_files_info(
             };
             let record = format!("&{path}&{}", package.version);
             records.push(crate::build::stage::gen_abc_plugin::ModuleInfo {
-                ts_path: f.clone(),
+                cache_file_path: f.clone(),
                 record_name: record,
-                carrier: entry_module.to_string(),
+                // A staged package source is expanded like any other; nothing in the
+                // pre-pass leaves a CommonJS file behind.
+                kind: crate::build::stage::gen_abc_plugin::ModuleKind::Esm,
                 package_name: package.name.clone(),
-                version: package.version.clone(),
-                // The fourth field is package-relative, so it keeps the package's source
+                // Column 4 is one path, package-relative, so it keeps the package's source
                 // root (`browser/dist/index.js`), which the staged path also carries.
-                source_rel: package.package_rel(rest),
-                lang: if rel.ends_with(".js") { "ts" } else { "ets" }.to_string(),
+                source_file: package.package_rel(rest),
+                origin_source_lang: if rel.ends_with(".js") { "ts" } else { "ets" }.to_string(),
                 shared: false,
             });
             continue;
@@ -410,13 +599,12 @@ pub fn write_files_info(
             None => rel.to_string(),
         };
         records.push(crate::build::stage::gen_abc_plugin::ModuleInfo {
-            ts_path: f.clone(),
+            cache_file_path: f.clone(),
             record_name: record,
-            carrier: entry_module.to_string(),
+            kind: crate::build::stage::gen_abc_plugin::ModuleKind::Esm,
             package_name: pkg.to_string(),
-            version: "1.0.0".to_string(),
-            source_rel: source_rel.clone(),
-            lang: lang.to_string(),
+            source_file: source_rel.clone(),
+            origin_source_lang: lang.to_string(),
             shared: shared.contains(&f),
         });
     }
@@ -448,6 +636,75 @@ fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+/// `_pre_define.EXTNAME_PROTO_BIN`: what `changeFileExtension` appends.
+const PROTO_BIN_EXTENSION: &str = "proto.bin";
+
+/// The environment variable `gen_merged_abc.js` writes when the merge fails.
+pub const ABC_COMPILE_SUCCESS_ENV: &str = "abcCompileSuccess";
+
+/// `_ark_define.MODULES_CACHE`: the proto-cache manifest's file name under `cachePath`.
+pub const MODULES_CACHE: &str = "modules.cache";
+
+/// `path.join(cachePath, _pre_define.MODULES_CACHE)`: where the reference keeps the manifest it
+/// points es2abc at with `--cache-file "@…"` (`gen_merged_abc.js`).
+#[allow(dead_code)] // 见 [`MergeSwitches::cache_file`]
+pub fn cache_file_path(cache_path: &Path) -> PathBuf {
+    cache_path.join(MODULES_CACHE)
+}
+
+/// `generateMergedAbc`'s thread count: `os.cpus().length < 16 ? os.cpus().length : 16`.
+pub fn default_file_threads() -> u32 {
+    std::thread::available_parallelism()
+        .map(|count| count.get().min(16))
+        .unwrap_or(1) as u32
+}
+
+/// `changeFileExtension`: replace everything after the file name's last `.`.
+#[allow(dead_code)] // `render_abc_cache` 的组成部分，随 cache 分支一起未接线
+pub fn change_file_extension(path: &Path, extension: &str) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut out = path.to_path_buf();
+    out.set_file_name(format!("{stem}.{extension}"));
+    out
+}
+
+/// `generateAbcCacheFilesInfo`: the manifest es2abc reads through `--cache-file "@…"`.
+///
+/// One `<file>;<file>.proto.bin` row per compiled file, then the npm-entry list's own row; every
+/// row ends in a newline.
+#[allow(dead_code)] // 见 `MergeInput::cache_file`
+pub fn render_abc_cache(
+    records: &[crate::build::stage::gen_abc_plugin::ModuleInfo],
+    npm_entries: &Path,
+) -> String {
+    let mut text = String::new();
+    for record in records {
+        let proto = change_file_extension(&record.cache_file_path, PROTO_BIN_EXTENSION);
+        text.push_str(&format!(
+            "{};{}\n",
+            record.cache_file_path.display(),
+            proto.display()
+        ));
+    }
+    let proto = change_file_extension(npm_entries, PROTO_BIN_EXTENSION);
+    text.push_str(&format!("{};{}\n", npm_entries.display(), proto.display()));
+    text
+}
+
+/// The reference's failure marker: `gen_merged_abc.js`'s catch sets
+/// `process.env.abcCompileSuccess = "false"`, because hvigor reads that flag instead of the
+/// exit code.
+///
+/// hvolt reports the failure through `Err`; the flag is set as well, so a caller that drives
+/// hvolt from a build script can tell an es2abc failure from a hvolt refusal. The merge runs on
+/// the calling thread, so nothing forks while the flag is written.
+fn mark_compile_failure() {
+    std::env::set_var(ABC_COMPILE_SUCCESS_ENV, "false");
+}
+
 /// Run the es2abc merge. Returns the output path on success.
 /// filesInfo/npmEntries land in the system temp dir, not next to the output —
 /// the package layout must not contain them.
@@ -476,15 +733,12 @@ pub fn merge(input: &MergeInput<'_>) -> Result<PathBuf, String> {
                 .iter()
                 .filter(|p| p.kind == crate::build::deps::npm::Kind::ByteCode),
         ) {
-            extra.push_str(&files_info_line_v(
+            // A prebuilt abc is not a source row: the reference writes
+            // `<abc>;;;;<package>;` (`generateCompileFilesInfo`), not a seven-column source
+            // line. The package name is the `byteCodeHarInfo` key.
+            extra.push_str(&crate::build::stage::gen_abc_plugin::render_abc_input_line(
                 path,
-                &format!("{}&{}", package.alias, package.version),
                 &package.alias,
-                &package.alias,
-                &package.version,
-                "",
-                "ets",
-                false,
             ));
         }
         let mut text = std::fs::read_to_string(&files_info).map_err(|e| e.to_string())?;
@@ -514,6 +768,23 @@ pub fn merge(input: &MergeInput<'_>) -> Result<PathBuf, String> {
         .arg(input.target_api_version.to_string())
         .arg("--enable-release-column")
         .arg("--enable-callable-name");
+    // `gen_merged_abc.js`: a patch run names the previous symbol table and asks for a patch,
+    // `enableMap` asks for a dump, and otherwise the run reuses the proto cache.
+    let switches = merge_switches();
+    if let Some(table) = &switches.patch_symbol_table {
+        cmd.arg("--input-symbol-table").arg(table);
+        cmd.arg("--generate-patch");
+    }
+    match &switches.dump_symbol_table {
+        Some(table) => {
+            cmd.arg("--dump-symbol-table").arg(table);
+        }
+        None => {
+            if let Some(cache) = &switches.cache_file {
+                cmd.arg("--cache-file").arg(format!("@{}", cache.display()));
+            }
+        }
+    }
     if input.debug {
         cmd.arg("--debug-info");
     }
@@ -553,6 +824,7 @@ pub fn merge(input: &MergeInput<'_>) -> Result<PathBuf, String> {
         }
         let (code, out) = crate::build::compile::es2abc_inproc::run(&args)?;
         if code != 0 {
+            mark_compile_failure();
             return Err(format!("es2abc merge failed: {}", out.trim_end()));
         }
         return Ok(input.out_abc.to_path_buf());
@@ -561,6 +833,7 @@ pub fn merge(input: &MergeInput<'_>) -> Result<PathBuf, String> {
     {
         let output = cmd.output().map_err(|e| format!("run es2abc: {e}"))?;
         if !output.status.success() {
+            mark_compile_failure();
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
             return Err(format!(
@@ -576,6 +849,68 @@ pub fn merge(input: &MergeInput<'_>) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `gen_module_abc.js::js2abcByWorkers` 的分片清单：五列、行间 `\n`、末行无 `\n`、
+    /// 分片文件从 `filesInfo_1.txt` 数起。
+    #[test]
+    fn proto_shard_table_has_the_reference_shape() {
+        let records = vec![record("a"), record("b")];
+        let shard = render_proto_shard(&records, &[0, 1]);
+        assert_eq!(
+            shard,
+            "/c/a.ts;src/a;esm;src/main/ets/a.ts;src\n/c/b.ts;src/b;esm;src/main/ets/b.ts;src"
+        );
+        assert_eq!(shard.split('\n').count(), 2, "{shard}");
+        // 5 columns per row means 4 separators, so two rows carry 9 pieces, not 10.
+        assert_eq!(
+            shard.split(';').count(),
+            2 * PROTO_SHARD_COLUMNS - 1,
+            "{shard}"
+        );
+        assert!(!shard.ends_with('\n'), "{shard:?}");
+        assert_eq!(proto_shard_name(0), "filesInfo_1.txt");
+        assert_eq!(proto_shard_name(3), "filesInfo_4.txt");
+        let args = proto_args(Path::new("/cache/filesInfo_2.txt"));
+        assert_eq!(
+            args,
+            vec![
+                "--input-file".to_string(),
+                "/cache/filesInfo_2.txt".to_string(),
+                "--output-proto".to_string(),
+                "--merge-abc".to_string(),
+            ]
+        );
+    }
+
+    /// `getSplittedModulesByNumber`：模块数少于 worker 数时每个模块独占一 shard，否则按
+    /// `index % workers` 轮转。
+    #[test]
+    fn proto_shards_split_like_the_worker_cluster() {
+        assert_eq!(proto_shards(2, 4), vec![vec![0], vec![1]]);
+        assert_eq!(proto_shards(0, 4), Vec::<Vec<usize>>::new());
+        assert_eq!(proto_shards(4, 4), vec![vec![0], vec![1], vec![2], vec![3]]);
+        assert_eq!(proto_shards(5, 2), vec![vec![0, 2, 4], vec![1, 3]]);
+        assert_eq!(
+            proto_shards(7, 3),
+            vec![vec![0, 3, 6], vec![1, 4], vec![2, 5]]
+        );
+        // 0 个 worker 的下界是 1（`workers.max(1)`）：模块数不少于它，于是全部进唯一那一片，
+        // 清单仍能落盘。
+        assert_eq!(proto_shards(3, 0), vec![vec![0, 1, 2]]);
+    }
+
+    /// 一份记录的形状：filesInfo 的七列，proto 分片取其中五列。
+    fn record(name: &str) -> crate::build::stage::gen_abc_plugin::ModuleInfo {
+        crate::build::stage::gen_abc_plugin::ModuleInfo {
+            cache_file_path: PathBuf::from(format!("/c/{name}.ts")),
+            record_name: format!("src/{name}"),
+            kind: crate::build::stage::gen_abc_plugin::ModuleKind::Esm,
+            source_file: format!("src/main/ets/{name}.ts"),
+            package_name: "src".to_string(),
+            shared: false,
+            origin_source_lang: "ets".to_string(),
+        }
+    }
 
     /// The record name is `<module>/<source root>/<relative path>` without the extension,
     /// so a file staged as `<module>/entryability/EntryAbility.ts` is addressable as the
@@ -628,23 +963,22 @@ mod tests {
         );
     }
 
-    /// filesInfo line shape:
-    /// `<ts>;&<record>&;esm;<carrier>|<pkg>|1.0.0|<rel>;<pkg>;<shared>;<lang>`.
+    /// filesInfo line shape, live module mode (`module_mode.js::generateCompileFilesInfo`):
+    /// `<cacheFilePath>;<recordName>;esm;<sourceFile>;<packageName>;false;<originSourceLang>`.
+    ///
+    /// Column 4 is one path — not the `carrier|package|version|source` composite hvolt used to
+    /// write — and column 5 carries the package name once.
     #[test]
     fn files_info_line_shape() {
         let line = files_info_line(
             Path::new("/m/a.ts"),
             "src/a",
-            "src",
-            "src",
             "src/main/ets/a.ts",
+            "src",
             "ts",
             false,
         );
-        assert_eq!(
-            line,
-            "/m/a.ts;src/a;esm;src|src|1.0.0|src/main/ets/a.ts;src;false;ts\n"
-        );
+        assert_eq!(line, "/m/a.ts;src/a;esm;src/main/ets/a.ts;src;false;ts\n");
     }
 
     /// The shared-module flag is field 6 of the same line; the reference writes `true` for a
@@ -654,15 +988,46 @@ mod tests {
         let line = files_info_line(
             Path::new("/m/a.ts"),
             "src/a",
-            "src",
-            "src",
             "src/main/ets/a.ts",
+            "src",
             "ets",
             true,
         );
+        assert_eq!(line, "/m/a.ts;src/a;esm;src/main/ets/a.ts;src;true;ets\n");
+    }
+
+    /// `generateMergedAbc`：`file_threads` 是 `min(os.cpus().length, 16)`，不是写死的 8。
+    #[test]
+    fn the_merge_threads_follow_the_cpu_count() {
+        let expected = std::thread::available_parallelism()
+            .map(|count| count.get().min(16))
+            .unwrap_or(1) as u32;
+        assert_eq!(default_file_threads(), expected);
+        assert!(
+            (1..=16).contains(&default_file_threads()),
+            "{}",
+            default_file_threads()
+        );
+    }
+
+    /// `generateAbcCacheFilesInfo`：每个编译产物一行 `<file>;<file>.proto.bin`，末尾再补
+    /// npmEntries 自己那一行，每行都以换行结尾。
+    #[test]
+    fn the_proto_cache_manifest_maps_every_file() {
+        let records = vec![record("a"), record("b")];
+        let text = render_abc_cache(&records, Path::new("/c/npmEntries.txt"));
         assert_eq!(
-            line,
-            "/m/a.ts;src/a;esm;src|src|1.0.0|src/main/ets/a.ts;src;true;ets\n"
+            text,
+            "/c/a.ts;/c/a.proto.bin\n/c/b.ts;/c/b.proto.bin\n/c/npmEntries.txt;/c/npmEntries.proto.bin\n"
+        );
+    }
+
+    /// `changeFileExtension` 只截最后一处 `.`：`a.temp.js` → `a.temp.proto.bin`。
+    #[test]
+    fn a_proto_bin_replaces_the_last_extension() {
+        assert_eq!(
+            change_file_extension(Path::new("/c/a.temp.js"), PROTO_BIN_EXTENSION),
+            PathBuf::from("/c/a.temp.proto.bin")
         );
     }
 }

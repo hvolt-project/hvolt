@@ -51,14 +51,18 @@ pub fn transpile(source: &str, opts: &TranspileOptions) -> Result<String, String
     // Two source-level rewrites that do not depend on the route: the API-level comparison and
     // the `@Sendable` blank/restore pair.
     let source = &crate::build::ets_compile::rewrite_api_available(source);
+    let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(source);
+    let source = &animated;
     let (source, sendable_classes, sendable_functions) =
         crate::build::ets_compile::mask_sendable(source);
+    let (source, concurrent_functions) = crate::build::ets_compile::mask_concurrent(&source);
     let lowered = transpile_masked(&source, opts)?;
     let lowered = crate::build::ets_compile::inject_sendable(
         &lowered,
         &sendable_classes,
         &sendable_functions,
     );
+    let lowered = crate::build::ets_compile::inject_concurrent(&lowered, &concurrent_functions);
     // The `@kit.*` expansion emitted one system-module statement per symbol, and only this
     // file knows which of those symbols it reads: settling them here keeps the system
     // requests out of the module's request array (`import type` is erased by es2abc). The
@@ -69,11 +73,15 @@ pub fn transpile(source: &str, opts: &TranspileOptions) -> Result<String, String
     // `ESObject` is ArkTS's dynamic type and is printed `any` by the reference compiler
     // (`process_ui_syntax.js`); the rewrite is a source-shape one only, since es2abc erases
     // type annotations (measured against `EntryAbility`'s bytecode).
-    Ok(crate::build::ets_transform::es_object_to_any(
-        &crate::build::lower::enum_init::fill_enum_initializers(
-            &crate::build::ets_transform::settle_system_imports(&lowered, written),
-        ),
-    ))
+    let settled = crate::build::ets_transform::settle_system_imports(&lowered, written);
+    let settled = crate::build::lower::enum_init::fill_enum_initializers(&settled);
+    // A file the reference emits as JavaScript keeps no TypeScript at all: that emit erases the
+    // `const enum` declaration (its uses are literals by now), the type annotations and the
+    // type-only imports, and `es2abc` parses what is left because `ets_assemble` stages it as a
+    // `.js`. The branch that prints the tree back keeps every one of them, so this is the only
+    // place the two readings diverge (`lower::ets_js_emit`).
+    let settled = crate::build::lower::ets_js_emit::js_half(written, &settled)?;
+    Ok(crate::build::ets_transform::es_object_to_any(&settled))
 }
 
 fn transpile_masked(source: &str, opts: &TranspileOptions) -> Result<String, String> {

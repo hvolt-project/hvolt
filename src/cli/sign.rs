@@ -6,6 +6,7 @@ pub(crate) fn sign(
     hap: Option<PathBuf>,
     local: bool,
     release: bool,
+    debug: bool,
     apl: String,
     flavor: String,
     p12: Option<PathBuf>,
@@ -51,6 +52,13 @@ pub(crate) fn sign(
     }
     if local {
         if let Err(e) = crate::sign::sign_local::sign(project, &apl, kind) {
+            eprintln!("✗ {}", e);
+            crate::support::cli_exit(1);
+        }
+        return;
+    }
+    if debug {
+        if let Err(e) = crate::sign::backend::sign_remote(project, false) {
             eprintln!("✗ {}", e);
             crate::support::cli_exit(1);
         }

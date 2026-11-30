@@ -1,0 +1,7 @@
+module.json
+pack.info
+pkgContextInfo.json
+resources.index
+sourceMaps.map
+diagnostics.txt
+Index.ts

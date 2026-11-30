@@ -64,6 +64,19 @@ def module_resources(src_root, member):
     return own if own.is_dir() else src_root / "resources"
 
 
+def module_supervisual(src_root, member):
+    """A member's own `supervisual/` tree, in the same shape `module_resources` resolves.
+
+    In the layout it becomes `<module>/src/main/supervisual`, which is where the reference
+    looks a `.visual` up: `process_visual.js::findVisualFile` maps a page under
+    `<module>/src/main/ets` onto the same relative path under `<module>/src/main/supervisual`.
+    Without the tree in the layout the pass never fires and a visual fixture compares a build
+    that saw no visual file at all.
+    """
+    own = src_root / member / "supervisual"
+    return own if own.is_dir() else src_root / "supervisual"
+
+
 def staged_packages(src_root, member):
     """Packages a fixture installs under `project/oh_modules` (or `<member>/oh_modules`).
 
@@ -242,6 +255,16 @@ def emit_entry(src_root, out, mod, app_cfg, hsp_names):
         target = ets_out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
+
+    # The visual root is derived, not configured: hvigor resolves
+    # `aceSuperVisualPath = <module srcPath>/supervisual` for every module and the pass fires on
+    # the existence of a `.visual` file alone. A member whose `supervisual/` keeps a valid model
+    # therefore changes what the reference emits for its pages, so the tree has to travel with
+    # the layout (`fixtures/visual-page`, `fixtures/visual-probe`).
+    visual_src = module_supervisual(src_root, mod["member"])
+    if visual_src.is_dir():
+        shutil.copytree(visual_src, mod_root / "src" / "main" / "supervisual",
+                        dirs_exist_ok=True)
 
     res_src = module_resources(src_root, mod["member"])
     res_out = mod_root / "src" / "main" / "resources"

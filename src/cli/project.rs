@@ -26,6 +26,11 @@ pub(crate) fn migrate(from: Option<PathBuf>, out: Option<PathBuf>, dry_run: bool
 pub(crate) fn dep(action: crate::support::cli::DepAction) {
     match action {
         crate::support::cli::DepAction::Sync { project } => sync_deps(project),
+        crate::support::cli::DepAction::Fetch {
+            project,
+            package,
+            version,
+        } => fetch_deps(project, package, version),
     }
 }
 
@@ -33,8 +38,10 @@ pub(crate) fn dep(action: crate::support::cli::DepAction) {
 fn sync_deps(project: Option<PathBuf>) {
     let dir = project.unwrap_or_else(|| PathBuf::from("."));
     match crate::project::dep_sync::sync(&dir) {
-        Ok(moved) if moved.is_empty() => println!("no registry dependency to move"),
-        Ok(moved) => {
+        Ok((moved, locked)) if moved.is_empty() => {
+            println!("{locked} vendored package(s) recorded in hvolt.lock; nothing to move")
+        }
+        Ok((moved, locked)) => {
             for item in &moved {
                 println!(
                     "✓ {} → {} (from {})",
@@ -43,7 +50,10 @@ fn sync_deps(project: Option<PathBuf>) {
                     item.from.display()
                 );
             }
-            println!("{} package(s) now live under deps/", moved.len());
+            println!(
+                "{} package(s) moved into vendor/, {locked} recorded in hvolt.lock",
+                moved.len()
+            );
         }
         Err(e) => {
             eprintln!("✗ {}", e);
@@ -308,4 +318,41 @@ fn copy_dir_flat(src: &std::path::Path, dst: &std::path::Path) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// `hvolt dep fetch`: pull registry packages into `vendor/` and record them in `hvolt.lock`.
+fn fetch_deps(project: Option<PathBuf>, package: Option<String>, version: Option<String>) {
+    let dir = project.unwrap_or_else(|| PathBuf::from("."));
+    let requests = match (package, version) {
+        (Some(name), Some(version)) => vec![crate::project::fetch::Requested { name, version }],
+        (Some(name), None) => {
+            eprintln!("✗ --package {name} needs --version");
+            crate::support::cli_exit(1);
+            return;
+        }
+        _ => crate::project::fetch::declared_requests(&dir).unwrap_or_else(|error| {
+            eprintln!("✗ {error}");
+            crate::support::cli_exit(1);
+            Vec::new()
+        }),
+    };
+    if requests.is_empty() {
+        println!("no registry dependency to fetch");
+        return;
+    }
+    match crate::project::fetch::fetch(&dir, &requests) {
+        Ok(done) => {
+            for item in &done {
+                println!("✓ {}@{} -> {}", item.package, item.version, item.vendor);
+            }
+            println!(
+                "{} package(s) in vendor/, recorded in hvolt.lock",
+                done.len()
+            );
+        }
+        Err(error) => {
+            eprintln!("✗ {error}");
+            crate::support::cli_exit(1);
+        }
+    }
 }

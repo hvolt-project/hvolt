@@ -647,6 +647,14 @@ pub(crate) fn emit_params(out: &mut String, comp: &ComponentInfo) {
     // reference leaves it out of the interface (measured: fixtures/_static-member golden).
     out.push_str(&format!("interface {}_Params {{\n", comp.name));
     for f in comp.fields.iter().filter(|f| !f.is_static) {
+        // A custom-decorator member is not part of the constructor contract: the reference never
+        // calls `createVariableInitStatement` for it, and the interface entry is created there, so
+        // `_Params` stays without the field (measured: probe-customdeco-noinit and -adjacent, whose
+        // `interface Index_Params { }` is empty while `setInitiallyProvidedValue` keeps its
+        // `if (params.x !== undefined) { this.x = params.x; }`).
+        if crate::build::stage::process_component_member::custom_decorator_member(f) {
+            continue;
+        }
         // A plain member — no decorator, no accessibility keyword, not `readonly` — keeps its
         // comment block here as well, because the reference's synthesized interface entry
         // reuses the source node (`fixtures/comment-leading`: `/* MEMBER_PLAIN */` appears
@@ -664,6 +672,294 @@ pub(crate) fn emit_params(out: &mut String, comp: &ComponentInfo) {
         out.push_str(&format!("    {}?{};\n", f.name, f.type_annotation()));
     }
     out.push_str("}\n");
+}
+
+/// `@Component({ freezeWhenInactive: … })` on the struct named `name`: the initializer the
+/// reference passes to `super["initAllowComponentFreeze"](…)`.
+///
+/// The reference settles this per struct, not per file: `processMembers`
+/// (`process_component_class.js`) passes the struct's **own** decorator nodes to
+/// `decoratorAssignParams`, and `isFreezeComponents` only accepts a property assignment named
+/// `freezeWhenInactive` inside them. A file-wide `contains` on the source therefore put the guard
+/// on the plain parent that shares the file with a frozen child (measured on
+/// `/tmp/t-probe-freeze-opt`: both `ProbeFreezeInactive` and `Child` carried it).
+///
+/// The value is the property's own initializer, because the reference drops the same node into
+/// the call (`super["initAllowComponentFreeze"](e.componentFreezeParam)`) — `freezeWhenInactive:
+/// flag` is emitted as written, and `false` is passed through as `false`.
+///
+/// The decorator run is read from the token stream (the route `declaration_attributes` takes), so
+/// a `@Component` written ahead of `export` is seen too. Only the option object's own properties
+/// are read: a `freezeWhenInactive` nested deeper in the argument is not an option of the
+/// decorator, and `@Component(options)` naming a variable has no property to pass.
+pub(crate) fn freeze_when_inactive_option(source: &str, name: &str) -> Option<String> {
+    let tokens: Vec<crate::build::lex::Token<'_>> = crate::build::lex::tokenize(source)
+        .into_iter()
+        .filter(|token| token.kind != crate::build::lex::Kind::Comment)
+        .collect();
+    // This struct's declaration. The prepared source spells a struct as a class (`struct` is
+    // rewritten before the parser sees it), and a file cannot declare the same name twice, so
+    // the first `struct`/`class` followed by the name is this component's own.
+    let declaration = tokens.windows(2).position(|pair| {
+        pair[0].kind == crate::build::lex::Kind::Ident
+            && (pair[0].text == "struct" || pair[0].text == "class")
+            && pair[1].kind == crate::build::lex::Kind::Ident
+            && pair[1].text == name
+    })?;
+    // Walk back over that declaration's decorator run: `@Name`, `@Name(…)`, `export`, `default`.
+    let mut back = declaration;
+    // The argument list the walk just skipped, belonging to the decorator name that follows it.
+    let mut arguments: Option<(usize, usize)> = None;
+    loop {
+        let previous = tokens.get(back.checked_sub(1)?)?;
+        if previous.kind == crate::build::lex::Kind::Ident
+            && (previous.text == "export" || previous.text == "default")
+        {
+            back -= 1;
+            continue;
+        }
+        if previous.is_punct(')') {
+            let open = matching_parenthesis(&tokens, back - 1)?;
+            arguments = Some((open, back - 1));
+            back = open;
+            continue;
+        }
+        if previous.kind == crate::build::lex::Kind::Ident
+            && back >= 2
+            && tokens[back - 2].is_punct('@')
+        {
+            if previous.text == "Component" {
+                // `@Component` on its own takes no options at all.
+                let (open, close) = arguments?;
+                return freeze_option_value(source, &tokens[open + 1..close]);
+            }
+            arguments = None;
+            back -= 2;
+            continue;
+        }
+        return None;
+    }
+}
+
+/// The index of the `(` matching the `)` at `close`.
+fn matching_parenthesis(tokens: &[crate::build::lex::Token<'_>], close: usize) -> Option<usize> {
+    if !tokens.get(close)?.is_punct(')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut index = close;
+    loop {
+        let token = tokens.get(index)?;
+        if token.is_punct(')') {
+            depth += 1;
+        } else if token.is_punct('(') {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+        index = index.checked_sub(1)?;
+    }
+}
+
+/// The `freezeWhenInactive` property of one `@Component(…)` argument list, as written.
+fn freeze_option_value(source: &str, arguments: &[crate::build::lex::Token<'_>]) -> Option<String> {
+    const KEY: &str = "freezeWhenInactive";
+    // The option object literal. `@Component(options)` names a variable and has no property here.
+    let object = arguments.iter().position(|token| token.is_punct('{'))?;
+    let mut depth = 0i32;
+    let mut index = object + 1;
+    while let Some(token) = arguments.get(index) {
+        if token.is_punct('{') || token.is_punct('(') || token.is_punct('[') {
+            depth += 1;
+            index += 1;
+            continue;
+        }
+        if token.is_punct('}') || token.is_punct(')') || token.is_punct(']') {
+            if depth == 0 {
+                return None;
+            }
+            depth -= 1;
+            index += 1;
+            continue;
+        }
+        let names_key = match token.kind {
+            crate::build::lex::Kind::Ident => token.text == KEY,
+            // The reference compares the property name's text, which a quoted key carries too.
+            crate::build::lex::Kind::Str => {
+                token.text.trim_matches(|c| c == '\'' || c == '"') == KEY
+            }
+            _ => false,
+        };
+        let assignment = depth == 0
+            && names_key
+            && arguments
+                .get(index + 1)
+                .is_some_and(|next| next.is_punct(':'));
+        if assignment {
+            let first = arguments.get(index + 2)?;
+            let start = first.start;
+            let mut end = first.end;
+            let mut depth = 0i32;
+            let mut inner = index + 2;
+            while let Some(token) = arguments.get(inner) {
+                if token.is_punct('{') || token.is_punct('(') || token.is_punct('[') {
+                    depth += 1;
+                } else if token.is_punct('}') || token.is_punct(')') || token.is_punct(']') {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                } else if depth == 0 && token.is_punct(',') {
+                    break;
+                }
+                end = token.end;
+                inner += 1;
+            }
+            // The decorator is read from this same source, so the offsets are its own.
+            if !source.is_char_boundary(start) || !source.is_char_boundary(end) {
+                return None;
+            }
+            return Some(source[start..end].trim().to_string());
+        }
+        index += 1;
+    }
+    None
+}
+
+/// `@Reusable({ memoryOptimizationStrategy: … })` on the struct named `name`: the initializer the
+/// reference passes to `super["__setReusableMemOptStrategy__Internal"](…)`.
+///
+/// `process_component_class.js` settles this in `processMembers`, right beside the freeze flag:
+/// `decoratorAssignParamsForReusable` runs `isReuseMemOptComponents` over the struct's **own**
+/// decorator nodes, which accepts any property assignment named `memoryOptimizationStrategy`
+/// (`pre_define.DECORATOR_COMPONENT_REUSEMEMOPT`) and keeps its initializer
+/// (`a.memOptParam = t.initializer`); `decoratorComponentParamForReusable` then drops that same
+/// node into the guarded call, so the argument is the expression as written. There is no version
+/// gate on it — the `isCompatibleVersionOverTarget(26)` in the same expression guards
+/// `createResetStateVarsOnReuseForV1`, not this guard.
+///
+/// Two properties of that read are kept here:
+/// - The whole decorator run is searched, not just `@Reusable`: the reference hands
+///   `decoratorAssignParamsForReusable` every decorator of the struct (`getAllDecorators`), and
+///   the first one carrying the property wins.
+/// - The guard belongs to the declaring struct, so a plain `@Component` sharing the file with a
+///   reused child reads `None`.
+pub(crate) fn reuse_mem_opt_option(source: &str, name: &str) -> Option<String> {
+    let tokens: Vec<crate::build::lex::Token<'_>> = crate::build::lex::tokenize(source)
+        .into_iter()
+        .filter(|token| token.kind != crate::build::lex::Kind::Comment)
+        .collect();
+    // This struct's own declaration (the prepared source spells `struct` as `class`).
+    let declaration = tokens.windows(2).position(|pair| {
+        pair[0].kind == crate::build::lex::Kind::Ident
+            && (pair[0].text == "struct" || pair[0].text == "class")
+            && pair[1].kind == crate::build::lex::Kind::Ident
+            && pair[1].text == name
+    })?;
+    // Walk back over that declaration's decorator run: `@Name`, `@Name(…)`, `export`, `default`.
+    let mut back = declaration;
+    // The argument list the walk just skipped, belonging to the decorator name that follows it.
+    let mut arguments: Option<(usize, usize)> = None;
+    loop {
+        let previous = tokens.get(back.checked_sub(1)?)?;
+        if previous.kind == crate::build::lex::Kind::Ident
+            && (previous.text == "export" || previous.text == "default")
+        {
+            back -= 1;
+            continue;
+        }
+        if previous.is_punct(')') {
+            let open = matching_parenthesis(&tokens, back - 1)?;
+            arguments = Some((open, back - 1));
+            back = open;
+            continue;
+        }
+        if previous.kind == crate::build::lex::Kind::Ident
+            && back >= 2
+            && tokens[back - 2].is_punct('@')
+        {
+            // Every decorator of the run is asked, as `getAllDecorators` is; a decorator without
+            // an argument list has no property to hand over.
+            if let Some((open, close)) = arguments {
+                if let Some(value) = mem_opt_value(source, &tokens[open + 1..close]) {
+                    return Some(value);
+                }
+            }
+            arguments = None;
+            back -= 2;
+            continue;
+        }
+        return None;
+    }
+}
+
+/// The `memoryOptimizationStrategy` property of one decorator argument list, as written.
+///
+/// The walk is `freeze_option_value`'s with the other property name; it is kept separate rather
+/// than parameterised so that the freeze read stays exactly as measured.
+fn mem_opt_value(source: &str, arguments: &[crate::build::lex::Token<'_>]) -> Option<String> {
+    const KEY: &str = "memoryOptimizationStrategy";
+    // The option object literal. `@Reusable(options)` names a variable and has no property here.
+    let object = arguments.iter().position(|token| token.is_punct('{'))?;
+    let mut depth = 0i32;
+    let mut index = object + 1;
+    while let Some(token) = arguments.get(index) {
+        if token.is_punct('{') || token.is_punct('(') || token.is_punct('[') {
+            depth += 1;
+            index += 1;
+            continue;
+        }
+        if token.is_punct('}') || token.is_punct(')') || token.is_punct(']') {
+            if depth == 0 {
+                return None;
+            }
+            depth -= 1;
+            index += 1;
+            continue;
+        }
+        let names_key = match token.kind {
+            crate::build::lex::Kind::Ident => token.text == KEY,
+            // The reference compares the property name's text, which a quoted key carries too.
+            crate::build::lex::Kind::Str => {
+                token.text.trim_matches(|c| c == '\'' || c == '"') == KEY
+            }
+            _ => false,
+        };
+        let assignment = depth == 0
+            && names_key
+            && arguments
+                .get(index + 1)
+                .is_some_and(|next| next.is_punct(':'));
+        if assignment {
+            let first = arguments.get(index + 2)?;
+            let start = first.start;
+            let mut end = first.end;
+            let mut depth = 0i32;
+            let mut inner = index + 2;
+            while let Some(token) = arguments.get(inner) {
+                if token.is_punct('{') || token.is_punct('(') || token.is_punct('[') {
+                    depth += 1;
+                } else if token.is_punct('}') || token.is_punct(')') || token.is_punct(']') {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                } else if depth == 0 && token.is_punct(',') {
+                    break;
+                }
+                end = token.end;
+                inner += 1;
+            }
+            // The decorator is read from this same source, so the offsets are its own.
+            if !source.is_char_boundary(start) || !source.is_char_boundary(end) {
+                return None;
+            }
+            return Some(source[start..end].trim().to_string());
+        }
+        index += 1;
+    }
+    None
 }
 
 /// The generated component class for one `struct`.
@@ -723,6 +1019,19 @@ pub(crate) fn emit_v1_class(
     out.push_str("    constructor(parent, params, __localStorage, elmtId = -1, paramsLambda = undefined, extraInfo) {\n");
     out.push_str("        super(parent, __localStorage, elmtId, extraInfo);\n");
     out.push_str("        if (typeof paramsLambda === \"function\") {\n            this.paramsGenerator_ = paramsLambda;\n        }\n");
+    // `@Component({ freezeWhenInactive: … })`: the reference opens the constructor with the guard
+    // that hands the flag to the base class, and only when the base implements it. Which struct
+    // gets it is a per-struct decision — `processMembers` hands that struct's own decorators to
+    // `decoratorAssignParams` — so a plain parent declared in the same file as a frozen child
+    // emits nothing, and the value is the property's own initializer, not a hard-coded `true`
+    // (measured on the probes /tmp/t-probe-freeze-opt and /tmp/probe-freeze-3level2).
+    if let Some(freeze) = &comp.freeze_when_inactive {
+        out.push_str("        if (super[\"initAllowComponentFreeze\"] && typeof super[\"initAllowComponentFreeze\"] === \"function\") {\n");
+        out.push_str(&format!(
+            "            super[\"initAllowComponentFreeze\"]({freeze});\n"
+        ));
+        out.push_str("        }\n");
+    }
     for (index, f) in comp.fields.iter().enumerate() {
         // The constructor statement of one member carries the comment block of the member
         // after it, right before the arguments the reference appends (measured:
@@ -730,6 +1039,21 @@ pub(crate) fn emit_v1_class(
         // `/* MEMBER_READONLY */` + `, this, "tagged");`).
         let carried = carried_comments(comp, index);
         emit_v1_field_init(out, f, local, &carried);
+    }
+    // `decoratorComponentParamForReusable` (process_component_class.js): the reference hands the
+    // guard to `updateConstructor(…, [...C, ...e], !0)`, i.e. it lands **after** the member
+    // assignments and before `setInitiallyProvidedValue`, not in the constructor's head where
+    // the freeze flag sits today. The argument is the property's own initializer, passed
+    // through as written. Only the struct that declares the property carries it (measured:
+    // probe-memopt-members, where `MemberCard` has it after `this.plain = 3;` and the sibling
+    // `Index` has none; probe-reuse-memopt, whose struct declares no members, so the two
+    // positions coincide there).
+    if let Some(strategy) = &comp.mem_opt_strategy {
+        out.push_str("        if (super[\"__setReusableMemOptStrategy__Internal\"] && typeof super[\"__setReusableMemOptStrategy__Internal\"] === \"function\") {\n");
+        out.push_str(&format!(
+            "            super[\"__setReusableMemOptStrategy__Internal\"]({strategy});\n"
+        ));
+        out.push_str("        }\n");
     }
     out.push_str("        this.setInitiallyProvidedValue(params);\n");
     for f in &comp.fields {
@@ -771,9 +1095,17 @@ pub(crate) fn emit_v1_class(
     }
     emit_members(out, comp, local, FieldDecl::V1)?;
     emit_rerender(out, local);
-    // `createResetStateVarsOnReuseForV1` only runs when the reference sees
-    // `compatibleSdkVersion >= 26`; the default project targets API 17, where
-    // `updateRecycleElmtId` above is the whole reuse hook (measured: reusable golden).
+    // `createResetStateVarsOnReuseForV1` (process_component_class.js) runs when the reference
+    // sees `compatibleSdkVersion >= 26` (`isCompatibleVersionOverTarget(26)`), and it is not a
+    // `@Reusable`-only output: the predicate it is paired with, `isReusableComponent(t, !1)`,
+    // compares the struct's decorators against `COMPONENT_DECORATOR_COMPONENT` when its second
+    // argument is false — "carries `@Component`", not "carries `@Reusable`" (the name misleads;
+    // measured on /tmp/memopt-truth/fixtures/probe-memopt-members, where the plain `Index` emits
+    // an empty method beside the reused `MemberCard`). The default project targets API 17, where
+    // `updateRecycleElmtId` above stays the whole reuse hook (measured: reusable golden).
+    if crate::build::ets::api_available::uses_recycle_render_stack() {
+        emit_v1_reset_state_vars(out, comp);
+    }
     emit_entry_name(out, comp);
     out.push_str("}\n");
     Ok(())
@@ -903,6 +1235,48 @@ fn fields_is_v1(fields: &FieldDecl) -> bool {
     matches!(fields, FieldDecl::V1)
 }
 
+/// `resetStateVarsOnReuse` for a V1 component: the reuse hook the reference adds at API 26.
+///
+/// The body is the block the member pass filled while reading the struct, so three decorators
+/// contribute, and they do so in source order (measured: probe-v1-reuse26, `@LocalStorageProp
+/// ls`, `@Consume c1`, `@Link l1`, `@StorageProp sp`, `@Consume c2` in that order):
+/// - `@StorageProp name` / `@LocalStorageProp name` → `this.__name.resetSource()` — NO argument,
+///   unlike the `@Link` form (`createStoragePropReuseDecl`, pushed by `createVariableInitStatement`
+///   for both decorators);
+/// - `@Consume name` → `this.reInitializeConsume(<key>, "<name>"[, <initial>])`, its arguments
+///   coming from the same builder the constructor line uses (`consume_call_args`), because the
+///   reference hands one array `e` to both calls.
+///
+/// `@State`, `@Prop`, `@ObjectLink`, `@StorageLink`, `@LocalStorageLink`, a watched `@State` and
+/// a plain field add nothing (probe-memopt-decorators).
+///
+/// The `@Link` statements are the last group, not interleaved: `createResetStateVarsOnReuseForV1`
+/// walks `linkCollection` and appends `t.push(createReusePropertyDecl(e))` to the body it was
+/// handed, after the per-member statements are already in it. The golden for
+/// probe-v1-reuse26 shows the split: `this.__ls.resetSource()`, `this.reInitializeConsume('k1',
+/// "c1")`, `this.__sp.resetSource()`, `this.reInitializeConsume('k1', "c2", 'dflt')`, then
+/// `this.__l1.resetSource(params.l1)`.
+pub(crate) fn emit_v1_reset_state_vars(out: &mut String, comp: &ComponentInfo) {
+    out.push_str("    public resetStateVarsOnReuse(params: Object): void {\n");
+    for f in comp.fields.iter().filter(|field| !field.is_static) {
+        if f.has("Consume") {
+            out.push_str(&format!(
+                "        this.reInitializeConsume({});\n",
+                crate::build::stage::process_component_member::consume_call_args(f)
+            ));
+        } else if f.has("StorageProp") || f.has("LocalStorageProp") {
+            out.push_str(&format!("        this.__{}.resetSource();\n", f.name));
+        }
+    }
+    for f in comp.fields.iter().filter(|field| field.has("Link")) {
+        out.push_str(&format!(
+            "        this.__{}.resetSource(params.{});\n",
+            f.name, f.name
+        ));
+    }
+    out.push_str("    }\n");
+}
+
 /// Only an `@Entry` component carries the entry name.
 pub(crate) fn emit_entry_name(out: &mut String, comp: &ComponentInfo) {
     if comp.is_entry {
@@ -915,7 +1289,10 @@ pub(crate) fn emit_entry_name(out: &mut String, comp: &ComponentInfo) {
 
 #[cfg(test)]
 mod tests {
-    use super::{context_stack_header, file_facts, is_simple_type_text};
+    use super::{
+        context_stack_header, file_facts, freeze_when_inactive_option, is_simple_type_text,
+        reuse_mem_opt_option,
+    };
 
     /// The file-level flag and the declared names come from the decorator, whatever modifier
     /// the declaration carries (`process_component_class.js` `isBuilderOrLocalBuilder`).
@@ -1091,5 +1468,95 @@ mod tests {
         assert!(is_simple_type_text(Some("Kind | undefined"), &facts));
         assert!(is_simple_type_text(Some("Kind"), &facts));
         assert!(!is_simple_type_text(Some("Model | undefined"), &facts));
+    }
+
+    /// The guard belongs to the struct that declares the option: a plain `@Component` sharing the
+    /// file with a frozen child has no option object, or one without the property.
+    #[test]
+    fn only_the_declaring_struct_has_the_freeze_option() {
+        let source = "@Entry\n@Component\nstruct Parent {}\n\n@Component({ freezeWhenInactive: true })\nstruct Child {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "Child").as_deref(),
+            Some("true")
+        );
+        assert_eq!(freeze_when_inactive_option(source, "Parent"), None);
+    }
+
+    /// `@Reusable({ memoryOptimizationStrategy: … })` is read off the struct's own decorator run,
+    /// and what the constructor hands to the base class is the initializer as written.
+    #[test]
+    fn the_reuse_memory_strategy_is_passed_through_as_written() {
+        let source = "@Component\nstruct Plain {}\n\n@Reusable({ memoryOptimizationStrategy: ReusableMemOptStrategy.DEFAULT })\n@Component\nstruct Reused {}\n";
+        assert_eq!(
+            reuse_mem_opt_option(source, "Reused").as_deref(),
+            Some("ReusableMemOptStrategy.DEFAULT")
+        );
+        assert_eq!(reuse_mem_opt_option(source, "Plain"), None);
+        // `@Reusable` on its own names no strategy.
+        assert_eq!(
+            reuse_mem_opt_option("@Reusable\n@Component\nstruct Bare {}\n", "Bare"),
+            None
+        );
+    }
+
+    /// The reference asks every decorator of the struct (`getAllDecorators`), so the property is
+    /// found wherever it sits in the run, and a quoted key carries the same text it compares.
+    #[test]
+    fn the_reuse_memory_strategy_is_found_anywhere_in_the_decorator_run() {
+        let source =
+            "@Reusable({ memoryOptimizationStrategy: strategy })\n@Component\nstruct First {}\n";
+        assert_eq!(
+            reuse_mem_opt_option(source, "First").as_deref(),
+            Some("strategy")
+        );
+        let quoted = "@Reusable({ \"memoryOptimizationStrategy\": ReusableMemOptStrategy.HIGH })\n@Component\nstruct Quoted {}\n";
+        assert_eq!(
+            reuse_mem_opt_option(quoted, "Quoted").as_deref(),
+            Some("ReusableMemOptStrategy.HIGH")
+        );
+    }
+
+    /// The value is the property's own initializer — the reference passes that node through — and
+    /// the property is found wherever it sits in the object, quoted key included.
+    #[test]
+    fn the_freeze_option_keeps_the_initializer_as_written() {
+        let source = "@Component({ freezeWhenInactive: flag })\nstruct A {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "A").as_deref(),
+            Some("flag")
+        );
+        let source = "@Component({ freezeWhenInactive: false })\nstruct B {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "B").as_deref(),
+            Some("false")
+        );
+        let source = "@Component({ reusePool: ReusePool.PER_INSTANCE, freezeWhenInactive: a ? b : c })\nstruct C {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "C").as_deref(),
+            Some("a ? b : c")
+        );
+        let source = "@Component({ 'freezeWhenInactive': true })\nstruct D {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "D").as_deref(),
+            Some("true")
+        );
+    }
+
+    /// `@Component` spelled ahead of `export`, and the shorthands that carry no assignment: the
+    /// reference reads a property assignment only, so a shorthand and a bare variable argument
+    /// both emit nothing.
+    #[test]
+    fn a_bare_decorator_argument_or_a_shorthand_has_no_option() {
+        let source = "@Entry @Component({ freezeWhenInactive: true }) export struct E {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "E").as_deref(),
+            Some("true")
+        );
+        let source = "const freezeWhenInactive = true;\n@Component(options)\nstruct F {}\n";
+        assert_eq!(freeze_when_inactive_option(source, "F"), None);
+        // `@ComponentV2` never emits the guard: the reference builds it in the V1 class body
+        // only, so its options are not read here even when they name the property.
+        let source = "@ComponentV2({ freezeWhenInactive: true })\nstruct G {}\n";
+        assert_eq!(freeze_when_inactive_option(source, "G"), None);
     }
 }

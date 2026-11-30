@@ -82,6 +82,10 @@ pub(crate) fn build(
         // instantiation, shrinking `libxb_components.so` from 206 608 to 92 552 bytes and
         // dropping 178 exported `NapiUtils::toNapiValue<…>` symbols (clashbox, 2026-11-08).
         .arg(format!("-DCMAKE_BUILD_TYPE={build_type}"))
+        // A dependency that ships headers (a  with , unpacked into the project
+        // vendor) is only reachable from the module CMakeLists through a path it cannot know, so
+        // every vendored include directory is put on the compiler command line here.
+        .args(include_flags(module_dir))
         .arg("-G")
         .arg("Ninja")
         .arg(module_dir)
@@ -107,6 +111,21 @@ pub(crate) fn build(
         ));
     }
     Ok(build_dir.to_path_buf())
+}
+
+/// Every `.so` under `dir`, at any depth.
+fn collect_built_sos(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_built_sos(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "so") {
+            out.push(path);
+        }
+    }
 }
 
 /// Strip every `.so` in `dir` in place, like the reference's CacheNativeLibs.
@@ -173,16 +192,15 @@ pub(crate) fn build_all(
         let build_dir = build_root;
         let built = build(sdk_root, &module_dir, &build_dir, "Debug")?;
         strip(sdk_root, &built)?;
-        for entry in std::fs::read_dir(&built)
-            .map_err(|e| format!("read {}: {e}", built.display()))?
-            .flatten()
-        {
-            let p = entry.path();
-            if p.extension().map(|e| e == "so").unwrap_or(false) {
-                let dest = libs.join(p.file_name().unwrap());
-                std::fs::copy(&p, &dest).map_err(|e| format!("copy {}: {e}", p.display()))?;
-                produced.push(dest);
-            }
+        // A CMake project may add_subdirectory targets: their shared objects land one level
+        // down (laya/liblaya.so). The packer only walks libs/, so every built .so has to be
+        // lifted out of the tree, not just the top-level ones.
+        let mut found: Vec<std::path::PathBuf> = Vec::new();
+        collect_built_sos(&built, &mut found);
+        for p in found {
+            let dest = libs.join(p.file_name().unwrap());
+            std::fs::copy(&p, &dest).map_err(|e| format!("copy {}: {e}", p.display()))?;
+            produced.push(dest);
         }
     }
     Ok(produced)
@@ -216,4 +234,46 @@ mod tests {
         assert_eq!(cxx_runtime(&root), None);
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
+}
+
+///  flags for every  under the project vendor, found from  upwards.
+fn include_flags(module_dir: &Path) -> Vec<String> {
+    // The project root, not the module: members carry an `hvolt.toml` of their own, and their
+    // `vendor/` is not where packages live.
+    let Some(root) = module_dir
+        .ancestors()
+        .filter(|dir| dir.join("hvolt.toml").is_file())
+        .last()
+    else {
+        return Vec::new();
+    };
+    let vendor = root.join("vendor");
+    let mut flags = Vec::new();
+    let Ok(scopes) = std::fs::read_dir(&vendor) else {
+        return flags;
+    };
+    for scope in scopes.flatten() {
+        let path = scope.path();
+        if !path.is_dir() {
+            continue;
+        }
+        // vendor/<name>@<version>/include and vendor/<scope>/<name>@<version>/include.
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(inner) = std::fs::read_dir(&path) {
+            for package in inner.flatten() {
+                candidates.push(package.path().join("include"));
+            }
+        }
+        candidates.push(path.join("include"));
+        for include in candidates {
+            if include.is_dir() {
+                flags.push(format!("-I{}", include.display()));
+            }
+        }
+    }
+    if flags.is_empty() {
+        return Vec::new();
+    }
+    // One flag, not one per directory: cmake keeps only the last -DCMAKE_CXX_FLAGS given.
+    vec![format!("-DCMAKE_CXX_FLAGS={}", flags.join(" "))]
 }

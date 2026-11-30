@@ -247,6 +247,7 @@ pub(crate) fn render_module_json(
             &crate::build::artifacts::module_json::RenderInput {
                 app: &app,
                 module: module_cfg,
+                module_dir: Some(std::path::Path::new(&module_dir)),
                 ids: &ids,
                 build_mode: &build_mode,
                 compile_sdk_version: &compile_sdk_version,
@@ -283,6 +284,7 @@ pub(crate) fn render_module_json(
         if pack_info {
             let pi = crate::build::artifacts::pack_info::render(
                 &crate::build::artifacts::pack_info::PackInput {
+                    module_dir: Some(std::path::Path::new(&module_dir)),
                     module_name: &module_dir,
                     module: module_cfg,
                     app: &app,

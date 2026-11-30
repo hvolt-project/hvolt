@@ -68,7 +68,12 @@ pub fn run(from: Option<&Path>, out: Option<&Path>, dry_run: bool) -> Result<(),
     app_cfg.dependencies = collect_dependencies(&from, &out, &mut gaps)?;
     write_app_toml(&out, &app_cfg)?;
     for (dir, cfg) in &modules {
-        let module_root = out.join(dir);
+        let out_dir = if dir.starts_with("..") {
+            dir.rsplit('/').next().unwrap_or(dir).to_string()
+        } else {
+            dir.clone()
+        };
+        let module_root = out.join(&out_dir);
         let src_main = from.join(dir).join("src/main");
         let mut ability_files: Vec<String> = vec![cfg.module.entry.clone()];
         ability_files.extend(cfg.module.abilities.iter().map(|a| a.entry.clone()));
@@ -92,6 +97,7 @@ pub fn run(from: Option<&Path>, out: Option<&Path>, dry_run: bool) -> Result<(),
         copy_obfuscation(&from.join(dir), &module_root, cfg, &mut gaps)?;
         write_module_toml(&module_root, cfg)?;
     }
+    vendored_dependencies(&from, &out, &modules, &mut gaps)?;
     import_app_scope(&from, &out, &mut gaps)?;
 
     print_gaps(&gaps);
@@ -354,7 +360,15 @@ fn read_app_config(from: &Path, gaps: &mut Gaps) -> Result<AppConfig, String> {
         if let Some(mods) = bp.get("modules").and_then(|m| m.as_array()) {
             for m in mods {
                 if let Some(p) = m.get("srcPath").and_then(|s| s.as_str()) {
-                    members.push(p.trim_start_matches("./").to_string());
+                    // A member outside the project (`../../xmax_sdk`, as an example app writes it)
+                    // is carried into the output under its last segment; the relative path it
+                    // came with cannot be recreated there.
+                    let raw = p.trim_start_matches("./");
+                    members.push(if raw.starts_with("..") {
+                        raw.rsplit('/').next().unwrap_or(raw).to_string()
+                    } else {
+                        raw.to_string()
+                    });
                 }
             }
         }
@@ -387,6 +401,7 @@ fn read_app_config(from: &Path, gaps: &mut Gaps) -> Result<AppConfig, String> {
             bundle_type: str_at(&a, &["bundleType"]).unwrap_or_else(|| "app".into()),
             products,
             runtime_os: crate::support::config::DEFAULT_RUNTIME_OS.into(),
+            build_mode: "debug".into(),
             members,
             build: Default::default(),
             signing,
@@ -1200,25 +1215,80 @@ fn module_dependencies(member: &str, module_dir: &Path) -> BTreeMap<String, Depe
     let Some(map) = v.get("dependencies").and_then(|d| d.as_object()) else {
         return deps;
     };
-    for (name, spec) in map {
-        if let Some(path) = spec.as_str().and_then(|s| s.strip_prefix("file:")) {
-            let cleaned = path.trim_start_matches("./");
-            let recorded = if cleaned.starts_with("..") {
-                cleaned.to_string()
-            } else {
-                format!("{}/{}", member, cleaned)
-            };
-            deps.insert(
-                name.clone(),
-                Dependency {
-                    path: Some(recorded),
-                    version: Some("1.0.0".to_string()),
-                    ..Dependency::default()
-                },
-            );
+    for (name, spec) in module_dependency_entries(module_dir) {
+        match spec {
+            // A `.so` is a native binding the native chain builds in place, not a package with a
+            // payload: it keeps the member-relative path assemble expects.
+            ModuleDependency::File(relative) if name.ends_with(".so") => {
+                let recorded = if relative.starts_with("..") {
+                    relative.clone()
+                } else {
+                    format!("{member}/{relative}")
+                };
+                deps.insert(
+                    name.clone(),
+                    Dependency {
+                        path: Some(recorded),
+                        version: Some("1.0.0".to_string()),
+                        ..Dependency::default()
+                    },
+                );
+            }
+            // Any other `file:` dependency becomes a vendored package:
+            // vendor/<name>@<version>/, which is what dep sync and dep fetch also produce.
+            ModuleDependency::File(_) => {
+                deps.insert(
+                    name.clone(),
+                    Dependency {
+                        path: Some(format!("../vendor/{name}@1.0.0")),
+                        version: Some("1.0.0".to_string()),
+                        ..Dependency::default()
+                    },
+                );
+            }
+            ModuleDependency::Version(version) => {
+                deps.insert(
+                    name.clone(),
+                    Dependency {
+                        path: None,
+                        version: Some(version),
+                        ..Dependency::default()
+                    },
+                );
+            }
         }
     }
+    let _ = member;
     deps
+}
+
+/// One dependency a module declares.
+enum ModuleDependency {
+    /// A `file:` target, kept relative to the module as written.
+    File(String),
+    /// A version naming a registry package.
+    Version(String),
+}
+
+/// The dependencies a module declares, in both forms.
+fn module_dependency_entries(module_dir: &Path) -> Vec<(String, ModuleDependency)> {
+    let pkg = module_dir.join("oh-package.json5");
+    let Ok(v) = read_json5(&pkg) else {
+        return Vec::new();
+    };
+    let Some(map) = v.get("dependencies").and_then(|d| d.as_object()) else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter_map(|(name, spec)| {
+            let text = spec.as_str()?;
+            let entry = match text.strip_prefix("file:") {
+                Some(path) => ModuleDependency::File(path.trim_start_matches("./").to_string()),
+                None => ModuleDependency::Version(text.to_string()),
+            };
+            Some((name.clone(), entry))
+        })
+        .collect()
 }
 
 fn copy_ets(
@@ -1835,4 +1905,61 @@ mod module_dependency_path_tests {
         assert_eq!(paid.app.bundle.as_deref(), Some("org.example.app.paid"));
         let _ = fs::remove_dir_all(&root);
     }
+}
+
+/// Normalizes every `file:` dependency of the members into `vendor/<name>@<version>/`.
+///
+/// `module_dependencies` writes that location into each declaration; this is what puts something
+/// there. A directory dependency is flattened as it lies, and an archive (`.har`) is unpacked
+/// first — the same two shapes `dep sync` and `dep fetch` produce, so the build reads one layout.
+fn vendored_dependencies(
+    from: &Path,
+    out: &Path,
+    modules: &[(String, ModuleConfig)],
+    gaps: &mut Gaps,
+) -> Result<(), String> {
+    for (dir, _cfg) in modules {
+        let module_dir = from.join(dir);
+        for (name, entry) in module_dependency_entries(&module_dir) {
+            let ModuleDependency::File(relative) = entry else {
+                continue;
+            };
+            let declared = module_dir.join(&relative);
+            // The declaration may name a cache that no longer exists (`../.har-cache/x.har`); the
+            // same archive is usually kept beside the module, under `libs/`.
+            let source = if declared.exists() {
+                declared
+            } else {
+                let beside = module_dir
+                    .join("libs")
+                    .join(relative.rsplit('/').next().unwrap_or(&relative));
+                if beside.exists() {
+                    beside
+                } else {
+                    gaps.push(format!(
+                        "{name}: declared `file:{relative}` by {dir} but not found"
+                    ));
+                    continue;
+                }
+            };
+            let vendored = out.join(format!("vendor/{name}@1.0.0"));
+            let staging = out.join(format!(".migrate-{}", name.replace('/', "+")));
+            if staging.exists() {
+                std::fs::remove_dir_all(&staging).ok();
+            }
+            let root = if source.is_dir() {
+                source.clone()
+            } else {
+                crate::project::fetch::unpack_path(&source, &staging)?;
+                staging.clone()
+            };
+            let shape = crate::project::dep_sync::flatten(&root, &vendored)?;
+            let entry = crate::project::dep_sync::package_entry(&root, shape);
+            crate::project::dep_sync::write_manifest(&vendored, &name, shape, entry.as_deref())?;
+            if staging.exists() {
+                std::fs::remove_dir_all(&staging).ok();
+            }
+        }
+    }
+    Ok(())
 }

@@ -136,7 +136,7 @@ pub(crate) fn fill_enum_initializers(text: &str) -> String {
         .into_iter()
         .filter(|token| token.kind != Kind::Comment)
         .collect();
-    let (local, mut edits) = scan_enums(&tokens);
+    let (local, mut edits, _erased) = scan_enums(&tokens);
     // The file's own declarations win over the project table: a use site in this file resolves
     // in module scope first.
     let mut tables = local;
@@ -151,12 +151,60 @@ pub(crate) fn fill_enum_initializers(text: &str) -> String {
     apply_edits(text, edits)
 }
 
+/// Erase the `const enum` declarations whose uses are already literals.
+///
+/// The reference sends a file carrying `@ts-nocheck`/`@ts-ignore` (and no `@keepTs`) through
+/// TypeScript's own JavaScript emit ([`crate::build::ets_transform::emits_js`]), where a
+/// `const enum` has no runtime value at all: the declaration is dropped and only the inlined
+/// literals are left (`probe-tsnocheck-ts`). The branch that prints the tree back as TypeScript
+/// keeps the declaration, and `es2abc` then records the enum — `#%#E` in the disassembly, which is
+/// 248 bytes of the packed abc.
+///
+/// A declaration goes only when [`scan_enums`] could read it in full: a `const enum` with a member
+/// that is not a compile-time constant keeps its declaration, and its uses stay as written — no
+/// use can outlive its declaration through that shape, because an uninlinable member is not in
+/// the tables [`value_uses`] substitutes from either.
+///
+/// A chained access needs no guard of its own: the reference substitutes the **whole** access
+/// (`visitConstEnum`), so `K.A.toString()` is `(7).toString()` by the time this pass runs, and the
+/// erase only ever removes a declaration nothing names any more. See [`value_uses`] for how the
+/// reference spells that literal and why parentheses are the equivalent here.
+pub(crate) fn drop_const_enums(text: &str) -> String {
+    let tokens: Vec<crate::build::lex::Token<'_>> = tokenize(text)
+        .into_iter()
+        .filter(|token| token.kind != Kind::Comment)
+        .collect();
+    let (_, _, erased) = scan_enums(&tokens);
+    let edits: Vec<(usize, usize, String)> = erased
+        .into_iter()
+        .map(|(start, end)| {
+            // The declaration takes its line with it, so a file whose enums were all erased does
+            // not accumulate blank lines.
+            let mut end = end;
+            if text[end..].starts_with("\r\n") {
+                end += 2;
+            } else if text[end..].starts_with('\n') {
+                end += 1;
+            }
+            (start, end, String::new())
+        })
+        .collect();
+    apply_edits(text, edits)
+}
+
+/// What one token stream declares: the `const enum` tables that can be inlined, the edits that
+/// write each member's constant value into its declaration, and the spans of those declarations.
+type ConstEnumScan = (
+    Vec<ConstEnum>,
+    Vec<(usize, usize, String)>,
+    Vec<(usize, usize)>,
+);
+
 /// The `const enum` declarations of one token stream: the tables that can be inlined, and the
 /// edits that write each member's constant value into the declaration.
-fn scan_enums(
-    tokens: &[crate::build::lex::Token<'_>],
-) -> (Vec<ConstEnum>, Vec<(usize, usize, String)>) {
+fn scan_enums(tokens: &[crate::build::lex::Token<'_>]) -> ConstEnumScan {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut erased: Vec<(usize, usize)> = Vec::new();
     let mut consts: Vec<ConstEnum> = Vec::new();
     let mut index = 0usize;
     while index < tokens.len() {
@@ -238,6 +286,16 @@ fn scan_enums(
         }
 
         if is_const && complete && !values.is_empty() {
+            // The span TypeScript's own emit would drop: `export` and `declare` belong to the
+            // declaration, so they go with it.
+            let mut first = index - 1;
+            while first > 0
+                && tokens[first - 1].kind == Kind::Ident
+                && matches!(tokens[first - 1].text, "export" | "declare")
+            {
+                first -= 1;
+            }
+            erased.push((tokens[first].start, tokens[close].end));
             consts.push(ConstEnum {
                 name: enum_name,
                 members: values
@@ -248,7 +306,7 @@ fn scan_enums(
         }
         index = close + 1;
     }
-    (consts, edits)
+    (consts, edits, erased)
 }
 
 /// Whether `source` declares `name` as a `const enum`.
@@ -268,7 +326,7 @@ fn const_enums_in(source: &str) -> Vec<ConstEnumTable> {
         .into_iter()
         .filter(|token| token.kind != Kind::Comment)
         .collect();
-    let (tables, _edits) = scan_enums(&tokens);
+    let (tables, _edits, _erased) = scan_enums(&tokens);
     tables
         .into_iter()
         .map(|table| (table.name, table.members))
@@ -328,10 +386,27 @@ fn value_uses(text: &str, tables: &[ConstEnum]) -> Vec<(usize, usize, String)> {
     };
     visitor.visit_program(&parsed.program);
     let mut hits = visitor.hits;
-    // `K.A.toString()`: substituting would leave `0.toString`, which is not valid TypeScript.
-    // The enum member is a value there, but the rewrite has to add parentheses the reference
-    // does not; leaving it is the smaller error.
-    hits.retain(|(_, end, _)| !text[*end..].trim_start().starts_with('.'));
+    // `K.A.toString()`: the reference's transformer is keyed on the **whole** member expression
+    // (`getTypeExportImportAndConstEnumTransformer` → `transformTypeExportImportAndConstEnumInTypeScript`
+    // → `case PropertyAccessExpression: case ElementAccessExpression: return visitConstEnum(node)`,
+    // which returns `createNumericLiteral`/`createStringLiteral` *in place of the access*), so the
+    // base is substituted as well. Leaving it would keep a use that names a declaration
+    // `drop_const_enums` erases under the same flag.
+    //
+    // The literal then stands where an object is expected, and the reference keeps that text
+    // valid without parentheses: the emit half appends a synthetic trailing comment
+    // (`substituteConstantValue`: `addSyntheticTrailingComment(substitute, MultiLineCommentTrivia,
+    // " E.A ")`), and that comment is what suppresses the printer's extra dot
+    // (`emitPropertyAccessExpression` → `mayNeedDotDotForPropertyAccess`, gated on
+    // `!writer.hasTrailingComment()`), printing `7 /* E.A */.toString()`; the print half, where
+    // the transformer adds no comment, prints `7..toString()`. hvolt writes one text for both,
+    // read by `es2abc`, so the two tokens are separated with parentheses here — same value, no
+    // float-looking token.
+    for (_, end, literal) in hits.iter_mut() {
+        if text[*end..].trim_start().starts_with('.') {
+            *literal = format!("({literal})");
+        }
+    }
     hits
 }
 
@@ -687,6 +762,18 @@ mod tests {
     }
 
     #[test]
+    fn inlines_a_const_enum_member_that_is_the_base_of_a_chain() {
+        // The reference substitutes the whole `K.A` node, so the access that follows it stays
+        // valid: `(1).toString()` here, `1 /* K.A */.toString()` in the reference's own emit
+        // and `1..toString()` when its printer runs without that comment.
+        let src = "const enum K {\n  A = 1\n}\nlet x = K.A.toString();\n";
+        assert_eq!(
+            fill_enum_initializers(src),
+            "const enum K {\n  A = 1\n}\nlet x = (1).toString();\n"
+        );
+    }
+
+    #[test]
     fn leaves_a_plain_enum_member_alone() {
         // Only the declaration is rewritten; the use site stays (`fixtures/const-enum-inline`).
         let src = "enum K {\n  A = 1\n}\nlet x = K.A;\n";
@@ -811,5 +898,55 @@ mod tests {
             fill_enum_initializers(src),
             "const enum S {\n  X = 'x'\n}\nlet x = 'x';\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod drop_const_enum_tests {
+    use super::{drop_const_enums, fill_enum_initializers};
+
+    #[test]
+    fn erases_the_declaration_and_its_line() {
+        let src = "import type window from '@ohos:window';\n\
+                   export type W = window.Window;\n\
+                   export const enum E {\n  A = 7\n}\n\
+                   export const v: number = 7;\n";
+        assert_eq!(
+            drop_const_enums(src),
+            "import type window from '@ohos:window';\n\
+             export type W = window.Window;\n\
+             export const v: number = 7;\n"
+        );
+    }
+
+    #[test]
+    fn keeps_a_plain_enum_and_an_unreadable_const_enum() {
+        let plain = "enum Mode {\n  Off = 0\n}\nexport const v: number = Mode.Off;\n";
+        assert_eq!(drop_const_enums(plain), plain);
+        // A member that is not a compile-time constant is never inlined, so its declaration has
+        // to stay: dropping it would leave `E.A` with no `E`.
+        let dynamic = "const enum E {\n  A = foo()\n}\nexport const v: number = E.A;\n";
+        assert_eq!(drop_const_enums(dynamic), dynamic);
+    }
+
+    #[test]
+    fn a_chained_use_is_a_literal_before_the_declaration_goes() {
+        // The hole this covers: the erase used to run on a text that still read `E.A.toString()`,
+        // dropping `E` and leaving the access. The two passes are ordered
+        // (`fill_enum_initializers` then `drop_const_enums`), and the substitution now covers the
+        // access, so nothing is left naming the erased enum.
+        let src = "const enum E {\n  A = 7\n}\nexport const v = E.A.toString();\n";
+        let inlined = fill_enum_initializers(src);
+        assert_eq!(
+            drop_const_enums(&inlined),
+            "export const v = (7).toString();\n"
+        );
+    }
+
+    #[test]
+    fn the_two_passes_compose() {
+        let src = "const enum E {\n  A,\n  B\n}\nexport const v: number = E.B;\n";
+        let inlined = fill_enum_initializers(src);
+        assert_eq!(drop_const_enums(&inlined), "export const v: number = 1;\n");
     }
 }

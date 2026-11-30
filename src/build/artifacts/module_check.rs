@@ -68,9 +68,13 @@ fn toml_key(instance_path: &str) -> String {
 /// source form (description / icon / label). hvigor writes the id form after restool assigns
 /// them, so the packaged document is expected to hold these keys while the schema lists the
 /// source keys. Removing them here keeps the rest of the document under the same strict check.
-const PACKAGED_ONLY: [&str; 15] = [
+const PACKAGED_ONLY: [&str; 17] = [
     "compileMode",
     "packageName",
+    // The ark version string. hvigors golden carries it on every module, but the schemas
+    //  branch lists a 28-name allow-list that omits it; judging the document
+    // against a list the reference itself does not honour would fail a manifest hvigor accepts.
+    "virtualMachine",
     "descriptionId",
     "iconId",
     "labelId",
@@ -85,6 +89,9 @@ const PACKAGED_ONLY: [&str; 15] = [
     "minPatchAPIVersion",
     "targetMinorAPIVersion",
     "targetPatchAPIVersion",
+    // hvigor's golden carries it on every module that declares an insight intent; the
+    // schema's allow-list omits it for the same reason it omits `virtualMachine`.
+    "hasInsightIntent",
 ];
 
 /// Strips the packaged-only keys so a source-form schema can judge the rest of the document.

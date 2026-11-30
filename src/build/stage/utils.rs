@@ -6,6 +6,24 @@
 // parser produces (`ComponentInfo`, `FieldInfo`, `ComponentFile`) and the predicates below;
 // they live here so no stage owns another stage's input.
 
+// The diagnostic channel: `utils.js` has one (`LogType`, `addLog`, `emitLogInfo`), and nothing
+// here re-creates it. `stage/ets_checker.rs::Diagnostic` already carries the same facts, so the
+// comparison is recorded as this note rather than as a second accumulation API that would have
+// to be kept in step with the first for no gain.
+//
+// | `utils.js` | hvolt | reading |
+// |---|---|---|
+// | `LogType = {ERROR, WARN, NOTE}` (`utils.js`: `e.ERROR="ERROR",e.WARN="WARN",e.NOTE="NOTE"`) | `Diagnostic.severity`, written `"ERROR"` / `"WARN"` | `NOTE` is emitted by no stage: it occurs twice in the whole loader tree, both inside `utils.js`'s own `emitLogInfo` switch, so no message can reach a build without the other two |
+// | `addLog(type, message, pos, logArray, sourceFile, extra)` | `Diagnostic { severity, code, file, line, column, message }` | `addLog` resolves `pos` through `getLineAndCharacterOfPosition` and spreads `extra` (`{code:"10905339"}`) into the record; `Diagnostic` holds the same six fields with the position already resolved |
+// | `emitLogInfo` / `emitLogInfoFromLoader` / `buildErrorInfoFromLogInfo` / `getTransformLog` | `Diagnostic::line()` plus the caller's `eprintln!` | `getMessage` prints `BUILD<type> File: <file>:<line>:<column>  <message>`; `Diagnostic::line()` prints the one line `scripts/oracle/diagnostics.py` canonicalises *both* sides into, which is what the oracle compares. `addLog` accumulates into one array per file (`transformLog.errors`) that is printed once the file's transform ends — the same shape as `check_file_with` returning a `Vec<Diagnostic>` for its caller to print |
+// | `storedFileInfo` (`ProcessFileInfo`) | — | not a diagnostic: it maps file → resource (`collectResourceInFile`, `fileToResourceList`, `hasEntry`, `recycleComponents`, `routerInfo`) and is read back by the incremental cache (`saveCacheFileInfo`) and by hvigor's watch build. hvolt has neither a watch nor an incremental build (`HANDOFF.md` items 11 and 12), so there is no reader to hand a file list to; adding the map without that reader would be a registry nothing consults |
+// | `CompilationTimeStatistics` | `ffi::report::stage` / `ffi::report::timed` | both are timings around a named stage (`createProgramTime`, `runArkTSLinterTime`, `processKitImportTime` versus the five `timed` call sites in `deps/pipeline.rs`), not diagnostics |
+//
+// So the only parts of the reference's `utils.js` logging hvolt does not mirror are the
+// unreachable `NOTE` severity and the watch-mode file map. Neither is a diagnostic capability,
+// and the error side — accumulate per file, split by severity, print with a code and a position
+// — is the one `Diagnostic` implements.
+
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Argument, ArrowFunctionExpression, CallExpression, Expression, Statement};
 use oxc_ast_visit::{walk, Visit};
@@ -204,8 +222,31 @@ pub(crate) struct ComponentInfo {
     /// `@ComponentV2` (or any V2-only decorator) lowers this struct to `ViewV2`; a V1 struct
     /// in the same file keeps `ViewPU`.
     pub(crate) is_v2: bool,
-    /// `@Reusable`: the loader only emits `resetStateVarsOnReuse` for these.
+    /// `@Reusable`: the struct is in the file's `recycleComponents`, which is what makes the
+    /// reference emit `updateRecycleElmtId` (`processMembers` asks
+    /// `recycleComponents.has(name)` before `addDeleteParamsFunc(E, true)`), and what the V2
+    /// reuse pool keys on.
+    ///
+    /// It is **not** the gate of `resetStateVarsOnReuse`: at compatible 26 that method is
+    /// emitted for every V1 component, reused or not (measured: the plain `Index` of
+    /// probe-memopt-members). See `emit_v1_reset_state_vars`.
     pub(crate) is_reusable: bool,
+    /// `@Component({ freezeWhenInactive: … })` of this struct's own options, as the initializer
+    /// the constructor hands down; `None` for every component that does not declare it.
+    ///
+    /// `process_component_class.js` reads the property off the struct's own decorator node
+    /// (`decoratorAssignParams` → `isFreezeComponents`) and passes the same expression into
+    /// `super["initAllowComponentFreeze"](…)`, so the field holds that text rather than a flag.
+    pub(crate) freeze_when_inactive: Option<String>,
+    /// `@Reusable({ memoryOptimizationStrategy: … })` of this struct's own options, as the
+    /// initializer the constructor hands down; `None` for every component that does not declare
+    /// it.
+    ///
+    /// `process_component_class.js` reads the property off the struct's own decorator nodes
+    /// (`decoratorAssignParamsForReusable` → `isReuseMemOptComponents`) and passes the same
+    /// expression into `super["__setReusableMemOptStrategy__Internal"](…)`, so the field holds
+    /// that text rather than a flag.
+    pub(crate) mem_opt_strategy: Option<String>,
     /// `export struct X`: the generated class has to stay exported, or every importer of the
     /// component fails at link time.
     pub(crate) is_exported: bool,

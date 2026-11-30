@@ -1,0 +1,1 @@
+ERROR 10311002 -:-:- Failed to resolve OhmUrl. Failed to get a resolved OhmUrl for "hvigor_ignore__<LAYOUT>_layout_entry_src_main_ets_lib_types.d.ts" imported by "<LAYOUT>/layout/entry/src/main/ets/pages/Index.ets".

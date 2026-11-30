@@ -28,7 +28,7 @@
       "entry/src/main/ets/pages/Index.ets"
     ],
     "names": [],
-    "mappings": ";;;;;MAEO,UAAU;IAFjB;;;;;;;KAAA;;;;;;;;;;;IAGE;;YACE,MAAM;;;YACJ,IAAI,QAAC,UAAU;;QAAf,IAAI;QADN,MAAM;KAGP",
+    "mappings": ";;;;;MAEO,UAAU;IAFjB;;;;;;;KAAA;;;;;;;;;;;IAGE;;YACE,MAAM;;;YACJ,GAAG;;;YACD,IAAI,QAAC,MAAM;;QAAX,IAAI;;YACJ,IAAI,QAAC,OAAO;;QAAZ,IAAI;QAFN,GAAG;QADL,MAAM;KAMT",
     "entry-package-info": "entry|1.0.0"
   }
 }

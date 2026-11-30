@@ -403,6 +403,29 @@ fn resolve<'a>(
     if let Some(meta) = index.get(&(owner.to_string(), String::new(), name.to_string())) {
         return Some(meta);
     }
+    // A module reached only through a re-export chain: the caller imports the barrel, and the
+    // component is declared by the module the barrel re-exports, so the request above named a
+    // module that does not declare it. When exactly one declaration carries the name, that is the
+    // component the caller means; more than one is the gap this function cannot close, and a build
+    // must not fail over a resolution the reference accepts.
+    //
+    // Only a caller that did import the name reaches here. Resolving a name nobody imported is
+    // the defect this function exists to refuse — it is how the two `CrashPage`s got crossed —
+    // and the reference reports it rather than picking one of them.
+    let imported = imports.is_some_and(|map| {
+        map.contains_key(&(owner.to_string(), path.to_string(), name.to_string()))
+    });
+    if imported {
+        let mut matches = index
+            .iter()
+            .filter(|((_, _, declared), _)| declared == name)
+            .map(|(_, meta)| meta);
+        if let Some(first) = matches.next() {
+            if matches.next().is_none() {
+                return Some(first);
+            }
+        }
+    }
     if index.keys().any(|(_, _, declared)| declared == name) {
         panic!(
             "component `{name}` is declared elsewhere and `{owner}/{path}` neither declares nor \

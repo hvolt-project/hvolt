@@ -73,6 +73,28 @@ fn in_local_builder() -> bool {
 }
 
 thread_local! {
+    /// `projectConfig.bundleName` for the project being built.
+    ///
+    /// The reference reads it off its project config at the call site: `checkArguments`
+    /// (`process_component_build.js`) builds `XComponent.create`'s second argument as
+    /// `createStringLiteral(projectConfig.bundleName + "/" + projectConfig.moduleName)`. The
+    /// lowering here is a text pass with no project config in scope, so the pipeline publishes
+    /// the value first, next to the compatible SDK version
+    /// (`deps/pipeline.rs`, `set_compatible_version`). Until it does there is no bundle, and the
+    /// reference writes no second argument when the config has no bundle name either.
+    static PROJECT_BUNDLE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Publish the project's bundle name (`hvolt.toml` `[app].bundle`).
+pub(crate) fn set_project_bundle(bundle: &str) {
+    PROJECT_BUNDLE.with(|slot| *slot.borrow_mut() = Some(bundle.to_string()));
+}
+
+fn project_bundle() -> Option<String> {
+    PROJECT_BUNDLE.with(|slot| slot.borrow().clone())
+}
+
+thread_local! {
     /// Whether the body being emitted belongs to a top-level `@Builder function`.
     ///
     /// `createComponentCreationStatement` takes its receiver from `isBuilder`, and a global
@@ -1132,15 +1154,21 @@ fn emit_node(
     // `processTabAndNav` (process_component_build.js): a component from
     // `TabContentAndNavDestination` takes its children as the argument of `create`, not as
     // sibling nodes — `X.create(() => { …children… })` — and its attributes follow the call.
-    let inline_children = crate::build::stage::pre_define::TAB_CONTENT_AND_NAV_DESTINATION
-        .contains(&name.as_str())
-        && !node.children.is_empty();
+    // The set is the SDK's (`in_tab_content_and_nav_destination`): the two built-ins, plus the
+    // external component the white list names at index 1 — `HdsNavDestination` on a DevEco SDK,
+    // and only when the project's compatible version reaches 20. Its `HdsNavigation` is *not* in
+    // it: that one takes the route coordinate on its own `create` below, and its children still
+    // emit as siblings.
+    let tab_and_nav = pre_define::in_tab_content_and_nav_destination(name);
+    let inline_children = tab_and_nav && !node.children.is_empty();
     // A `NavDestination` whose body holds no statement takes the render arrow all the same:
     // `processTabAndNav`'s `d.statements.length` branch is not what decides the arrow — the
     // `navigationCreateParam` of the other branch writes `() => { }` for a destination that has
     // no children to supply one (`i = false`, so the arrow is pushed).
-    let empty_destination =
-        name == pre_define::COMPONENT_NAV_DESTINATION && node.children.is_empty();
+    let empty_destination = tab_and_nav
+        && (name == pre_define::COMPONENT_NAV_DESTINATION
+            || pre_define::equal_to_hidden_nav_des(name))
+        && node.children.is_empty();
     if inline_children {
         out.push_str(&format!("{indent}    {name}.create(() => {{\n"));
         let inner = format!("{indent}            ");
@@ -1160,12 +1188,17 @@ fn emit_node(
         ));
     } else {
         let create = create_method(name, node.has_block);
+        // `checkArguments` (`process_component_build.js`): an `XComponent.create(…)` takes the
+        // module it belongs to as a second argument — `bundleName + "/" + moduleName` from the
+        // project config. The reference appends it whichever arguments the source wrote, so the
+        // container check below (which does read the argument) does not gate it.
+        let xcomponent_module = xcomponent_module_argument(name, create);
         match &node.create_args {
             // A `Navigation` written with its own stack reports that the caller owns it; one
             // written without an argument starts one (`new NavPathStack()`) and reports that
             // the component does.
             Some(args) => out.push_str(&format!(
-                "{indent}    {name}.{create}({}{});\n",
+                "{indent}    {name}.{create}({}{}{});\n",
                 bind_builder_method_calls(
                     &rewrite_builder_properties(
                         // The object literal is one argument: only its property values can carry a
@@ -1181,15 +1214,31 @@ fn emit_node(
                         locals: None,
                     }
                 ),
-                navigation_route(name, true)
+                navigation_route(name, true),
+                xcomponent_module.as_str()
             )),
-            None if name == pre_define::COMPONENT_NAVIGATION => out.push_str(&format!(
-                // `navigationCreateParam` pushes `new NavPathStack()` and clears its
-                // `isUserCreateStack` flag in the same branch, so the two travel together.
-                "{indent}    {name}.{create}(new NavPathStack(){route});\n",
-                route = navigation_route(name, false)
+            None if name == pre_define::COMPONENT_NAVIGATION
+                || pre_define::equal_to_hidden_nav(name) =>
+            {
+                out.push_str(&format!(
+                    // `navigationCreateParam` pushes `new NavPathStack()` and clears its
+                    // `isUserCreateStack` flag in the same branch, so the two travel
+                    // together. `equalToHiddenNav` reaches that branch too, but the
+                    // coordinate is gated separately by
+                    // `CREATE_ROUTER_COMPONENT_COLLECT`: a hidden nav component the white
+                    // list does not name takes the stack and no route
+                    // (`navigation_route` returns nothing for it).
+                    //
+                    // `createTrailingFunction` is the branch this mirrors: with no
+                    // arguments written, `navigationCreateParam(name, create)` runs.
+                    "{indent}    {name}.{create}(new NavPathStack(){route});\n",
+                    route = navigation_route(name, false)
+                ))
+            }
+            None => out.push_str(&format!(
+                "{indent}    {name}.{create}({});\n",
+                xcomponent_module.as_str()
             )),
-            None => out.push_str(&format!("{indent}    {name}.{create}();\n")),
         }
     }
     // The context opens before the first write it wraps, so an `animation` written first has
@@ -1240,8 +1289,22 @@ fn emit_node(
     // still do. The comment's second position is the `pop()` itself, so a component that is
     // never popped gets no copy there (measured: `fixtures/proxy-node-item`, whose `Radio`
     // frame keeps four copies and none before the following `Row.pop()`).
-    let pops = !crate::build::ets::types::is_atomic_component(name)
-        || matches!(name.as_str(), "Blank" | "Search");
+    //
+    // `XComponent` is the one name whose container-ness is decided by its own argument, so it
+    // leaves `BUILDIN_CONTAINER_COMPONENT` when `checkContainer` → `isXComponentContainer` does
+    // not find the container form: `type` naming the surface form is emitted as an atomic
+    // component and never closed. The judge is the reference's own output, not the predicate's
+    // shape: the goldens of `/tmp/r02-probe-xcomp-{type-enum,single,double}` carry
+    // `XComponent.pop()`, and those of `/tmp/r02-probe-xcomp-surface{,-child}` do not — the
+    // surface form keeps its child block without closing it.
+    let xcomponent_is_container = name == XCOMPONENT
+        && node
+            .create_args
+            .as_deref()
+            .is_some_and(xcomponent_container);
+    let pops = (!crate::build::ets::types::is_atomic_component(name)
+        || matches!(name.as_str(), "Blank" | "Search"))
+        && (name != XCOMPONENT || xcomponent_is_container);
     if pops {
         push_comments(out, &node.comment, indent);
         out.push_str(&format!("{indent}{name}.pop();\n"));
@@ -1295,6 +1358,7 @@ fn emit_child(
             &construct_params,
             &lambda_params,
             builders,
+            styles,
         );
         return;
     }
@@ -1325,9 +1389,12 @@ fn emit_child(
     // (process_custom_component.js `processCustomComponent`, guarded by
     // `isPropertyAccessExpression(y.parent)`), writes the chain onto that frame, and pops it
     // after the construction.
-    let common = !node.attributes.is_empty();
+    let common = node
+        .attributes
+        .iter()
+        .any(|attribute| attribute.name != "reuseId");
     if common {
-        emit_common_frame(node, out, indent, builders);
+        emit_common_frame(node, out, indent, builders, styles);
     }
     out.push_str(&format!("{indent}{{\n"));
     out.push_str(&format!(
@@ -1347,9 +1414,22 @@ fn emit_child(
     out.push_str(&format!(
         "{indent}            let paramsLambda = () => {{\n"
     ));
-    out.push_str(&format!(
-        "{indent}                return {lambda_params};\n"
-    ));
+    // At the point release the lambda's `@Link` argument is the parent's backstore, not its
+    // accessor — and that is a version rule, not a recycle rule: measured at compatible 26.0.0 on
+    // probe-memopt-plainlink, a **plain** child with `@Link link` gets
+    // `return { link: this.__v };`, the same spelling the recycled child gets
+    // (probe-memopt-members). `child_params` already writes it into `construct_params`
+    // (`plain(Binding::Backstore)`), so the lambda reads that below. Everything before the point
+    // release keeps the accessor spelling every repository fixture records.
+    if crate::build::ets::api_available::uses_recycle_render_stack() {
+        out.push_str(&format!(
+            "{indent}                return {construct_params};\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "{indent}                return {lambda_params};\n"
+        ));
+    }
     out.push_str(&format!("{indent}            }};\n"));
     out.push_str(&format!(
         "{indent}            componentCall.paramsGenerator_ = paramsLambda;\n"
@@ -1390,7 +1470,13 @@ fn emit_child(
 /// `__Common__.create()`, hands the chain to `bindComponentAttr` with `__Common__` as the
 /// receiver, and emits the `observeComponentCreation2` frame only when that produced more than
 /// the seed (`a = 1 < T.length || 0 < O.length`).
-fn emit_common_frame(node: &UiNode, out: &mut String, indent: &str, builders: &[Builder]) {
+fn emit_common_frame(
+    node: &UiNode,
+    out: &mut String,
+    indent: &str,
+    builders: &[Builder],
+    styles: &[StyleFn],
+) {
     let name = &node.component;
     out.push_str(&format!(
         "{indent}{}.observeComponentCreation2((elmtId, isInitialRender) => {{\n",
@@ -1401,10 +1487,37 @@ fn emit_common_frame(node: &UiNode, out: &mut String, indent: &str, builders: &[
         if attribute.name == "animation" {
             continue;
         }
+        // `.reuseId(x)` is not an attribute write on the component: it names the key the recycle
+        // container reports, so `emit_recyclable_child` reads it instead of writing it here
+        // (measured on fixtures/r01-recycle-reuse-id, where the reference emits no `reuseId(…)`
+        // call at all and uses the expression as the reuse key).
+        if attribute.name == "reuseId" {
+            continue;
+        }
         // `bindComponentAttr` runs the same attribute paths on this receiver a built-in gets,
         // so `.gesture(G)` opens the gesture frame instead of calling `__Common__.gesture`.
-        if attribute.name == "gesture" {
-            emit_gesture(&attribute.args, out, indent, builders);
+        // `.gesture()` / `.priorityGesture()` / `.parallelGesture()` differ only in the priority
+        // the generated frame opens: Low, High and Parallel (measured on
+        // /tmp/hvroot/fixtures/gesture-{low,priority,parallel}/golden/Index.ts).
+        if matches!(
+            attribute.name.as_str(),
+            "gesture" | "priorityGesture" | "parallelGesture"
+        ) {
+            let mode = match attribute.name.as_str() {
+                "priorityGesture" => "High",
+                "parallelGesture" => "Parallel",
+                _ => "Low",
+            };
+            emit_gesture(&attribute.args, mode, out, indent, builders);
+            continue;
+        }
+        // `.stateStyles({ pressed: { .opacity(0.62) } })` is not an attribute write: the reference
+        // opens the visual state, writes that state's attributes, and closes it (measured on
+        // fixtures/state-style-lowering `Index.ts`: `ViewStackProcessor.visualState("pressed")`,
+        // `Text.opacity(0.62)`, `ViewStackProcessor.visualState()`).
+        if attribute.name == "stateStyles"
+            && emit_state_styles(&attribute.args, name, out, indent, styles, builders)
+        {
             continue;
         }
         out.push_str(&format!(
@@ -1421,6 +1534,7 @@ fn emit_common_frame(node: &UiNode, out: &mut String, indent: &str, builders: &[
 /// The recycle container is opened first, then the reuse callback gets either the recycled node
 /// or a fresh instance, and the container is closed after the callback. The instance's params
 /// are read the same way an ordinary child's are.
+#[allow(clippy::too_many_arguments)] // Each parameter is a distinct table the child needs.
 fn emit_recyclable_child(
     node: &UiNode,
     meta: &crate::build::compile::component_index::Meta,
@@ -1429,6 +1543,7 @@ fn emit_recyclable_child(
     construct_params: &str,
     lambda_params: &str,
     builders: &[Builder],
+    styles: &[StyleFn],
 ) {
     let name = &node.component;
     let page = crate::build::ets_compile::source_page().unwrap_or_default();
@@ -1441,12 +1556,20 @@ fn emit_recyclable_child(
     } else {
         "this"
     };
+    // Which spelling of the recycle frame this project gets. Everything but the pop guard
+    // belongs to the point release only; every project whose compatible version predates it keeps
+    // the plain frame the older fixtures record (fixtures/reusable-call-site golden against
+    // fixtures/r01-push-recycle golden).
+    let api26 = crate::build::ets::api_available::uses_recycle_render_stack();
+    // The pop guard is the one piece that arrives a release earlier (`6.0.0(20)` already emits it
+    // while the rest of the frame does not), so it reads its own gate off the same version.
+    let api_pop = crate::build::ets::api_available::uses_recycle_pop();
     // The attribute chain of a reusable child opens its `__Common__` frame ahead of the recycle
     // container, and closes it before the container is popped
     // (measured: `ProxyGroupItem.ts`, the `__Recycle__` shape).
     let common = !node.attributes.is_empty();
     if common {
-        emit_common_frame(node, out, indent, builders);
+        emit_common_frame(node, out, indent, builders, styles);
     }
     out.push_str(&format!(
         "{indent}{}.observeComponentCreation2((elmtId, isInitialRender) => {{\n",
@@ -1455,8 +1578,28 @@ fn emit_recyclable_child(
     out.push_str(&format!("{indent}    __Recycle__.create();\n"));
     out.push_str(&format!("{indent}}}, __Recycle__);\n"));
     out.push_str(&format!("{indent}{{\n"));
+    // API 26 names the component inside the recycle container, so the runtime can tell which node
+    // a recycled instance belongs to before the callback runs. The reference writes that call as
+    // the **first statement of the child's block**, right before the recycle callback — not ahead
+    // of the container frame (measured at compatible 26.0.0 on three probes: a child without
+    // attributes, one with `.width()/.height()`, and one with members; the `__Common__` and
+    // `__Recycle__` frames both precede the block). Below that release the container opens bare
+    // (fixtures/reusable-call-site golden).
+    if api26 {
+        out.push_str(&format!("{indent}    Reusable({name});\n"));
+    }
+    // `.reuseId(x)` makes `x` the recycle key; without it the key is the component's own name
+    // (fixtures/r01-recycle-reuse-id golden: `observeRecycleComponentCreation(this.tag, …)` and
+    // `ViewPU.createRecycle(componentCall, recycleNode !== null, this.tag, …)`).
+    let reuse_key = match node.attributes.iter().find(|a| a.name == "reuseId") {
+        Some(attribute) => rewrite_arguments(&attribute.args, name, "reuseId", builders),
+        None => format!("\"{name}\""),
+    };
+    // The fourth parameter arrives with the point release; below it the callback keeps the
+    // three parameters the older fixtures record (fixtures/reusable-call-site golden).
+    let pre_render = if api26 { ", isPreRender = false" } else { "" };
     out.push_str(&format!(
-        "{indent}    this.observeRecycleComponentCreation(\"{name}\", (elmtId, isInitialRender, recycleNode = null) => {{\n"
+        "{indent}    this.observeRecycleComponentCreation({reuse_key}, (elmtId, isInitialRender, recycleNode = null{pre_render}) => {{\n"
     ));
     out.push_str(&format!(
         "{indent}        ViewStackProcessor.StartGetAccessRecordingFor(elmtId);\n"
@@ -1468,9 +1611,66 @@ fn emit_recyclable_child(
         node.col,
         head = child_construction_head(node, name, indent),
     ));
+    // API 26 hands the params lambda over *before* the flag and the create call: the reference's
+    // point-release arm of the child build is `[componentParamDetachment, assignComponentParams,
+    // assignmentFunction, createRecycleFlagConditionalExpression, createNewRecycleComponent]`,
+    // while every earlier release appends the lambda after `createRecycle`. Measured at
+    // compatible 26.0.0 on three probes (probe-reuse-memopt, probe-memopt-members,
+    // probe-memopt-attrs): `let componentCall = …; let paramsLambda = …;
+    // componentCall.paramsGenerator_ = paramsLambda; let recycFlag = …; ViewPU.createRecycle(…)`.
+    if api26 {
+        // The lambda's `@Link` argument is the parent's backstore, not its accessor: measured at
+        // compatible 26.0.0 on probe-memopt-members (`return { label: 'a', shared:
+        // this.__shared }`) and, for a plain child at the same version, on
+        // probe-memopt-plainlink (`return { link: this.__v }`). `child_params` already writes
+        // exactly that spelling into `construct_params`, so the lambda reads it instead of the
+        // accessor variant. `recycleNode.aboutToReuse(…)` below keeps the accessor spelling —
+        // the reference builds that object on its own path and does not pass the flag to it
+        // (probe-memopt-members: `aboutToReuse({ label: 'a', shared: this.shared })`).
+        out.push_str(&format!(
+            "{indent}            let paramsLambda = () => {{\n"
+        ));
+        out.push_str(&format!(
+            "{indent}                return {construct_params};\n"
+        ));
+        out.push_str(&format!("{indent}            }};\n"));
+        out.push_str(&format!(
+            "{indent}            componentCall.paramsGenerator_ = paramsLambda;\n"
+        ));
+    }
+    // `isPreRender` decides what "already recycled" means: during a pre-render pass a null node
+    // is the recycled one, otherwise a non-null node is
+    // (fixtures/r01-push-recycle golden 115-116). Without the parameter there is nothing to
+    // disambiguate, so the flag is written straight into the call the way the older fixtures
+    // record it: `createRecycle(componentCall, recycleNode !== null, …)`
+    // (fixtures/reusable-call-site golden).
+    if api26 {
+        out.push_str(&format!(
+            "{indent}            let recycFlag = isPreRender ? recycleNode == null : recycleNode !== null;\n"
+        ));
+    }
+    let recycle_flag = if api26 {
+        "recycFlag"
+    } else {
+        "recycleNode !== null"
+    };
     out.push_str(&format!(
-        "{indent}            {view_class}.createRecycle(componentCall, recycleNode !== null, \"{name}\", () => {{\n"
+        "{indent}            {view_class}.createRecycle(componentCall, {recycle_flag}, {reuse_key}, () => {{\n"
     ));
+    // API 26 keeps a render stack of the element ids being recycled, so a nested render knows
+    // which node it is completing. The push carries the node's own id and the pop takes it back
+    // (fixtures/r01-push-recycle golden 117-118 and 129-130). The push is not part of the frame
+    // before the point release, and neither call is there before `6.0.0(20)`
+    // (fixtures/reusable-call-site golden).
+    if api26 {
+        out.push_str(&format!(
+            "{indent}                if (this.___pushRecycleElmtIdToRenderStack && typeof this.___pushRecycleElmtIdToRenderStack === \"function\") {{\n"
+        ));
+        out.push_str(&format!(
+            "{indent}                    this.___pushRecycleElmtIdToRenderStack(recycleNode?.id__());\n"
+        ));
+        out.push_str(&format!("{indent}                }}\n"));
+    }
     out.push_str(&format!(
         "{indent}                if (recycleNode && typeof recycleNode.aboutToReuseInternal === \"function\") {{\n"
     ));
@@ -1490,17 +1690,30 @@ fn emit_recyclable_child(
         "{indent}                    recycleNode.rerender();\n"
     ));
     out.push_str(&format!("{indent}                }}\n"));
+    if api_pop {
+        out.push_str(&format!(
+            "{indent}                if (this.___popRecycleElmtIdToRenderStack && typeof this.___popRecycleElmtIdToRenderStack === \"function\") {{\n"
+        ));
+        out.push_str(&format!(
+            "{indent}                    this.___popRecycleElmtIdToRenderStack();\n"
+        ));
+        out.push_str(&format!("{indent}                }}\n"));
+    }
     out.push_str(&format!("{indent}            }});\n"));
-    out.push_str(&format!(
-        "{indent}            let paramsLambda = () => {{\n"
-    ));
-    out.push_str(&format!(
-        "{indent}                return {lambda_params};\n"
-    ));
-    out.push_str(&format!("{indent}            }};\n"));
-    out.push_str(&format!(
-        "{indent}            componentCall.paramsGenerator_ = paramsLambda;\n"
-    ));
+    // Below the point release the lambda is appended after `createRecycle`; at 26 it was already
+    // written ahead of the flag (see the arm above), so it is not repeated here.
+    if !api26 {
+        out.push_str(&format!(
+            "{indent}            let paramsLambda = () => {{\n"
+        ));
+        out.push_str(&format!(
+            "{indent}                return {lambda_params};\n"
+        ));
+        out.push_str(&format!("{indent}            }};\n"));
+        out.push_str(&format!(
+            "{indent}            componentCall.paramsGenerator_ = paramsLambda;\n"
+        ));
+    }
     out.push_str(&format!("{indent}        }}\n"));
     out.push_str(&format!("{indent}        else {{\n"));
     // The update call takes the same receiver the construction did:
@@ -1516,7 +1729,15 @@ fn emit_recyclable_child(
     out.push_str(&format!(
         "{indent}        ViewStackProcessor.StopGetAccessRecording();\n"
     ));
-    out.push_str(&format!("{indent}    }});\n"));
+    // API 26 passes the component itself as the callback's last argument
+    // (`isCompatibleVersionOverTarget(26) && s.push(createIdentifier(t))`), so the runtime knows
+    // which component a recycled node belongs to: `}, ReuseMemOptCard);` on every 26.0.0 probe.
+    // Below the point release the call keeps the bare `});` the older fixtures record.
+    if api26 {
+        out.push_str(&format!("{indent}    }}, {name});\n"));
+    } else {
+        out.push_str(&format!("{indent}    }});\n"));
+    }
     out.push_str(&format!("{indent}}}\n"));
     if common {
         out.push_str(&format!("{indent}__Common__.pop();\n"));
@@ -2444,8 +2665,39 @@ pub(crate) fn rewrite_builder_properties(
     }
     out.push_str(&text[copied..]);
     // The sheet options' `title` slot takes a `CustomBuilder`, and a builder reference written
-    // there is bound the same way a `builder:` member is.
-    rewrite_title_builders(&out, builders)
+    // there is bound the same way a `builder:` member is. `preview:` does the same and was the
+    // one left unbound (fixtures/r01-preview-member golden reads
+    // `preview: this.previewBuilder.bind(this)` while hvolt emitted the bare reference).
+    let out = rewrite_title_builders(&out, builders);
+    rewrite_preview_builders(&out, builders)
+}
+
+/// `preview:` takes a builder reference exactly as `title:` does.
+///
+/// `processObjectPropertyBuilder` lists `preview` among the member keys that expect a builder;
+/// the `builder:` walk does not reach it because it only looks for that one key.
+fn rewrite_preview_builders(text: &str, builders: &[Builder]) -> String {
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some(found) = text[from..].find("preview:") {
+        let at = from + found;
+        let after = at + "preview:".len();
+        let rest = text[after..].trim_start();
+        let start = text.len() - rest.len();
+        let end = property_value_end(text, start);
+        let value = text[start..end].trim_end();
+        if named_builder(value).is_some_and(|name| in_builder_scope(name, builders)) {
+            out.push_str(&text[copied..start]);
+            out.push_str(&format!("{value}.bind(this)"));
+            copied = start + value.len();
+            from = copied;
+            continue;
+        }
+        from = after;
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// A global `@Builder` call written as an object member's value: `X({…})` → `X.bind(this, …)`.
@@ -2543,6 +2795,19 @@ fn property_value_end(text: &str, start: usize) -> usize {
     text.len()
 }
 
+/// 标识符前缀的**字节**长度。
+///
+/// `chars().take_while(…).count()` 数的是字符数，把它当字节偏移去切片（`&s[..n]` / `s[n..]`）
+/// 遇到非 ASCII 标识符就会切在一个字符中间 panic。这里返回字节偏移；ASCII 输入下与字符数相同，
+/// 因此对 ASCII 输入完全等价。
+fn ident_byte_len(text: &str) -> usize {
+    text.char_indices()
+        .find(|(_, character)| {
+            !(character.is_alphanumeric() || *character == '_' || *character == '$')
+        })
+        .map_or(text.len(), |(at, _)| at)
+}
+
 /// Rewrite a global `@Builder` call standing where a builder value is expected, into
 /// `{ builder: () => { X.call(this, …) } }`.
 ///
@@ -2558,10 +2823,7 @@ fn property_value_end(text: &str, start: usize) -> usize {
 /// is not a call to a declared global `@Builder` function, or an argument cannot be forwarded as
 /// written ([`forwardable_builder_argument`]).
 fn wrap_global_builder_value(text: &str, rest: &str) -> Option<(usize, String)> {
-    let name_len = rest
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-        .count();
+    let name_len = ident_byte_len(rest);
     if name_len == 0 {
         return None;
     }
@@ -2765,9 +3027,13 @@ fn double_dollar_property(component: &str, property: &str) -> bool {
 ///
 /// A `NavDestination` writes the two keys and nothing else. A `Navigation` adds
 /// `isUserCreateStack`: `true` when the source supplied the stack, `false` when
-/// `navigationCreateParam` started one for it. Any other component takes no such argument.
+/// `navigationCreateParam` started one for it. The SDK's external components join on the
+/// `Navigation` side or the `NavDestination` side according to
+/// `equalToHiddenNav` / `equalToHiddenNavDes` — `HdsNavigation` takes the flag,
+/// `HdsNavDestination` does not. Any other component takes no such argument
+/// (`CREATE_ROUTER_COMPONENT_COLLECT`).
 fn navigation_route(name: &str, caller_owns_stack: bool) -> String {
-    if name != pre_define::COMPONENT_NAVIGATION && name != pre_define::COMPONENT_NAV_DESTINATION {
+    if !pre_define::in_create_router_component_collect(name) {
         return String::new();
     }
     let Some(source) = crate::build::ets_compile::source_page() else {
@@ -2799,7 +3065,9 @@ fn navigation_route(name: &str, caller_owns_stack: bool) -> String {
 /// `page_path` is the recorded coordinate (the page's own module first), `module_name` the
 /// module the task assembles.
 fn route_object(name: &str, page_path: &str, module_name: &str, caller_owns_stack: bool) -> String {
-    if name == pre_define::COMPONENT_NAVIGATION {
+    // `navigationOrNavDestinationCreateContent`: the flag is added for `Navigation` and for
+    // `equalToHiddenNav`, not for `NavDestination` / `equalToHiddenNavDes`.
+    if name == pre_define::COMPONENT_NAVIGATION || pre_define::equal_to_hidden_nav(name) {
         return format!(
             ", {{ moduleName: \"{module_name}\", pagePath: \"{page_path}\", isUserCreateStack: {caller_owns_stack} }}"
         );
@@ -2833,8 +3101,93 @@ fn create_method(name: &str, has_block: bool) -> &'static str {
     }
 }
 
+/// `XComponent`. The reference has no `_pre_define` constant for the component's name either:
+/// `checkArguments` and `checkContainer` compare the string `"XComponent"` itself.
+const XCOMPONENT: &str = "XComponent";
+
+/// `RESOURCE_NAME_TYPE` (`pre_define.js`): the property naming an `XComponent`'s form.
+const XCOMPONENT_TYPE_PROPERTY: &str = "type";
+
+/// The second argument an `XComponent.create(…)` carries: `"<bundleName>/<moduleName>"`.
+///
+/// `checkArguments` appends it to whatever arguments the source wrote, for every `XComponent`
+/// `create` call — the `type` form never enters that test, so the container gate below does not
+/// apply here. Both halves come from the project config; the reference appends nothing when
+/// either is missing. An empty half would write `"/entry"`, which names no module, so a missing
+/// or empty value leaves the call as it was. Measured: the five
+/// `/tmp/r02-probe-xcomp-*` goldens all carry the argument (container and surface forms alike).
+fn xcomponent_module_argument(name: &str, create: &str) -> String {
+    if name != XCOMPONENT || create != pre_define::COMPONENT_CREATE_FUNCTION {
+        return String::new();
+    }
+    let Some(bundle) = project_bundle() else {
+        return String::new();
+    };
+    // `moduleName` is `projectConfig.moduleName`, i.e. the module this assemble task compiles;
+    // a single-file CLI lowering has no assemble context and falls back to the lowered file's
+    // own module, as `navigation_route` does.
+    let module = match crate::build::compile::abc_compile::assemble_module() {
+        Some(module) => module.to_string(),
+        None => crate::build::ets_compile::source_page()
+            .and_then(|source| source.split('/').next().map(str::to_string))
+            .unwrap_or_default(),
+    };
+    if bundle.is_empty() || module.is_empty() {
+        return String::new();
+    }
+    format!(", \"{bundle}/{module}\"")
+}
+
+/// `isXComponentContainer` (`process_component_build.js`): whether an `XComponent`'s first
+/// argument carries the `type` initializer that makes it a container.
+///
+/// `checkContainer` asks this only for `XComponent`, and only after the argument is known to be
+/// an object literal, so the children of the surface form are not a container's children. The
+/// four accepted spellings are `'component'` (`XCOMPONENT_SINGLE_QUOTATION`), `"component"`
+/// (`XCOMPONENT_DOUBLE_QUOTATION`), the numeric literal `1`, and `XComponentType.COMPONENT`
+/// (`XCOMPONENTTYPE` + `XCOMPONENTTYPE_CONTAINER`). The reference compares the initializer's
+/// *text*, which is why both quote styles are two separate constants there.
+fn xcomponent_container(create_args: &str) -> bool {
+    let source = format!("f({create_args});");
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, &source, SourceType::ts()).parse();
+    if ret.panicked || !ret.errors.is_empty() {
+        return false;
+    }
+    let Some(Statement::ExpressionStatement(statement)) = ret.program.body.first() else {
+        return false;
+    };
+    let Expression::CallExpression(call) = &statement.expression else {
+        return false;
+    };
+    let Some(Argument::ObjectExpression(object)) = call.arguments.first() else {
+        return false;
+    };
+    object.properties.iter().any(|property| {
+        let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = property else {
+            return false;
+        };
+        let oxc_ast::ast::PropertyKey::StaticIdentifier(key) = &property.key else {
+            return false;
+        };
+        key.name.as_str() == XCOMPONENT_TYPE_PROPERTY
+            && xcomponent_container_type(&property.value, &source)
+    })
+}
+
+/// The `type` initializer spellings [`xcomponent_container`] accepts, compared as written.
+fn xcomponent_container_type(value: &Expression<'_>, source: &str) -> bool {
+    let text = value.span().source_text(source).trim();
+    match value {
+        Expression::StringLiteral(_) => text == "'component'" || text == "\"component\"",
+        Expression::NumericLiteral(_) => text == "1",
+        Expression::StaticMemberExpression(_) => text == "XComponentType.COMPONENT",
+        _ => false,
+    }
+}
+
 /// `.gesture(G)` wraps the gesture's own chain in the gesture context the runtime reads.
-fn emit_gesture(args: &str, out: &mut String, indent: &str, builders: &[Builder]) {
+fn emit_gesture(args: &str, mode: &str, out: &mut String, indent: &str, builders: &[Builder]) {
     let allocator = Allocator::default();
     let source = format!("{args};");
     let ret = Parser::new(&allocator, &source, SourceType::ts()).parse();
@@ -2848,9 +3201,66 @@ fn emit_gesture(args: &str, out: &mut String, indent: &str, builders: &[Builder]
         return;
     };
     out.push_str(&format!(
-        "{indent}    globalThis.Gesture.create(GesturePriority.Low);\n"
+        "{indent}    globalThis.Gesture.create(GesturePriority.{mode});\n"
     ));
-    match create_arguments(root_call, &source) {
+    // `GestureGroup(GestureMode.Parallel, TapGesture()…, LongPressGesture()…)` carries its children
+    // as arguments, and the reference expands each one into its own create/attribute/pop frame
+    // instead of passing them through: the group opens with its mode, every child gets a frame,
+    // then the group closes (measured on fixtures/gesture-group, whose golden reads
+    // `GestureGroup.create(GestureMode.Parallel)`, `TapGesture.create()`, `TapGesture.pop()`, …).
+    if root == "GestureGroup" && !root_call.arguments.is_empty() {
+        let mut items = root_call.arguments.iter();
+        if let Some(mode) = items.next() {
+            out.push_str(&format!(
+                "{indent}    GestureGroup.create({});\n",
+                mode.span().source_text(&source).trim()
+            ));
+        }
+        for child in items {
+            emit_gesture_child(child, &source, out, indent, builders);
+        }
+        out.push_str(&format!("{indent}    GestureGroup.pop();\n"));
+    } else {
+        match create_arguments(root_call, &source) {
+            Some(arguments) => out.push_str(&format!(
+                "{indent}    {root}.create({});\n",
+                rewrite_arguments(&arguments, &root, "create", builders)
+            )),
+            None => out.push_str(&format!("{indent}    {root}.create();\n")),
+        }
+        for attribute in &attributes {
+            out.push_str(&format!(
+                "{indent}    {root}.{}({});\n",
+                attribute.name,
+                rewrite_arguments(&attribute.args, &root, &attribute.name, builders)
+            ));
+        }
+        out.push_str(&format!("{indent}    {root}.pop();\n"));
+    }
+    out.push_str(&format!("{indent}    globalThis.Gesture.pop();\n"));
+}
+
+/// One child of a `GestureGroup`, written as its own frame: `X.create(); X.attr(…); X.pop();`.
+///
+/// It carries no `globalThis.Gesture.create/pop` of its own — the group opened that frame and
+/// closes it after the last child (`process_component_build.js` `processGestureType`).
+fn emit_gesture_child(
+    child: &oxc_ast::ast::Argument<'_>,
+    source: &str,
+    out: &mut String,
+    indent: &str,
+    builders: &[Builder],
+) {
+    let Some(expression) = child.as_expression() else {
+        return;
+    };
+    let Expression::CallExpression(call) = expression else {
+        return;
+    };
+    let Some((root, root_call, attributes)) = component_chain(call, source) else {
+        return;
+    };
+    match create_arguments(root_call, source) {
         Some(arguments) => out.push_str(&format!(
             "{indent}    {root}.create({});\n",
             rewrite_arguments(&arguments, &root, "create", builders)
@@ -2865,7 +3275,6 @@ fn emit_gesture(args: &str, out: &mut String, indent: &str, builders: &[Builder]
         ));
     }
     out.push_str(&format!("{indent}    {root}.pop();\n"));
-    out.push_str(&format!("{indent}    globalThis.Gesture.pop();\n"));
 }
 
 /// The retake id of a node: the string literal it hands to `.id(…)`.
@@ -3375,8 +3784,9 @@ fn emit_attributes(
 /// - `componentClass` is the identifier the call site names, not a string;
 /// - `getParams` returns the call site's own object literal, re-wrapped in parentheses so the
 ///   arrow body parses as an expression rather than a block;
-/// - `getReuseId` is the API-26 conditional; without an attribute-level reuse id both arms are
-///   the child's name (measured: the fixture's golden);
+/// - `getReuseId` is the API-26 conditional; its arms are the reuse id the call site wrote in
+///   `.reuse({ reuseId })`, and the child's name when it wrote none (see
+///   [`reuse_attribute_key`]);
 /// - `extraInfo` is the same page/line/col object the ordinary frame carries.
 fn emit_reuse_or_create_child(node: &UiNode, out: &mut String, indent: &str) {
     let page = crate::build::ets_compile::source_page().unwrap_or_default();
@@ -3402,8 +3812,23 @@ fn emit_reuse_or_create_child(node: &UiNode, out: &mut String, indent: &str) {
             "{indent}        getParams: () => ({{{inner}}}),\n"
         ));
     }
+    // `.reuse({ reuseId: … })` names the recycle key, and the reference splits it in two: the
+    // property's whole initializer for the API-26 arm, and — when that initializer is an arrow
+    // function returning a string literal — the literal's text for the arm below 26
+    // (`createReuseIdArrowFunction` in `process_custom_component.js`). Without the property both
+    // arms are the child's name (fixtures/r02b-reuse golden).
+    let (reuse_initializer, reuse_id) = reuse_attribute_key(node);
+    let api26_value = match reuse_initializer.as_deref() {
+        Some(initializer) => initializer.to_string(),
+        None => format!("() => \"{short}\""),
+    };
+    let legacy_key = if reuse_id.is_empty() {
+        short
+    } else {
+        reuse_id.as_str()
+    };
     out.push_str(&format!(
-        "{indent}        getReuseId: getUINativeModule().common.getApiTargetVersion() >= 26 ? () => \"{short}\" : () => \"{short}\",\n"
+        "{indent}        getReuseId: getUINativeModule().common.getApiTargetVersion() >= 26 ? {api26_value} : () => \"{legacy_key}\",\n"
     ));
     out.push_str(&format!(
         "{indent}        extraInfo: {{ page: \"{page}\", line: {}, col: {} }}\n",
@@ -3411,6 +3836,124 @@ fn emit_reuse_or_create_child(node: &UiNode, out: &mut String, indent: &str) {
     ));
     out.push_str(&format!("{indent}    }});\n"));
     out.push_str(&format!("{indent}}}\n"));
+}
+
+/// The `reuseId` a `.reuse(…)` attribute names, in the two forms the reference keeps.
+///
+/// `setReuseAttributeInfo` (`process_component_build.js`) reads only an object-literal argument,
+/// takes the property whose key is the identifier `reuseId` (`getReuseIdProperty`), and stores
+/// two things about it: the initializer as written, and the string it returns
+/// (`getReuseIdInReuse`: an arrow function whose body is a string literal contributes that
+/// literal's text, every other shape contributes nothing).
+///
+/// Returns `(None, "")` for each shape the reference stores nothing for: no `.reuse(…)`, an
+/// argument that is not an object literal, an object literal without a `reuseId` property, or one
+/// that spells the key as a string or as a shorthand.
+fn reuse_attribute_key(node: &UiNode) -> (Option<String>, String) {
+    let Some(attribute) = node.attributes.iter().find(|a| a.name == "reuse") else {
+        return (None, String::new());
+    };
+    let Some(body) = object_literal_body(&attribute.args) else {
+        return (None, String::new());
+    };
+    let Some(initializer) = object_property_value(body, "reuseId") else {
+        return (None, String::new());
+    };
+    let id = arrow_string_body(&initializer).unwrap_or_default();
+    (Some(initializer), id)
+}
+
+/// The body of an object literal written as a whole argument (`{ reuseId: … }`).
+///
+/// The reference tests `isObjectLiteralExpression`, so a value carrying anything after the
+/// closing brace — a cast, a call — is not one.
+fn object_literal_body(text: &str) -> Option<&str> {
+    text.trim().strip_prefix('{')?.strip_suffix('}')
+}
+
+/// The value of a `reuseId: …` property at the top level of an object literal body.
+///
+/// The key has to be a plain identifier: the reference tests `ts.isIdentifier(e.name)` before
+/// the text, so `"reuseId": …` and a shorthand `{ reuseId }` are not matches.
+fn object_property_value(body: &str, key: &str) -> Option<String> {
+    for property in split_top_level(body, ',') {
+        let Some(rest) = property.trim().strip_prefix(key) else {
+            continue;
+        };
+        let Some(value) = rest.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+/// The string an arrow function returns, when its body is exactly a string literal.
+///
+/// `getReuseIdInReuse` accepts only `ts.isArrowFunction(e) && isStringLiteral(e.body)`, so a
+/// block body, a template literal or any other expression contributes nothing. The text returned
+/// here is the literal's own, as written.
+fn arrow_string_body(initializer: &str) -> Option<String> {
+    let arrow = initializer.find("=>")?;
+    let body = initializer[arrow + "=>".len()..].trim();
+    let quote = body.chars().next()?;
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let mut escaped = false;
+    let mut close = None;
+    for (index, character) in body.char_indices().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if character == quote {
+            close = Some(index);
+            break;
+        }
+    }
+    let close = close?;
+    if !body[close + 1..].trim().is_empty() {
+        return None;
+    }
+    Some(body[1..close].to_string())
+}
+
+/// Split `text` on `separator` where it sits outside a string literal and at bracket depth zero.
+fn split_top_level(text: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (index, character) in text.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == open {
+                quote = None;
+            }
+            continue;
+        }
+        if character == separator && depth == 0 {
+            parts.push(&text[start..index]);
+            start = index + character.len_utf8();
+            continue;
+        }
+        match character {
+            '\'' | '"' | '`' => quote = Some(character),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
 }
 
 /// The `parseBuilderNode` rendering of one builder expression: the shape a builder-property
@@ -3567,8 +4110,28 @@ fn emit_attribute_writes_in_order(
         // A `gesture(…)` call is not an attribute write: the comment is not repeated above it
         // (measured: `fixtures/node-comment`, whose golden keeps three copies and none before
         // `globalThis.Gesture.create(…)`).
-        if attribute.name == "gesture" {
-            emit_gesture(&attribute.args, out, indent, builders);
+        // `.gesture()` / `.priorityGesture()` / `.parallelGesture()` differ only in the priority
+        // the generated frame opens: Low, High and Parallel (measured on
+        // /tmp/hvroot/fixtures/gesture-{low,priority,parallel}/golden/Index.ts).
+        if matches!(
+            attribute.name.as_str(),
+            "gesture" | "priorityGesture" | "parallelGesture"
+        ) {
+            let mode = match attribute.name.as_str() {
+                "priorityGesture" => "High",
+                "parallelGesture" => "Parallel",
+                _ => "Low",
+            };
+            emit_gesture(&attribute.args, mode, out, indent, builders);
+            continue;
+        }
+        // `.stateStyles({ pressed: { .opacity(0.62) } })` is not an attribute write: the reference
+        // opens the visual state, writes that state's attributes, and closes it (measured on
+        // fixtures/state-style-lowering `Index.ts`: `ViewStackProcessor.visualState("pressed")`,
+        // `Text.opacity(0.62)`, `ViewStackProcessor.visualState()`).
+        if attribute.name == "stateStyles"
+            && emit_state_styles(&attribute.args, name, out, indent, styles, builders)
+        {
             continue;
         }
         // An `@Extend` / `@AnimatableExtend` call is not an attribute write either: the comment is
@@ -3613,8 +4176,13 @@ fn emit_attribute_writes_in_order(
             continue;
         }
         out.push_str(&format!(
-            "{attribute_indent}    {name}.{}({});\n",
+            "{attribute_indent}    {name}.{}{}({});\n",
             attribute.name,
+            if binds_attribute_function(&attribute.name) {
+                ".bind(this)"
+            } else {
+                ""
+            },
             reprint_attribute_arguments(
                 &rewrite_arguments(&attribute.args, name, &attribute.name, builders),
                 &format!("{attribute_indent}    "),
@@ -3637,6 +4205,202 @@ fn emit_attribute_writes_in_order(
 /// `globalThis.Context.animation(null)` — the open hoisted above the body's first write and the
 /// close after its last one, which is the same rule `fixtures/animation-span` records for a
 /// component's own chain).
+/// One `.stateStyles(…)` argument list, written as the reference writes it: for each state, open
+/// it, write the state's attributes on the component, and close it.
+///
+/// The mask has already turned each state's body into an object literal
+/// (`{ pressed: { opacity: (.62) } }`), so this reads pairs and nothing else. `false` when the
+/// argument is not a state list, which leaves the generic attribute write to print it.
+fn emit_state_styles(
+    args: &str,
+    component: &str,
+    out: &mut String,
+    indent: &str,
+    styles: &[StyleFn],
+    builders: &[Builder],
+) -> bool {
+    let trimmed = args.trim();
+    let Some(body) = trimmed
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+    else {
+        return false;
+    };
+    let mut wrote = false;
+    for (state, body) in state_blocks(body) {
+        out.push_str(&format!(
+            "{indent}    ViewStackProcessor.visualState(\"{state}\");\n"
+        ));
+        match body {
+            StateBody::Attributes(attributes) => {
+                for (name, value) in attributes {
+                    out.push_str(&format!("{indent}    {component}.{name}({value});\n"));
+                }
+            }
+            // `{ normal: this.normalStyle }`: the reference inlines the `@Styles` body, because a
+            // `@Styles` has no emitted function and is written at each call site
+            // (measured on fixtures/state-style-ref: `Text.width(10)`).
+            StateBody::StyleRef(style_name) => {
+                if let Some(style) = styles.iter().find(|candidate| candidate.name == style_name) {
+                    emit_style_body(style, component, out, indent, builders);
+                }
+            }
+        }
+        out.push_str(&format!("{indent}    ViewStackProcessor.visualState();\n"));
+        wrote = true;
+    }
+    wrote
+}
+
+/// What one visual state holds: attributes written inline, or a `@Styles` to inline.
+enum StateBody {
+    Attributes(Vec<(String, String)>),
+    StyleRef(String),
+}
+
+/// `pressed: { opacity: (.62) }, disabled: { … }` as `(state, [(attribute, value)])`.
+fn state_blocks(body: &str) -> Vec<(String, StateBody)> {
+    let chars: Vec<char> = body.chars().collect();
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        while index < chars.len() && (chars[index].is_whitespace() || chars[index] == ',') {
+            index += 1;
+        }
+        if index >= chars.len() {
+            break;
+        }
+        let start = index;
+        while index < chars.len() && (chars[index].is_alphanumeric() || chars[index] == '_') {
+            index += 1;
+        }
+        if index == start {
+            return out;
+        }
+        let state: String = chars[start..index].iter().collect();
+        while index < chars.len() && chars[index].is_whitespace() {
+            index += 1;
+        }
+        if index >= chars.len() || chars[index] != ':' {
+            return out;
+        }
+        index += 1;
+        while index < chars.len() && chars[index].is_whitespace() {
+            index += 1;
+        }
+        // `state: this.styleName` -- a `@Styles` member inlined at the state.
+        if index + 4 < chars.len() && chars[index..index + 4] == ['t', 'h', 'i', 's'] {
+            let rest: String = chars[index..].iter().collect();
+            if let Some(after_this) = rest.strip_prefix("this.") {
+                let style: String = after_this
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                if !style.is_empty() {
+                    out.push((state, StateBody::StyleRef(style)));
+                    index += 1;
+                    continue;
+                }
+            }
+        }
+        if index >= chars.len() || chars[index] != '{' {
+            return out;
+        }
+        let mut depth = 0usize;
+        let inner_start = index + 1;
+        while index < chars.len() {
+            match chars[index] {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        if index >= chars.len() {
+            return out;
+        }
+        let inner: String = chars[inner_start..index].iter().collect();
+        out.push((state, StateBody::Attributes(attribute_pairs(&inner))));
+        index += 1;
+    }
+    out
+}
+
+/// `opacity: (.62), width: (10)` as `[("opacity", ".62"), ("width", "10")]`.
+fn attribute_pairs(inner: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = inner.chars().collect();
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        while index < chars.len() && (chars[index].is_whitespace() || chars[index] == ',') {
+            index += 1;
+        }
+        if index >= chars.len() {
+            break;
+        }
+        let start = index;
+        while index < chars.len() && (chars[index].is_alphanumeric() || chars[index] == '_') {
+            index += 1;
+        }
+        if index == start {
+            return out;
+        }
+        let name: String = chars[start..index].iter().collect();
+        while index < chars.len() && chars[index].is_whitespace() {
+            index += 1;
+        }
+        if index >= chars.len() || chars[index] != ':' {
+            return out;
+        }
+        index += 1;
+        while index < chars.len() && chars[index].is_whitespace() {
+            index += 1;
+        }
+        let value_start = index;
+        let mut depth = 0usize;
+        while index < chars.len() {
+            match chars[index] {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                ',' if depth == 0 => break,
+                _ => {}
+            }
+            index += 1;
+        }
+        let value: String = chars[value_start..index].iter().collect();
+        let value = value
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim();
+        out.push((name, value.to_string()));
+    }
+    out
+}
+
+/// Whether an attribute is emitted as `<component>.<attr>.bind(this)(…)`.
+///
+/// The reference names exactly three of them in an `includes` list and passes them through the
+/// `isStylesAttr` path, which binds the attribute function to the component instance; every other
+/// attribute is a plain `X.attr(…)` (measured on
+/// /tmp/hvroot/fixtures/{attribute,content,menu-item-content}-modifier/golden/Index.ts).
+fn binds_attribute_function(name: &str) -> bool {
+    matches!(
+        name,
+        "attributeModifier" | "contentModifier" | "menuItemContentModifier"
+    )
+}
+
 fn emit_style_body(
     style: &StyleFn,
     name: &str,
@@ -3663,7 +4427,12 @@ fn emit_style_body(
             continue;
         }
         out.push_str(&format!(
-            "{indent}    {name}.{attribute_name}({});\n",
+            "{indent}    {name}.{attribute_name}{}({});\n",
+            if binds_attribute_function(attribute_name) {
+                ".bind(this)"
+            } else {
+                ""
+            },
             args.join(", ")
         ));
     }
@@ -3722,11 +4491,30 @@ fn emit_guarded_attribute_writes(
         if attribute.name == "animation" {
             continue;
         }
-        if attribute.name == "gesture" {
+        if matches!(
+            attribute.name.as_str(),
+            "gesture" | "priorityGesture" | "parallelGesture"
+        ) {
+            let mode = match attribute.name.as_str() {
+                "priorityGesture" => "High",
+                "parallelGesture" => "Parallel",
+                _ => "Low",
+            };
             let mut line = String::new();
-            emit_gesture(&attribute.args, &mut line, &outside, builders);
+            emit_gesture(&attribute.args, mode, &mut line, &outside, builders);
             dynamic.push(line);
             continue;
+        }
+        // A `@Reusable` component's own attribute list goes through this guarded path, so it needs
+        // the same state handling the ordinary path has: without it a `.stateStyles(…)` stayed in
+        // the output as an attribute write and every state was lost (measured on
+        // fixtures/reusable-state-styles).
+        if attribute.name == "stateStyles" {
+            let mut line = String::new();
+            if emit_state_styles(&attribute.args, name, &mut line, &outside, styles, builders) {
+                dynamic.push(line);
+                continue;
+            }
         }
         // Already written above the guard.
         if extends
@@ -3761,8 +4549,13 @@ fn emit_guarded_attribute_writes(
         let static_write = attribute_is_static(&attribute.args, ctx);
         let prefix = if static_write { &inside } else { &outside };
         let line = format!(
-            "{prefix}{name}.{}({});\n",
+            "{prefix}{name}.{}{}({});\n",
             attribute.name,
+            if binds_attribute_function(&attribute.name) {
+                ".bind(this)"
+            } else {
+                ""
+            },
             reprint_attribute_arguments(
                 &rewrite_arguments(&attribute.args, name, &attribute.name, builders),
                 prefix,
@@ -4845,6 +5638,7 @@ pub(crate) fn child_params(
 #[cfg(test)]
 mod tests {
     use super::rewrite_bindings;
+    use super::{ident_byte_len, wrap_global_builder_value};
     use crate::build::stage::process_custom_component::{construct_params, Binding};
 
     /// A `@Link` member is constructed from the parent's observed property, whichever way the
@@ -4925,6 +5719,29 @@ mod tests {
             rewrite_bindings("someParams", Binding::Backstore, &link),
             "someParams"
         );
+    }
+
+    /// 标识符长度按字节数：ASCII 处与原来的 `chars().count()` 完全相同，
+    /// 非 ASCII 处才是真正的字节偏移。
+    #[test]
+    fn an_identifier_length_is_a_byte_offset() {
+        assert_eq!(ident_byte_len("Column("), 6);
+        assert_eq!(ident_byte_len("_a$1"), 4);
+        assert_eq!(ident_byte_len("("), 0);
+        assert_eq!(ident_byte_len(""), 0);
+        // `计数器` 是 3 个字符、9 个字节：把字符数当字节偏移就会切在字符中间。
+        assert_eq!(ident_byte_len("计数器("), 9);
+    }
+
+    /// 回归：`builder: 标题()` 里的非 ASCII builder 名曾经让 `&rest[..name_len]`
+    /// 切在字符中间 panic（`name_len` 是字符数，却当字节偏移用）。
+    #[test]
+    fn a_non_ascii_builder_name_does_not_panic() {
+        let text = "标题()";
+        // 没有注册过同名 builder，所以只要求它安全地给出 `None`（不再 panic）。
+        assert!(wrap_global_builder_value(text, text).is_none());
+        // ASCII 名字走同一条路径，改前改后都是 `None`。
+        assert!(wrap_global_builder_value("Missing()", "Missing()").is_none());
     }
 }
 
@@ -5359,6 +6176,39 @@ mod route_object_tests {
             ),
             ", { moduleName: \"entry\", pagePath: \"xb_components/src/main/ets/components/Settings/Settings\", isUserCreateStack: true }"
         );
+    }
+
+    /// The SDK's external pair splits the same way `equalToHiddenNav` / `equalToHiddenNavDes`
+    /// do: the navigation takes the flag, the destination keeps the two keys. Both predicates
+    /// need the white list *and* a compatible version of 20 or more, so the test publishes both
+    /// and clears them again.
+    #[test]
+    fn the_hidden_navigation_takes_the_stack_flag_and_its_destination_does_not() {
+        pre_define::set_ext_white_list(vec![
+            pre_define::HDS_NAVIGATION.to_string(),
+            pre_define::HDS_NAV_DESTINATION.to_string(),
+        ]);
+        crate::build::ets::api_available::set_compatible_version("6.0.0(20)");
+        assert_eq!(
+            route_object(
+                pre_define::HDS_NAVIGATION,
+                "entry/src/main/ets/pages/Index",
+                "entry",
+                true
+            ),
+            ", { moduleName: \"entry\", pagePath: \"entry/src/main/ets/pages/Index\", isUserCreateStack: true }"
+        );
+        assert_eq!(
+            route_object(
+                pre_define::HDS_NAV_DESTINATION,
+                "entry/src/main/ets/pages/Index",
+                "entry",
+                false
+            ),
+            ", { moduleName: \"entry\", pagePath: \"entry/src/main/ets/pages/Index\" }"
+        );
+        pre_define::set_ext_white_list(Vec::new());
+        crate::build::ets::api_available::set_compatible_version("5.0.5(17)");
     }
 }
 

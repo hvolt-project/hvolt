@@ -1,0 +1,32 @@
+{
+  "document": {"VisualVersion": "12", "type": "ETS", "path": "", "custom": false},
+  "visualModel": {
+    "dataType": "VisualModel",
+    "value": {
+      "id": "wrapper",
+      "type": "column",
+      "property": {"dataType": "Map", "value": {}},
+      "children": [
+        {
+          "dataType": "VisualModel",
+          "value": {
+            "id": "r1",
+            "type": "row",
+            "property": {"dataType": "Map", "value": {}},
+            "children": [
+              {
+                "dataType": "VisualModel",
+                "value": {"id": "t1", "type": "text", "property": {"dataType": "Map", "value": {"content": "left"}}, "children": []}
+              },
+              {
+                "dataType": "VisualModel",
+                "value": {"id": "t2", "type": "text", "property": {"dataType": "Map", "value": {"content": "right"}}, "children": []}
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "formData": {}
+}

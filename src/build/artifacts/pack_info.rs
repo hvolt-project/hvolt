@@ -14,6 +14,8 @@ use crate::support::config::{AppConfig, ModuleConfig};
 /// What pack.info needs beyond the shared manifest inputs: the product it is
 /// packed for (the `name` field is `<module>-<product>`).
 pub struct PackInput<'a> {
+    /// The module directory, used to read the obfuscation rules it carries.
+    pub module_dir: Option<&'a std::path::Path>,
     /// Ark bytecode version for this project's compatible API level.
     pub virtual_machine: &'a str,
     /// Mirrors `module.json`: the module declares at least one `@InsightIntent*`.
@@ -52,6 +54,7 @@ pub fn render(input: &PackInput<'_>) -> Value {
     let manifest = module_json::render(&RenderInput {
         app: input.app,
         module: input.module,
+        module_dir: input.module_dir,
         ids: input.ids,
         build_mode: input.build_mode,
         compile_sdk_version: input.compile_sdk_version,
@@ -218,6 +221,7 @@ color start_window_background 0x01000009
         let m = module();
         let ids = ids();
         let out = render(&PackInput {
+            module_dir: None,
             has_insight_intent: false,
             virtual_machine: "",
             module_name: "src",
@@ -248,6 +252,7 @@ color start_window_background 0x01000009
         let m = module();
         let ids = ids();
         let out = render(&PackInput {
+            module_dir: None,
             has_insight_intent: false,
             virtual_machine: "",
             module_name: "src",
@@ -276,6 +281,7 @@ color start_window_background 0x01000009
         m.module.routes = Vec::new();
         let ids = ids();
         let out = render(&PackInput {
+            module_dir: None,
             has_insight_intent: false,
             virtual_machine: "",
             module_name: "shared",

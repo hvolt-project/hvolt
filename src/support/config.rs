@@ -28,6 +28,18 @@ pub struct AppConfig {
 }
 
 /// `[app.build]` — the table build hooks live under.
+///
+/// AOT is not modelled here, on purpose. The reference enables it with the build-mode env trio
+/// `AOT_TYPE` / `AOT_FULL` / `AOT_PARTIAL` (read back as `anBuildMode`), then runs
+/// `ark_aot_compiler --aot-file=<out>/<module> --compiler-target-triple=aarch64-unknown-linux-gnu`
+/// — FULL hands it the `.abc`, PARTIAL additionally needs `--enable-pgo-profiler=true
+/// --compiler-pgo-profiler-path=<apPath>` — after pre-creating an empty `.an`/`.ai` pair, and it
+/// only warns when the compiler fails (that is `gen_aot` in `ets-loader`). Porting it is a
+/// capability, not a pass, and it needs three things that do not exist: (1) a switch for the
+/// three modes (CLI flag or a field here), (2) an `.an`/`.ai` artifact contract — where they are
+/// written and that `hap_pack` archives them, (3) a delivery form for `ark_aot_compiler` in the
+/// SDK that `sdk::manage::detect` resolves. Until all three land, `hvolt build` emits the
+/// interpreter-only package the device runs anyway.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone, Default)]
 pub struct BuildFields {
     /// Steps run after assembly and before packing, in table order.
@@ -236,6 +248,13 @@ pub struct AppFields {
     /// Module member directories (relative to project root).
     #[serde(default)]
     pub members: Vec<String>,
+    /// Build mode: `debug` (default) or `release`.
+    ///
+    /// hvigor resolves an obfuscator only for a build that is not debuggable
+    /// (`tasks/abstract-ark-compile.js` returns early for a debuggable one), so this is what makes
+    /// `[module] obfuscation` mean anything: in `debug` the module's rules are inert.
+    #[serde(default = "default_build_mode")]
+    pub build_mode: String,
     /// `[app.build]`: build-time hooks. Written as `[[app.build.steps]]` in hvolt.toml.
     #[serde(default)]
     pub build: BuildFields,
@@ -512,21 +531,31 @@ pub struct ModuleConfig {
 }
 
 /// HarmonyOS API-version encoding: every dotted part left-padded to 2 digits, then
-/// the major version padded to 3, then leading zeros stripped ("26.0.0"+26 → 260000026).
+/// the API level padded to 3, then leading zeros stripped ("26.0.0"+26 → 260000026).
 /// HarmonyOS encodes an SDK pin as `major*10^7 + minor*10^5 + patch*10^3 + release`,
-/// where `release` comes from the parenthesised build in `5.0.5(17)`.
+/// where `release` is the API level the pin names.
 ///
-/// Verified against a reference package: `6.0.0(20)` → 60000020, `5.0.5(17)` → 50005017.
+/// A parenthesised pin states that level (`5.0.5(17)`, `6.0.0(20)`); a bare pin names it by its
+/// major version, which is the rule [`AppFields::api_level`] already applies to the same string.
+/// hvigor resolves a bare pin exactly that way before it writes the manifest — its own rejection
+/// text spells the normalisation out (`26.1.0` → `26.1.0(26)`, `27.0.0` → `27.0.0(27)`,
+/// `26.0.1` → `26.0.1(26)`) — and bare pins are only accepted from API 26 on, so the older
+/// `5.0.5(17)` / `6.0.0(20)` forms always carry their level in parentheses and stay untouched.
+///
+/// Verified against reference packages: `6.0.0(20)` → 60000020, `5.0.5(17)` → 50005017, and
+/// `26.0.0` → 260000026 (`fixtures/probe-memopt-*` golden `minAPIVersion`).
 fn api_transform(version: &str) -> u32 {
-    let (core, release) = match version.split_once('(') {
+    let (core, pinned) = match version.split_once('(') {
         Some((core, tail)) => (
             core.trim(),
-            tail.trim_end_matches(')')
-                .trim()
-                .parse::<u32>()
-                .unwrap_or(0),
+            Some(
+                tail.trim_end_matches(')')
+                    .trim()
+                    .parse::<u32>()
+                    .unwrap_or(0),
+            ),
         ),
-        None => (version.trim(), 0),
+        None => (version.trim(), None),
     };
     let mut parts = core
         .split('.')
@@ -534,6 +563,8 @@ fn api_transform(version: &str) -> u32 {
     let major = parts.next().unwrap_or(0);
     let minor = parts.next().unwrap_or(0);
     let patch = parts.next().unwrap_or(0);
+    // A bare pin names its API level by its major version (`26.0.0` is API 26).
+    let release = pinned.unwrap_or(major);
     major * 10_000_000 + minor * 100_000 + patch * 1_000 + release
 }
 
@@ -788,9 +819,31 @@ pub struct ModuleInfo {
     /// `resources/base/profile/backup_config.json`, emitted from this table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<BackupConfig>,
-    /// Root of the supervisual sources. When set, a page whose `.visual` sibling exists is
-    /// compiled from that file instead of the `.ets` one (the reference resolves it in
-    /// `findVisualFile`: same relative path, extension swapped).
+    /// The module's supervisual root, carried for import fidelity: it is the `module.json5`
+    /// `aceSuperVisualPath` key, and nothing in the build reads it. hvolt does not implement the
+    /// reference's supervisual pass, so a page keeps compiling from its `.ets` file even when a
+    /// `.visual` sibling exists.
+    ///
+    /// The reference has no option to set here either: hvigor derives
+    /// `projectConfig.aceSuperVisualPath` unconditionally as `resolve(<module sourceRoot>,
+    /// "supervisual")` (`hvigor-ohos-plugin/src/tasks/abstract/abstract-compile-node.js`), so
+    /// every module has one and the only trigger is a `.visual` file existing. Then, per file,
+    /// `process_visual.js` resolves the sibling (`findVisualFile`: same relative path under that
+    /// root, extension swapped), turns it into ETS through the visual-model codegen
+    /// (`codegen/codegen_ets.js::genETS`), and splices its `etsImport`/`etsVariable`/`etsFunction`
+    /// /`build`/`aboutToAppear` into the entry component — whose `build()` must be empty, else:
+    /// "when the corresponding visual file exists, the build function of the entry component must
+    /// be empty."
+    ///
+    /// That pass is reachable in a plain full build, which is why this is recorded as an
+    /// unimplemented pass rather than an unreachable one. Measured: hvigor `assembleHap` on a
+    /// project holding `src/main/supervisual/pages/Index.visual` beside
+    /// `src/main/ets/pages/Index.ets` reported "Visual file is damaged" and then the empty-`build()`
+    /// error above. Implementing it means porting that codegen and splicing at the page transform,
+    /// which `ets_checker.rs` and `process_component_build.rs` own — until then
+    /// `fixtures/visual-probe` is a no-op fixture by construction: `scripts/oracle/emit-layout.py`
+    /// does not copy the supervisual tree into the hvigor layout, so the reference never sees the
+    /// `.visual` file and the golden is plain ETS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ace_super_visual_path: Option<String>,
     /// Entry ability file (e.g. "EntryAbility.ets"). Presence of entry implies entry module.
@@ -982,6 +1035,7 @@ impl AppConfig {
                 products: default_products(),
                 runtime_os: default_runtime_os(),
                 members: vec!["src".into()],
+                build_mode: "debug".into(),
                 build: BuildFields::default(),
             },
             products: BTreeMap::new(),
@@ -1140,6 +1194,10 @@ fn default_products() -> Vec<String> {
     vec!["default".to_string()]
 }
 
+fn default_build_mode() -> String {
+    "debug".to_string()
+}
+
 fn default_runtime_os() -> String {
     DEFAULT_RUNTIME_OS.to_string()
 }
@@ -1266,10 +1324,11 @@ impl ModuleConfig {
                 forms: Vec::new(),
                 backup: None,
                 src_entry: None,
-                // The module name is not the source directory: the device resolves
-                // `srcEntry` against it, so `src` produced records like
-                // `src/src/main/EntryAbility` and the ability was never found.
-                name: "entry".to_string(),
+                // hvolt names a module after its source directory (`src`), not after hvigor
+                // style `entry`. The record prefix follows the module name, so this reads
+                // `&src.src.main.ets.pages.Index&` -- module, then its source root, then the
+                // path. `main_pages.json` keys off the same name, so the two stay consistent.
+                name: "src".to_string(),
                 module_type: String::new(),
                 metadata: Vec::new(),
                 entry: "EntryAbility.ets".to_string(),

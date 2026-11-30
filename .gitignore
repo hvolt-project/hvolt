@@ -55,3 +55,15 @@ screenshot-*.jpeg
 /HANDOFF.md
 /AGENTS.md
 /docs/agents/
+
+# Per-stage / per-probe cargo build directories (target-t1, target-t2, target-p0, target-p1:
+# 13.7 GB across four). The target/ rule above is exact and does not cover them.
+target-*/
+
+# Python bytecode from the oracle scripts.
+__pycache__/
+*.pyc
+
+# Backup copies and stray objects.
+*.bak-*
+*.o

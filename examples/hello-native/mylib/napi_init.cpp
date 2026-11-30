@@ -41,7 +41,10 @@ static napi_module demoModule = {
     .nm_flags = 0,
     .nm_filename = nullptr,
     .nm_register_func = Init,
-    .nm_modname = "libhello",
+    // The runtime strips the first three characters of an imported `.so` name, assuming
+    // a `lib` prefix: `import 'libhello.so'` resolves to `hello`. The registered name must
+    // therefore be bare — `"libhello"` here would register `libhello` and never be found.
+    .nm_modname = "hello",
     .nm_priv = ((void*)0),
     .reserved = { 0 },
 };

@@ -242,12 +242,24 @@ if [ -n "$SOURCE_MAP" ] && [ "$FAILS" = "0" ]; then cp "$SOURCE_MAP" "$FIXTURE/g
   cat "$WORK/hvigor.log"
 } | python3 "$ROOT/scripts/oracle/diagnostics.py" - > "$FIXTURE/golden/diagnostics.txt"
 
+# The reference's own verdict — did this build stop at the diagnostic, or did it succeed? —
+# recorded as an artifact of its own. The `expect-build-failure` marker is a *declaration* that
+# the fixture owns no tree; it cannot also be the evidence that the reference stopped, or the
+# comparison has nothing to check the declaration against.
+#
+# `$WORK/hvigor.log` is the described module's build: the shared members built before it keep
+# their own logs, and it is this module's artifacts that the golden set describes, so it is this
+# module's verdict that goes with them. `--status` answers `unknown` when the log carries
+# neither line; that is written rather than skipped, because an absent file is indistinguishable
+# from a golden harvested before this channel existed, and `compare-artifacts.py` judges neither.
+python3 "$ROOT/scripts/oracle/diagnostics.py" --status "$WORK/hvigor.log" > "$FIXTURE/golden/verdict.txt"
+
 # Record what this build actually produced. `compare-artifacts.py` reads this list so a file
 # left in `golden/` by an older harvest is not compared as if it were current.
 GOLDEN_MANIFEST="$FIXTURE/golden/manifest.txt"
 : > "$GOLDEN_MANIFEST"
 for artifact in module.json resources.index pack.info pkgContextInfo.json modules.abc \
-                insight_intent.json sourceMaps.map diagnostics.txt; do
+                insight_intent.json sourceMaps.map diagnostics.txt verdict.txt; do
   if [ -f "$FIXTURE/golden/$artifact" ]; then echo "$artifact" >> "$GOLDEN_MANIFEST"; fi
 done
 

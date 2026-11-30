@@ -716,6 +716,19 @@ pub(crate) fn read_component_file(
                 .filter(|decl| decl.comp.is_empty() && decl.params_text.is_empty())
                 .cloned(),
         );
+        // The struct own `@Component({ freezeWhenInactive: … })` option, read once from its
+        // own decorator run: the guard belongs to the declaring struct only.
+        let freeze_when_inactive =
+            crate::build::stage::process_component_class::freeze_when_inactive_option(
+                &prepared,
+                &component_name,
+            );
+        // The struct's own `@Reusable({ memoryOptimizationStrategy: … })` option, read the same
+        // way and for the same reason: the guard belongs to the declaring struct only.
+        let mem_opt_strategy = crate::build::stage::process_component_class::reuse_mem_opt_option(
+            &prepared,
+            &component_name,
+        );
         components.push(ComponentInfo {
             name: component_name,
             declaration,
@@ -729,6 +742,8 @@ pub(crate) fn read_component_file(
                 .iter()
                 .any(|d| V2_DECORATORS.contains(&d.as_str())),
             is_reusable: decorators.iter().any(|d| d == "Reusable"),
+            freeze_when_inactive,
+            mem_opt_strategy,
             is_exported: lex_exported || matches!(statement, Statement::ExportNamedDeclaration(_)),
             struct_builders: {
                 // A `@BuilderParam` field is called the same way a struct-level `@Builder`
@@ -994,12 +1009,21 @@ pub fn expand_component_file_with(
         };
         for component in components {
             if component.is_entry {
+                // The decorator's own object (`@Entry({ routeName, storage })`) is read from
+                // the source text of this component's declaration, not from the file as a
+                // whole: a file may declare several entries and each carries its own.
+                // The module's own build form: `compileHar` is `[module] type = "har"`
+                // (`ets::context::COMPILE_HAR`); the other switches of
+                // `process_module_package.js` have no hvolt counterpart (see
+                // `ModulePackageForm`).
                 items.push(named_route_footer(
+                    ModulePackageForm::from_build(route.compile_har),
                     &component.name,
                     route.bundle,
                     module_name,
                     route.module,
                     route.page,
+                    &entry_arguments(source, component.declaration_offset, &component.name),
                 ));
             }
         }
@@ -1018,25 +1042,423 @@ pub fn expand_component_file_with(
     Ok(crate::build::lower::ets_output::print_statements(&items))
 }
 
+/// The `projectConfig` switches `process_module_package.js` reads when it writes the `@Entry`
+/// footer.
+///
+/// Each switch decides one property of the object literal (`routerOrNavPathWrite`,
+/// `integratedHspType`, `moduleType`, `routerBundleOrModule`):
+///
+/// ```text
+/// pagePath      compileHar ? (byteCodeHar ? pathMessage(projectRootPath) : "__harDefaultPagePath__")
+///                          : pathMessage(projectPath)
+/// pageFullPath  compileHar ? "" : pathMessage(projectRootPath)
+/// integratedHsp integratedHsp ? "true"
+///                           : compileHar ? "__harDefaultIntegratedHspType__" : "false"
+/// moduleType    compileHar ? (byteCodeHar ? "byteCodeHar" : "closedSourceHar")
+///                          : compileShared ? (integratedHsp ? "integratedHsp" : "sharedHsp")
+///                          : "followWithHap"
+/// ```
+///
+/// A hvolt build reaches **one** row of this table. `compile_har` comes from the module's own
+/// `[module] type = "har"` in `hvolt.toml`. The other switches have no hvolt counterpart to set
+/// them, and each one needs a HAR build to be verified against the reference:
+///
+/// - `byteCodeHar`: a HAR whose product is byte code. hvolt's `har` module compiles sources, so
+///   nothing sets it; verifying the branch needs a byte-code HAR project built by hvigor.
+/// - `compileShared`: the reference sets it for a shared-package build. hvolt's `[module] type =
+///   "hsp"` is the closest form but does not imply it, and no fixture builds one (0 of the 551
+///   fixtures declare `type: "hsp"`/`"har"`), so the branch is unverifiable here.
+/// - `integratedHsp`: no `hvolt.toml` key; needs an integrated-HSP HAR build.
+/// - `dynamic` (`isDynamic()` = `uiTransformOptimization || (compileHar && byteCodeHar) ||
+///   (integratedHsp && useGetCurrentBundleName)`): no hvolt project can turn any of the three on.
+///
+/// The rows stay expressible (and unit-tested) rather than hard-coded away, because a HAR build
+/// is a supported hvolt form (`ets::context::set_compile_har`) whose footer the reference
+/// already defines.
+#[derive(Clone, Copy, Default)]
+struct ModulePackageForm {
+    /// `projectConfig.compileHar`: the module being compiled is a HAR.
+    compile_har: bool,
+    /// `projectConfig.byteCodeHar`: a HAR whose product is byte code (needs a HAR build).
+    byte_code_har: bool,
+    /// `projectConfig.compileShared`: a shared package (HSP) build.
+    compile_shared: bool,
+    /// `projectConfig.integratedHsp`.
+    integrated_hsp: bool,
+    /// `projectConfig.allowEmptyBundleName`.
+    allow_empty_bundle_name: bool,
+    /// `isDynamic()`: `bundleName`/`moduleName` carry the identifiers the module-info prelude
+    /// binds instead of string literals.
+    dynamic: bool,
+}
+
+/// `constant_define.js`'s `HAR_DEFAULT_PAGE_PATH`.
+const HAR_DEFAULT_PAGE_PATH: &str = "__harDefaultPagePath__";
+
+/// `constant_define.js`'s `HAR_DEFAULT_INTEGRATED_HSP_TYPE`.
+const HAR_DEFAULT_INTEGRATED_HSP_TYPE: &str = "__harDefaultIntegratedHspType__";
+
+/// The identifier `routerBundleOrModule` names for `bundleName` under `isDynamic()`.
+const BUNDLE_NAME_IDENTIFIER: &str = "__BUNDLE_NAME__";
+
+/// The identifier `routerBundleOrModule` names for `moduleName` under `isDynamic()`.
+const MODULE_NAME_IDENTIFIER: &str = "__MODULE_NAME__";
+
+/// One property value of the footer object.
+///
+/// The reference writes a string literal, or — under `isDynamic()` — a bare identifier, which
+/// the module-info prelude binds at run time (so it must not be quoted).
+enum FooterValue {
+    Literal(String),
+    Identifier(&'static str),
+}
+
+impl FooterValue {
+    /// The value as it stands in the object literal.
+    fn print(&self) -> String {
+        match self {
+            FooterValue::Literal(text) => format!("\"{text}\""),
+            FooterValue::Identifier(name) => (*name).to_string(),
+        }
+    }
+}
+
+impl ModulePackageForm {
+    /// The form a hvolt build reaches: `compileHar` from the module's own type, every other
+    /// switch at the reference's default-project value.
+    fn from_build(compile_har: bool) -> Self {
+        ModulePackageForm {
+            compile_har,
+            ..Self::default()
+        }
+    }
+
+    /// `routerOrNavPathWrite(PAGE_PATH, projectPath, projectRootPath)`.
+    fn page_path(&self, page: &str, page_full_path: &str) -> String {
+        if !self.compile_har {
+            return page.to_string();
+        }
+        if self.byte_code_har {
+            // `byteCodeHarPagePath`: the `__harDefaultPagePath__` placeholder is only for a HAR
+            // that keeps its sources; a byte-code HAR names the page relative to the root.
+            return page_full_path.to_string();
+        }
+        HAR_DEFAULT_PAGE_PATH.to_string()
+    }
+
+    /// `routerOrNavPathWrite(PAGE_FULL_PATH, projectRootPath)`.
+    fn page_full_path(&self, page_full_path: &str) -> String {
+        if self.compile_har {
+            return String::new();
+        }
+        page_full_path.to_string()
+    }
+
+    /// `integratedHspType()`.
+    fn integrated_hsp(&self) -> &'static str {
+        if self.integrated_hsp {
+            "true"
+        } else if self.compile_har {
+            HAR_DEFAULT_INTEGRATED_HSP_TYPE
+        } else {
+            "false"
+        }
+    }
+
+    /// `moduleType()`.
+    fn module_type(&self) -> &'static str {
+        if self.compile_har {
+            return if self.byte_code_har {
+                "byteCodeHar"
+            } else {
+                "closedSourceHar"
+            };
+        }
+        if self.compile_shared {
+            return if self.integrated_hsp {
+                "integratedHsp"
+            } else {
+                "sharedHsp"
+            };
+        }
+        "followWithHap"
+    }
+
+    /// `routerBundleOrModule(RESOURCE_NAME_BUNDLE)`: `(!allowEmptyBundleName && bundleName) ||
+    /// ""` as a literal, or the run-time identifier under `isDynamic()`.
+    fn bundle(&self, bundle: &str) -> FooterValue {
+        if self.dynamic {
+            // The reference writes an *empty identifier* when `allowEmptyBundleName` also
+            // holds, which is not printable: an empty literal is the only expressible reading
+            // of it.
+            return if self.allow_empty_bundle_name {
+                FooterValue::Literal(String::new())
+            } else {
+                FooterValue::Identifier(BUNDLE_NAME_IDENTIFIER)
+            };
+        }
+        FooterValue::Literal(if self.allow_empty_bundle_name {
+            String::new()
+        } else {
+            bundle.to_string()
+        })
+    }
+
+    /// `routerBundleOrModule(RESOURCE_NAME_MODULE)`: `moduleName || ""`, or the run-time
+    /// identifier under `isDynamic()`.
+    fn module(&self, module: &str) -> FooterValue {
+        if self.dynamic {
+            return FooterValue::Identifier(MODULE_NAME_IDENTIFIER);
+        }
+        FooterValue::Literal(module.to_string())
+    }
+}
+
 /// The `registerNamedRoute` footer an `@Entry` page carries.
 ///
-/// `module_name` is the assembled module (`assemble_module`), `page_module` the one that owns
-/// the source file. The reference splits the two the same way: `moduleName` comes from
-/// `projectConfig.moduleName` while `pagePath`/`pageFullPath` name the file's own coordinate
+/// `form` is the module's build form ([`ModulePackageForm`]), `module_name` the assembled
+/// module (`assemble_module`), `page_module` the one that owns the source file. The reference
+/// splits the two the same way: `moduleName` comes from `projectConfig.moduleName` while
+/// `pagePath`/`pageFullPath` name the file's own coordinate
 /// (`process_ui_syntax.js::createRegisterNamedRoute` + `process_module_package.js::
 /// routerOrNavPathWrite`, measured on clashbox where `xb_components`' pages register under
 /// `entry`).
 fn named_route_footer(
+    form: ModulePackageForm,
     component: &str,
     bundle: &str,
     module_name: &str,
     page_module: &str,
     page: &str,
+    entry: &EntryArguments,
 ) -> String {
+    // Third argument (`__localStorage`). `@Entry({ storage: pageStorage })` hands the page the
+    // expression the source wrote (`new X(undefined, {}, pageStorage)`, fixtures/
+    // probe-entry-storage), and `useSharedStorage` asks for the shared LocalStorage instead:
+    // `new X(undefined, {}, true ? LocalStorage.getShared() : undefined)` (measured on
+    // fixtures/probe-use-shared-storage, golden line 54). A page with neither keeps two
+    // arguments.
+    let storage = match (&entry.storage, entry.use_shared_storage) {
+        (Some(expression), _) => format!(", {expression}"),
+        (None, true) => ", true ? LocalStorage.getShared() : undefined".to_string(),
+        (None, false) => String::new(),
+    };
+    // Second argument: the `let routeNameNode = …` binding the reference declares for a named
+    // route, and the empty string for a page that names none.
+    // The page's coordinate, built once: `pageFullPath` is the file's own
+    // (`<page_module>/src/main/ets/<page>`) and `pagePath` is what `routerOrNavPathWrite` keeps
+    // of it for this build form.
+    let page_full_path = format!("{page_module}/src/main/ets/{page}");
+    let page_path = form.page_path(page, &page_full_path);
+    let page_full_path = form.page_full_path(&page_full_path);
+    let call = |route: &str| {
+        format!(
+            "registerNamedRoute(() => new {}(undefined, {{}}{}), {}, {{ bundleName: {}, moduleName: {}, pagePath: \"{}\", pageFullPath: \"{}\", integratedHsp: \"{}\", moduleType: \"{}\" }});",
+            component,
+            storage,
+            route,
+            form.bundle(bundle).print(),
+            form.module(module_name).print(),
+            page_path,
+            page_full_path,
+            form.integrated_hsp(),
+            form.module_type()
+        )
+    };
+    // `process_ui_syntax.js::assignRouteNameAndStorage` writes the route name as a `let` in the
+    // argument object's own scope, so the reference wraps the footer in a block whenever the
+    // decorator takes an object (`generateLoadDocumentEntrance` builds `createBlock([…])` for
+    // that path) and emits the bare statement for a plain `@Entry` (fixtures/accessor-pair,
+    // whose golden tail is one `registerNamedRoute(…)` line with no braces). An object with no
+    // property at all still wraps (`@Entry({})`, measured on probe-entry-object-empty).
+    if !entry.object {
+        return call("\"\"");
+    }
+    let Some(route_name) = &entry.route_name else {
+        return format!("{{ {} }}", call("\"\""));
+    };
+    let named = call("routeNameNode");
+    // A named route alone keeps one statement (probe-route-name golden). With a LocalStorage as
+    // well the reference guards the name and repeats the call in the `else`
+    // (`judgeRouteNameAndStorageForObj`: `routeNameNode != undefined` picks the named call, and
+    // the `else` carries the empty one; measured on probe-entry-route-storage golden).
+    if entry.storage.is_none() && !entry.use_shared_storage {
+        return format!("{{ let routeNameNode = {route_name}; {named} }}");
+    }
     format!(
-        "registerNamedRoute(() => new {}(undefined, {{}}), \"\", {{ bundleName: \"{}\", moduleName: \"{}\", pagePath: \"{}\", pageFullPath: \"{}/src/main/ets/{}\", integratedHsp: \"false\", moduleType: \"followWithHap\" }});",
-        component, bundle, module_name, page, page_module, page
+        "{{ let routeNameNode = {route_name}; if (routeNameNode != undefined) {{ {named} }} else {{ {} }} }}",
+        call("\"\"")
     )
+}
+
+/// The `@Entry` decorator's argument object, read from the source text.
+///
+/// The reference reads the decorator's object literal and threads two of its properties into the
+/// route footer: `routeName` becomes the `let routeNameNode = …` binding that
+/// `registerNamedRoute` names (fixtures/probe-route-name golden: `let routeNameNode = 'home';`),
+/// and `storage` becomes the page constructor's third argument (`__localStorage`,
+/// fixtures/probe-entry-storage golden: `new EntryStorageProbe(undefined, {}, pageStorage)`).
+/// `process_ui_syntax.js::generateLoadDocumentEntrance` + `processObjectStorage`.
+#[derive(Default)]
+struct EntryArguments {
+    /// `@Entry({ … })`: the decorator takes an object literal, which the reference prints as a
+    /// block around the footer. A bare `@Entry` keeps the single statement.
+    object: bool,
+    /// `routeName: <expr>` — the expression verbatim, because the reference re-emits the node
+    /// the source wrote (`'home'` stays `'home'`).
+    route_name: Option<String>,
+    /// `storage: <expr>` — likewise verbatim.
+    storage: Option<String>,
+    /// `useSharedStorage: …` written with a value other than the literal `false`: the reference
+    /// hands the page `LocalStorage.getShared()` whenever the flag is truthy.
+    use_shared_storage: bool,
+}
+
+/// Read one component's `@Entry` decorator out of `source`.
+///
+/// `declaration_offset` is where the struct's declaration starts, decorators included, so the
+/// window searched here cannot reach another component's decorator. The window ends at the
+/// struct's own keyword, so a decorator whose arguments stretch over several lines is still
+/// covered while the body below it is not.
+fn entry_arguments(source: &str, declaration_offset: usize, name: &str) -> EntryArguments {
+    let mut arguments = EntryArguments::default();
+    if declaration_offset >= source.len() {
+        return arguments;
+    }
+    let tail = &source[declaration_offset..];
+    let end = tail
+        .find(&format!("struct {}", name))
+        .or_else(|| tail.find(name))
+        .unwrap_or(tail.len());
+    let decorators = &tail[..end];
+    let Some(at) = decorators.find("@Entry") else {
+        return arguments;
+    };
+    let after = &decorators[at + "@Entry".len()..];
+    // A bare `@Entry` declares nothing: only the parenthesised form carries arguments.
+    let Some(open) = after.find('(') else {
+        return arguments;
+    };
+    if !after[..open].trim().is_empty() {
+        return arguments;
+    }
+    let Some(close) = closing_paren(after, open + 1) else {
+        return arguments;
+    };
+    let inner = after[open + 1..close].trim();
+    let Some(body) = inner
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+    else {
+        return arguments;
+    };
+    arguments.object = true;
+    for (key, value) in object_literal_entries(body) {
+        match key.as_str() {
+            "routeName" => arguments.route_name = Some(value),
+            "storage" => arguments.storage = Some(value),
+            "useSharedStorage" => arguments.use_shared_storage = value != "false",
+            _ => {}
+        }
+    }
+    arguments
+}
+
+/// Index of the `)` that closes the `(` written at `open - 1`, or `None` when it never closes.
+///
+/// String literals and template literals are skipped: an argument may legitimately carry a
+/// `)` (`@Entry({ storage: new LocalStorage('a)') })`).
+fn closing_paren(text: &str, open: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 1usize;
+    let mut index = open;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(current) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == current {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'\'' | b'"' | b'`' => quote = Some(byte),
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The `key: value` pairs written at the top level of one object literal's body.
+///
+/// Nested objects, calls, arrays and ternaries stay inside their value: only a `,` at depth zero
+/// separates two entries, and the first top-level `:` of an entry separates its key from its
+/// value. An entry that is not a plain `key: value` pair is skipped.
+fn object_literal_entries(body: &str) -> Vec<(String, String)> {
+    let bytes = body.as_bytes();
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if let Some(current) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == current {
+                quote = None;
+            }
+            continue;
+        }
+        match byte {
+            b'\'' | b'"' | b'`' => quote = Some(byte),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                push_entry(&body[start..index], &mut entries);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    push_entry(&body[start..], &mut entries);
+    entries
+}
+
+/// One `key: value` entry of an object literal's body, if the chunk is a plain pair.
+fn push_entry(chunk: &str, entries: &mut Vec<(String, String)>) {
+    let Some((key, value)) = chunk.split_once(':') else {
+        return;
+    };
+    let key = key.trim();
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    {
+        return;
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        return;
+    }
+    entries.push((key.to_string(), value.to_string()));
 }
 
 /// `<module>/src/main/ets/<page>.ets` — the coordinate `source_page()` carries, read from the
@@ -1748,12 +2170,224 @@ mod named_route_tests {
     /// `pageFullPath` the page's own.
     #[test]
     fn the_footer_separates_the_assembled_module_from_the_page_module() {
-        let footer = named_route_footer("X", "b", "entry", "xb_components", "pages/X");
+        let footer = named_route_footer(
+            ModulePackageForm::default(),
+            "X",
+            "b",
+            "entry",
+            "xb_components",
+            "pages/X",
+            &EntryArguments::default(),
+        );
         assert!(footer.contains("moduleName: \"entry\""), "{footer}");
         assert!(footer.contains("pagePath: \"pages/X\""), "{footer}");
         assert!(
             footer.contains("pageFullPath: \"xb_components/src/main/ets/pages/X\""),
             "{footer}"
         );
+    }
+
+    /// `@Entry({ routeName })` declares the binding the call names, and the object form wraps
+    /// the footer in a block (fixtures/probe-route-name golden):
+    /// `{ let routeNameNode = 'home'; registerNamedRoute(…, routeNameNode, { … }); }`.
+    #[test]
+    fn the_footer_names_the_route_the_entry_declares() {
+        let entry = EntryArguments {
+            object: true,
+            route_name: Some("'home'".to_string()),
+            ..EntryArguments::default()
+        };
+        let footer = named_route_footer(
+            ModulePackageForm::default(),
+            "X",
+            "b",
+            "entry",
+            "xb_components",
+            "pages/X",
+            &entry,
+        );
+        assert!(
+            footer.starts_with("{ let routeNameNode = 'home'; "),
+            "{footer}"
+        );
+        assert!(footer.ends_with("}); }"), "{footer}");
+        assert!(footer.contains("), routeNameNode, {"), "{footer}");
+    }
+
+    /// `@Entry({ storage })` is the page constructor's third argument, verbatim
+    /// (fixtures/probe-entry-storage golden: `new X(undefined, {}, pageStorage)`).
+    #[test]
+    fn the_footer_passes_the_entry_storage_to_the_constructor() {
+        let entry = EntryArguments {
+            object: true,
+            storage: Some("pageStorage".to_string()),
+            ..EntryArguments::default()
+        };
+        let footer = named_route_footer(
+            ModulePackageForm::default(),
+            "X",
+            "b",
+            "entry",
+            "xb_components",
+            "pages/X",
+            &entry,
+        );
+        assert!(
+            footer.contains("new X(undefined, {}, pageStorage)"),
+            "{footer}"
+        );
+        // No `routeName` written: the call still names no route.
+        assert!(footer.contains("), \"\", {"), "{footer}");
+        // The object form still wraps, even without a binding to declare.
+        assert!(footer.starts_with("{ registerNamedRoute("), "{footer}");
+    }
+
+    /// A named route written beside a LocalStorage is guarded and repeated
+    /// (fixtures/probe-entry-route-storage golden):
+    /// `if (routeNameNode != undefined) { …routeNameNode… } else { …""… }`.
+    #[test]
+    fn a_named_route_beside_a_storage_is_guarded() {
+        let entry = EntryArguments {
+            object: true,
+            route_name: Some("'home'".to_string()),
+            storage: Some("pageStorage".to_string()),
+            use_shared_storage: false,
+        };
+        let footer = named_route_footer(
+            ModulePackageForm::default(),
+            "X",
+            "b",
+            "entry",
+            "xb_components",
+            "pages/X",
+            &entry,
+        );
+        assert!(
+            footer.starts_with("{ let routeNameNode = 'home'; if (routeNameNode != undefined) {"),
+            "{footer}"
+        );
+        assert!(footer.contains("), routeNameNode, {"), "{footer}");
+        assert!(footer.contains("} else { registerNamedRoute("), "{footer}");
+        // Both calls carry the storage argument.
+        assert_eq!(
+            footer.matches("new X(undefined, {}, pageStorage)").count(),
+            2
+        );
+    }
+
+    /// A bare `@Entry` keeps one unbraced statement (fixtures/accessor-pair golden tail).
+    #[test]
+    fn a_plain_entry_keeps_one_statement() {
+        let footer = named_route_footer(
+            ModulePackageForm::default(),
+            "X",
+            "b",
+            "entry",
+            "xb_components",
+            "pages/X",
+            &EntryArguments::default(),
+        );
+        assert!(footer.starts_with("registerNamedRoute("), "{footer}");
+        assert!(footer.contains("new X(undefined, {})"), "{footer}");
+        assert!(!footer.contains("routeNameNode"), "{footer}");
+    }
+
+    /// `process_module_package.js` 的四个开关：每一行都按原文的对象字面量写。
+    ///
+    /// 探针：默认行（hvolt 唯一可达行）与 409 份 golden 的 footer 一致；其余四行按
+    /// `routerOrNavPathWrite`/`integratedHspType`/`moduleType` 的原文取值。
+    #[test]
+    fn the_footer_follows_the_module_package_switches() {
+        let footer = |form: ModulePackageForm| {
+            named_route_footer(
+                form,
+                "X",
+                "b",
+                "entry",
+                "xb_components",
+                "pages/X",
+                &EntryArguments::default(),
+            )
+        };
+        // followWithHap 行：hvolt 的每个 HAP 构建都是这一行（fixtures 409 份 golden）。
+        let hap = footer(ModulePackageForm::default());
+        assert!(hap.contains("pagePath: \"pages/X\""), "{hap}");
+        assert!(
+            hap.contains("pageFullPath: \"xb_components/src/main/ets/pages/X\""),
+            "{hap}"
+        );
+        assert!(hap.contains("integratedHsp: \"false\""), "{hap}");
+        assert!(hap.contains("moduleType: \"followWithHap\""), "{hap}");
+        assert!(hap.contains("bundleName: \"b\""), "{hap}");
+        // closedSourceHar 行：compileHar 保留 pagePath（HAR 默认值）并清空 pageFullPath。
+        let har = footer(ModulePackageForm {
+            compile_har: true,
+            ..Default::default()
+        });
+        assert!(
+            har.contains("pagePath: \"__harDefaultPagePath__\""),
+            "{har}"
+        );
+        assert!(har.contains("pageFullPath: \"\""), "{har}");
+        assert!(
+            har.contains("integratedHsp: \"__harDefaultIntegratedHspType__\""),
+            "{har}"
+        );
+        assert!(har.contains("moduleType: \"closedSourceHar\""), "{har}");
+        // byteCodeHar 行：pagePath 取 projectRootPath 相对路径（= pageFullPath）。
+        let byte_code = footer(ModulePackageForm {
+            compile_har: true,
+            byte_code_har: true,
+            ..Default::default()
+        });
+        assert!(
+            byte_code.contains("pagePath: \"xb_components/src/main/ets/pages/X\""),
+            "{byte_code}"
+        );
+        assert!(
+            byte_code.contains("moduleType: \"byteCodeHar\""),
+            "{byte_code}"
+        );
+        assert!(byte_code.contains("pageFullPath: \"\""), "{byte_code}");
+        // sharedHsp / integratedHsp 行：compileShared 生效，integratedHsp 再翻两个属性。
+        let shared = footer(ModulePackageForm {
+            compile_shared: true,
+            ..Default::default()
+        });
+        assert!(shared.contains("moduleType: \"sharedHsp\""), "{shared}");
+        assert!(shared.contains("integratedHsp: \"false\""), "{shared}");
+        let integrated = footer(ModulePackageForm {
+            compile_shared: true,
+            integrated_hsp: true,
+            ..Default::default()
+        });
+        assert!(
+            integrated.contains("moduleType: \"integratedHsp\""),
+            "{integrated}"
+        );
+        assert!(
+            integrated.contains("integratedHsp: \"true\""),
+            "{integrated}"
+        );
+    }
+
+    /// `isDynamic()` 把两个模块属性换成运行期标识符：`bundleName: __BUNDLE_NAME__`，不带引号。
+    #[test]
+    fn a_dynamic_footer_names_the_run_time_bundle() {
+        let footer = named_route_footer(
+            ModulePackageForm {
+                dynamic: true,
+                ..Default::default()
+            },
+            "X",
+            "b",
+            "entry",
+            "xb_components",
+            "pages/X",
+            &EntryArguments::default(),
+        );
+        assert!(footer.contains("bundleName: __BUNDLE_NAME__"), "{footer}");
+        assert!(footer.contains("moduleName: __MODULE_NAME__"), "{footer}");
+        assert!(!footer.contains("\"__BUNDLE_NAME__\""), "{footer}");
     }
 }
