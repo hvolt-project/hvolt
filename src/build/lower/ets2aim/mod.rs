@@ -66,8 +66,18 @@ fn component_of(
 /// two. Anchoring on the name the caller also has keeps the span honest without hard-coding
 /// the delta: search a small window around the hint, prefer the exact spelling.
 pub(super) fn anchor(source: &str, hint: usize, name: &str) -> usize {
-    let from = hint.saturating_sub(4);
-    let to = (hint + name.len() + 4).min(source.len());
+    let mut from = hint.saturating_sub(4);
+    let mut to = (hint + name.len() + 4).min(source.len());
+    // The window is a byte range but the source is not: a hint that lands inside a multi-byte
+    // character would make the slice panic (measured: `'框'` at bytes 2331..2334 of a real
+    // `.ets`, hint 2333). Walk both edges to a boundary, then search; a window that cannot be
+    // made valid falls back to the hint, which is no worse than not anchoring at all.
+    while from < to && !source.is_char_boundary(from) {
+        from += 1;
+    }
+    while to > from && !source.is_char_boundary(to) {
+        to -= 1;
+    }
     if from >= to {
         return hint;
     }

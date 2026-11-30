@@ -41,6 +41,11 @@ pub(crate) fn backstore_class(kind: aim::BackstoreKind) -> &'static str {
 pub(crate) fn accessibility_prefix(field: &aim::StateField) -> String {
     match field.accessibility.as_deref() {
         Some(word) => format!("{word} "),
+        // A member the source wrote `readonly` and gave no accessibility keeps none: the
+        // emitter's `accessibility_prefix` returns an empty string for that case, because
+        // `readonly` already reads as a modifier and `private readonly` would be a claim the
+        // source did not make (measured: `fixtures/readonly-member`).
+        None if field.is_readonly => String::new(),
         None => "private ".to_string(),
     }
 }
@@ -83,7 +88,7 @@ pub(crate) fn print_backstore(field: &aim::StateField) -> Option<String> {
                     .map(|annotation| format!("<{}>", annotation.raw))
                     .unwrap_or_default();
                 format!(
-                    " = this.{maker}{generic}({key}, {})",
+                    " = this.{maker}{generic}({key}, {}, \"{name}\")",
                     field.initial.as_deref().unwrap_or("undefined")
                 )
             })
@@ -108,6 +113,55 @@ pub(crate) fn print_accessor(field: &aim::StateField) -> Option<String> {
         ));
     }
     Some(out)
+}
+
+/// A member with no backstore: a plain field, or a `@BuilderParam`.
+///
+/// `None` when the member is decorated and therefore belongs to `print_backstore` instead.
+/// The `private` default applies here too -- `accessibility_prefix` is the one place that rule
+/// lives, and the emitter applies it to plain members as well as backstores.
+pub(crate) fn print_plain_field(field: &aim::StateField) -> Option<String> {
+    if field.backstore.is_some() {
+        return None;
+    }
+    let name = &field.name;
+    // A builder parameter is a callable the parent supplies; the reference declares it as a
+    // bare `__<name>` with no type and no initializer, and calls it bound.
+    if field.decorators.iter().any(|d| d.name == "BuilderParam") {
+        return Some(format!(
+            "    private __{name}{};\n",
+            if field.is_optional { "?" } else { "" }
+        ));
+    }
+    // An ordinary field is declared without an initializer -- the constructor sets it -- and
+    // keeps the type, the `?` and the `readonly` the source wrote.
+    let access = accessibility_prefix(field);
+    // A plain member with no declared type prints none: `type_annotation()` returns an empty
+    // string rather than defaulting to `: Object`, which is a backstore rule only (measured:
+    // `fixtures/func-expression`, `private tick;`).
+    let ty = field
+        .type_annotation
+        .as_ref()
+        .map(|annotation| format!(": {}", annotation.raw))
+        .unwrap_or_default();
+    Some(format!(
+        "    {access}{}{name}{}{ty};\n",
+        if field.is_readonly { "readonly " } else { "" },
+        if field.is_optional { "?" } else { "" },
+    ))
+}
+
+/// The whole declaration for one member: the backstore and accessor when it has one, the plain
+/// form otherwise.
+pub(crate) fn print_member(field: &aim::StateField) -> String {
+    if let Some(backstore) = print_backstore(field) {
+        let mut out = backstore;
+        if let Some(accessor) = print_accessor(field) {
+            out.push_str(&accessor);
+        }
+        return out;
+    }
+    print_plain_field(field).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -193,7 +247,7 @@ mod tests {
         assert_eq!(
             print_backstore(&st).expect("a backstore"),
             "    private __draft: ObservedPropertyAbstractPU<string> = \
-             this.createLocalStorageLink<string>(\"draft\", \"\");\n"
+             this.createLocalStorageLink<string>(\"draft\", \"\", \"draft\");\n"
         );
     }
 

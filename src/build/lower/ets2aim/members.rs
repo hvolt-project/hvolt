@@ -357,11 +357,7 @@ mod tests {
                 };
                 let info = field(&source, ty, &[decorator]);
                 let lowered = state_field_of(&info, &source);
-                let ours = format!(
-                    "{}{}",
-                    printer::print_backstore(&lowered).unwrap_or_default(),
-                    printer::print_accessor(&lowered).unwrap_or_default()
-                );
+                let ours = printer::print_member(&lowered);
                 let facts = crate::build::stage::process_component_class::file_facts(&source);
                 let theirs =
                     crate::build::stage::process_component_member::field_declaration_text(
@@ -370,6 +366,78 @@ mod tests {
                 assert_eq!(ours, theirs, "@{decorator} on {ty:?}");
             }
         }
+    }
+
+    /// The same comparison on real sources rather than constructed ones.
+    ///
+    /// Every member of every `.ets` fixture is lowered, printed from AIM, and compared to the
+    /// emitter's own output. Constructed cases prove the rules; this proves the facts. The
+    /// report is one line per fixture so a difference points at the file it came from.
+    #[test]
+    fn every_member_of_every_fixture_prints_the_same() {
+        use crate::aim::backend::component as printer;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        let mut checked = 0usize;
+        let mut differences: Vec<String> = Vec::new();
+        for entry in std::fs::read_dir(&root).expect("fixtures") {
+            let Ok(entry) = entry else { continue };
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for file in entries.flatten() {
+                let path = file.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("ets") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let components = match crate::build::lower::ets2aim::lower_components(&text) {
+                    Ok(components) => components,
+                    Err(_) => continue,
+                };
+                if components.is_empty() {
+                    continue;
+                }
+                let Ok(file) = crate::build::lower::ets_component::read_component_file(&text, &[])
+                else {
+                    continue;
+                };
+                let facts = crate::build::stage::process_component_class::file_facts(&text);
+                for info in file.components.iter().flat_map(|c| c.fields.iter()) {
+                    if info.is_static {
+                        continue;
+                    }
+                    let lowered = state_field_of(info, &text);
+                    let ours = printer::print_member(&lowered);
+                    let theirs =
+                        crate::build::stage::process_component_member::field_declaration_text(
+                            info, &facts, &[],
+                        );
+                    checked += 1;
+                    if ours != theirs {
+                        let name = &info.name;
+                        differences.push(format!(
+                            "{}::{name}\n  aim:    {ours:?}\n  emitter: {theirs:?}",
+                            dir.file_name().unwrap().to_string_lossy()
+                        ));
+                    }
+                }
+            }
+        }
+        eprintln!("checked {checked} members, {} differ", differences.len());
+        for line in differences.iter().take(20) {
+            eprintln!("  {line}");
+        }
+        assert!(
+            differences.is_empty(),
+            "{} member(s) print differently",
+            differences.len()
+        );
     }
 
     /// Where construction and declaration agree, `declared_as` stays `None` so a printer knows
