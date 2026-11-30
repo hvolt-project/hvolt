@@ -4,8 +4,8 @@
 //! dead_code，与 `node.rs` 一致。
 #![allow(dead_code)]
 
-use super::LowerCtx;
 use super::declaration::{lower_binding_pattern, lower_type_annotation};
+use super::LowerCtx;
 use crate::aim::node as aim;
 use oxc_ast::ast as ox;
 use oxc_span::GetSpan;
@@ -17,9 +17,10 @@ pub(crate) fn lower_statement(ctx: &LowerCtx<'_>, stmt: &ox::Statement<'_>) -> a
         return aim::Statement::Declaration(super::declaration::lower_declaration(ctx, decl));
     }
     if let Some(module_decl) = stmt.as_module_declaration() {
-        return aim::Statement::ModuleDeclaration(
-            super::declaration::lower_module_declaration(ctx, module_decl),
-        );
+        return aim::Statement::ModuleDeclaration(super::declaration::lower_module_declaration(
+            ctx,
+            module_decl,
+        ));
     }
 
     match stmt {
@@ -32,15 +33,17 @@ pub(crate) fn lower_statement(ctx: &LowerCtx<'_>, stmt: &ox::Statement<'_>) -> a
             label: s.label.as_ref().map(|label| label.name.to_string()),
             span: s.span,
         }),
-        ox::Statement::DebuggerStatement(s) => aim::Statement::Debugger(aim::DebuggerStatement {
-            span: s.span,
-        }),
+        ox::Statement::DebuggerStatement(s) => {
+            aim::Statement::Debugger(aim::DebuggerStatement { span: s.span })
+        }
         ox::Statement::DoWhileStatement(s) => aim::Statement::DoWhile(aim::DoWhileStatement {
             body: Box::new(lower_statement(ctx, &s.body)),
             test: super::expression::lower_expression(ctx, &s.test),
             span: s.span,
         }),
-        ox::Statement::EmptyStatement(s) => aim::Statement::Empty(aim::EmptyStatement { span: s.span }),
+        ox::Statement::EmptyStatement(s) => {
+            aim::Statement::Empty(aim::EmptyStatement { span: s.span })
+        }
         ox::Statement::ExpressionStatement(s) => {
             aim::Statement::Expression(aim::ExpressionStatement {
                 expression: super::expression::lower_expression(ctx, &s.expression),
@@ -62,8 +65,14 @@ pub(crate) fn lower_statement(ctx: &LowerCtx<'_>, stmt: &ox::Statement<'_>) -> a
         }),
         ox::Statement::ForStatement(s) => aim::Statement::For(aim::ForStatement {
             init: s.init.as_ref().map(|i| lower_for_init(ctx, i)),
-            test: s.test.as_ref().map(|e| super::expression::lower_expression(ctx, e)),
-            update: s.update.as_ref().map(|e| super::expression::lower_expression(ctx, e)),
+            test: s
+                .test
+                .as_ref()
+                .map(|e| super::expression::lower_expression(ctx, e)),
+            update: s
+                .update
+                .as_ref()
+                .map(|e| super::expression::lower_expression(ctx, e)),
             body: Box::new(lower_statement(ctx, &s.body)),
             span: s.span,
         }),
@@ -82,7 +91,10 @@ pub(crate) fn lower_statement(ctx: &LowerCtx<'_>, stmt: &ox::Statement<'_>) -> a
             span: s.span,
         }),
         ox::Statement::ReturnStatement(s) => aim::Statement::Return(aim::ReturnStatement {
-            argument: s.argument.as_ref().map(|e| super::expression::lower_expression(ctx, e)),
+            argument: s
+                .argument
+                .as_ref()
+                .map(|e| super::expression::lower_expression(ctx, e)),
             span: s.span,
         }),
         ox::Statement::SwitchStatement(s) => aim::Statement::Switch(aim::SwitchStatement {
@@ -96,7 +108,10 @@ pub(crate) fn lower_statement(ctx: &LowerCtx<'_>, stmt: &ox::Statement<'_>) -> a
         }),
         ox::Statement::TryStatement(s) => aim::Statement::Try(aim::TryStatement {
             block: lower_block(ctx, &s.block),
-            handler: s.handler.as_ref().map(|handler| lower_catch_clause(ctx, handler)),
+            handler: s
+                .handler
+                .as_ref()
+                .map(|handler| lower_catch_clause(ctx, handler)),
             finalizer: s.finalizer.as_ref().map(|block| lower_block(ctx, block)),
             span: s.span,
         }),
@@ -128,7 +143,6 @@ pub(crate) fn lower_block(ctx: &LowerCtx<'_>, block: &ox::BlockStatement<'_>) ->
     }
 }
 
-
 /// 函数体：与 `lower_block` 唯一的差别是 `ox::FunctionBody` 把指令序言（`"use sendable"`、
 /// `"use strict"`）单独拎在 `directives` 里，不混进 `statements`。
 ///
@@ -155,8 +169,15 @@ pub(crate) fn lower_function_body(ctx: &LowerCtx<'_>, body: &ox::FunctionBody<'_
 
 fn lower_switch_case(ctx: &LowerCtx<'_>, case: &ox::SwitchCase<'_>) -> aim::SwitchCase {
     aim::SwitchCase {
-        test: case.test.as_ref().map(|e| super::expression::lower_expression(ctx, e)),
-        statements: case.consequent.iter().map(|s| lower_statement(ctx, s)).collect(),
+        test: case
+            .test
+            .as_ref()
+            .map(|e| super::expression::lower_expression(ctx, e)),
+        statements: case
+            .consequent
+            .iter()
+            .map(|s| lower_statement(ctx, s))
+            .collect(),
         span: case.span,
     }
 }
@@ -182,9 +203,10 @@ fn lower_catch_clause(ctx: &LowerCtx<'_>, clause: &ox::CatchClause<'_>) -> aim::
 fn lower_for_init(ctx: &LowerCtx<'_>, init: &ox::ForStatementInit<'_>) -> aim::ForInit {
     match init {
         ox::ForStatementInit::VariableDeclaration(declaration) => {
-            aim::ForInit::VariableDeclaration(
-                super::declaration::lower_variable_declaration(ctx, declaration),
-            )
+            aim::ForInit::VariableDeclaration(super::declaration::lower_variable_declaration(
+                ctx,
+                declaration,
+            ))
         }
         // 除 VariableDeclaration 之外 `ForStatementInit` 全是 `Expression` 的继承变体，
         // `to_expression()` 在这里只是转指针。
@@ -197,10 +219,9 @@ fn lower_for_init(ctx: &LowerCtx<'_>, init: &ox::ForStatementInit<'_>) -> aim::F
 
 fn lower_for_target(ctx: &LowerCtx<'_>, left: &ox::ForStatementLeft<'_>) -> aim::ForTarget {
     if let ox::ForStatementLeft::VariableDeclaration(declaration) = left {
-        return aim::ForTarget::VariableDeclaration(super::declaration::lower_variable_declaration(
-            ctx,
-            declaration,
-        ));
+        return aim::ForTarget::VariableDeclaration(
+            super::declaration::lower_variable_declaration(ctx, declaration),
+        );
     }
     // `ForStatementLeft` 继承自 `AssignmentTarget`，声明之外的变体都能整体取成左值。
     let target = left
@@ -211,9 +232,9 @@ fn lower_for_target(ctx: &LowerCtx<'_>, left: &ox::ForStatementLeft<'_>) -> aim:
         ox::AssignmentTarget::ArrayAssignmentTarget(pattern) => {
             aim::ForTarget::Pattern(aim::BindingPattern::Array(lower_array_target(ctx, pattern)))
         }
-        ox::AssignmentTarget::ObjectAssignmentTarget(pattern) => {
-            aim::ForTarget::Pattern(aim::BindingPattern::Object(lower_object_target(ctx, pattern)))
-        }
+        ox::AssignmentTarget::ObjectAssignmentTarget(pattern) => aim::ForTarget::Pattern(
+            aim::BindingPattern::Object(lower_object_target(ctx, pattern)),
+        ),
         ox::AssignmentTarget::AssignmentTargetIdentifier(identifier) => {
             aim::ForTarget::Assignment(aim::Expression::Identifier(aim::Identifier {
                 name: identifier.name.to_string(),
@@ -250,10 +271,7 @@ fn lower_member_target(
         ox::AssignmentTarget::ComputedMemberExpression(member) => {
             aim::Expression::ComputedMember(aim::ComputedMemberExpression {
                 object: Box::new(super::expression::lower_expression(ctx, &member.object)),
-                expression: Box::new(super::expression::lower_expression(
-                    ctx,
-                    &member.expression,
-                )),
+                expression: Box::new(super::expression::lower_expression(ctx, &member.expression)),
                 optional: member.optional,
                 span: member.span,
             })
@@ -274,7 +292,10 @@ fn lower_member_target(
 // `lower_assignment_target` 一族同构，但那边是私有的，这里只为 `ForTarget::Pattern` 留一份
 // 精简版（只覆盖 for 左值会出现的形态）。
 
-fn lower_array_target(ctx: &LowerCtx<'_>, pattern: &ox::ArrayAssignmentTarget<'_>) -> aim::ArrayBinding {
+fn lower_array_target(
+    ctx: &LowerCtx<'_>,
+    pattern: &ox::ArrayAssignmentTarget<'_>,
+) -> aim::ArrayBinding {
     aim::ArrayBinding {
         elements: pattern
             .elements
@@ -395,18 +416,16 @@ fn lower_target_to_binding(
         }
         member @ (T::StaticMemberExpression(_)
         | T::ComputedMemberExpression(_)
-        | T::PrivateFieldExpression(_)) => {
-            aim::BindingPattern::Member(Box::new(lower_member_target(ctx, member).expect("成员左值")))
-        }
+        | T::PrivateFieldExpression(_)) => aim::BindingPattern::Member(Box::new(
+            lower_member_target(ctx, member).expect("成员左值"),
+        )),
         other => todo!("默认值左侧的 TS 包装左值暂无降级路径，遇到 {other:?}"),
     }
 }
 
 fn assignment_rest_name(target: &ox::AssignmentTarget<'_>) -> String {
     match target {
-        ox::AssignmentTarget::AssignmentTargetIdentifier(identifier) => {
-            identifier.name.to_string()
-        }
+        ox::AssignmentTarget::AssignmentTargetIdentifier(identifier) => identifier.name.to_string(),
         other => todo!("解构 rest 元素只支持标识符，遇到 {other:?}"),
     }
 }

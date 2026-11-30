@@ -23,7 +23,10 @@ use oxc_span::GetSpan;
 /// `VariableDeclarationKind`（`oxc_ast-0.75.1/src/ast/js.rs:1191`），所以在
 /// `VariableDeclaration` 那条分支里拆出 `aim::Declaration::Using`；
 /// 反向缺口是 `TSImportEqualsDeclaration`（`import x = require('m')`），AIM 没有对应节点。
-pub(crate) fn lower_declaration(ctx: &LowerCtx<'_>, decl: &ox::Declaration<'_>) -> aim::Declaration {
+pub(crate) fn lower_declaration(
+    ctx: &LowerCtx<'_>,
+    decl: &ox::Declaration<'_>,
+) -> aim::Declaration {
     match decl {
         ox::Declaration::VariableDeclaration(declaration) => {
             let lowered = lower_variable_declaration(ctx, declaration);
@@ -230,7 +233,10 @@ fn lower_interface(
 }
 
 /// One interface member, in the shape `aim::ClassElement` can hold.
-fn lower_signature(ctx: &LowerCtx<'_>, signature: &ox::TSSignature<'_>) -> Option<aim::ClassElement> {
+fn lower_signature(
+    ctx: &LowerCtx<'_>,
+    signature: &ox::TSSignature<'_>,
+) -> Option<aim::ClassElement> {
     match signature {
         ox::TSSignature::TSPropertySignature(property) => {
             Some(aim::ClassElement::Property(aim::PropertyDefinition {
@@ -297,16 +303,16 @@ fn lower_signature(ctx: &LowerCtx<'_>, signature: &ox::TSSignature<'_>) -> Optio
                 span: call.span,
             }))
         }
-        ox::TSSignature::TSConstructSignatureDeclaration(construct) => {
-            Some(aim::ClassElement::ConstructSignature(aim::ConstructSignature {
+        ox::TSSignature::TSConstructSignatureDeclaration(construct) => Some(
+            aim::ClassElement::ConstructSignature(aim::ConstructSignature {
                 params: lower_parameters(ctx, &construct.params),
                 return_type: construct
                     .return_type
                     .as_ref()
                     .map(|annotation| lower_type_annotation(ctx, annotation)),
                 span: construct.span,
-            }))
-        }
+            }),
+        ),
     }
 }
 
@@ -466,7 +472,10 @@ pub(crate) fn lower_class_element(
                 }),
                 // 类方法的 `<T>` 和 `async` / `generator` 一样挂在 `method.value`（`Function`）上，
                 // 不在 `MethodDefinition`。
-                type_parameters: lower_type_parameters(ctx, method.value.type_parameters.as_deref()),
+                type_parameters: lower_type_parameters(
+                    ctx,
+                    method.value.type_parameters.as_deref(),
+                ),
                 decorators: lower_decorators(ctx, &method.decorators),
                 // `override` / `optional` 在 AIM 里没有字段。
                 span: method.span,
@@ -522,7 +531,10 @@ pub(crate) fn lower_class_element(
 }
 
 /// `[key: string]: T`，类里和接口里是同一个 oxc 节点。
-fn lower_index_signature(ctx: &LowerCtx<'_>, index: &ox::TSIndexSignature<'_>) -> aim::ClassElement {
+fn lower_index_signature(
+    ctx: &LowerCtx<'_>,
+    index: &ox::TSIndexSignature<'_>,
+) -> aim::ClassElement {
     // `TSIndexSignature.parameters` 是列表，AIM 只留一项，所以取第一项；一项都没有时 AIM 也没有
     // "空"形态，落成空名字的绑定，backend 侧会改写成 `key`。
     let parameter = index
@@ -633,11 +645,14 @@ pub(crate) fn lower_parameter(
     aim::Parameter {
         // 构造器参数属性 `constructor(public readonly x: T)`：这三位只在 `FormalParameter` 上，
         // 所以在这里覆盖掉 `lower_parameter_pattern` 的缺省值。
-        accessibility: parameter.accessibility.as_ref().map(|accessibility| match accessibility {
-            ox::TSAccessibility::Public => aim::Accessibility::Public,
-            ox::TSAccessibility::Protected => aim::Accessibility::Protected,
-            ox::TSAccessibility::Private => aim::Accessibility::Private,
-        }),
+        accessibility: parameter
+            .accessibility
+            .as_ref()
+            .map(|accessibility| match accessibility {
+                ox::TSAccessibility::Public => aim::Accessibility::Public,
+                ox::TSAccessibility::Protected => aim::Accessibility::Protected,
+                ox::TSAccessibility::Private => aim::Accessibility::Private,
+            }),
         readonly: parameter.readonly,
         is_override: parameter.r#override,
         ..lower_parameter_pattern(ctx, &parameter.pattern, parameter.span, false)
@@ -695,7 +710,12 @@ fn lower_parameters(
         .map(|parameter| lower_parameter(ctx, parameter))
         .collect();
     if let Some(rest) = &parameters.rest {
-        lowered.push(lower_parameter_pattern(ctx, &rest.argument, rest.span, true));
+        lowered.push(lower_parameter_pattern(
+            ctx,
+            &rest.argument,
+            rest.span,
+            true,
+        ));
     }
     // `...args` 不能带参数属性修饰符，`lower_parameter_pattern` 的缺省值就够。
     lowered
@@ -933,7 +953,12 @@ pub(crate) fn lower_module_declaration(
             let specifiers = d
                 .specifiers
                 .iter()
-                .map(|s| (module_export_name(&s.local), module_export_name(&s.exported)))
+                .map(|s| {
+                    (
+                        module_export_name(&s.local),
+                        module_export_name(&s.exported),
+                    )
+                })
                 .collect();
             aim::ModuleDeclaration::ExportNamed(aim::ExportNamedDeclaration {
                 declaration,
@@ -945,10 +970,14 @@ pub(crate) fn lower_module_declaration(
         ox::ModuleDeclaration::ExportDefaultDeclaration(d) => {
             let declaration = match &d.declaration {
                 ox::ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
-                    aim::ExportDefaultDeclarationKind::Function(Box::new(lower_function_declaration(ctx, f)))
+                    aim::ExportDefaultDeclarationKind::Function(Box::new(
+                        lower_function_declaration(ctx, f),
+                    ))
                 }
                 ox::ExportDefaultDeclarationKind::ClassDeclaration(c) => {
-                    aim::ExportDefaultDeclarationKind::Class(Box::new(lower_class_declaration(ctx, c)))
+                    aim::ExportDefaultDeclarationKind::Class(Box::new(lower_class_declaration(
+                        ctx, c,
+                    )))
                 }
                 ox::ExportDefaultDeclarationKind::TSInterfaceDeclaration(i) => {
                     aim::ExportDefaultDeclarationKind::Interface(Box::new(lower_interface(ctx, i)))

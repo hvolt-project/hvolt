@@ -81,8 +81,8 @@ pub(super) fn frame_of(info: &ComponentInfo, source: &str) -> Option<aim::Frame>
     // The body's first frame. `parse_build_at` is the one reader that knows what a build body
     // is: it names the component through the attribute chain (`component_chain`, `:494`), gives
     // the position the reference writes, and tells a frame from a loop or an `if`.
-    let items = crate::build::ets_compile::parse_build_at(&prepared, &types, info.build_body_line)
-        .ok()?;
+    let items =
+        crate::build::ets_compile::parse_build_at(&prepared, &types, info.build_body_line).ok()?;
     let node = items.iter().find_map(|item| match item {
         UiItem::Node(node) => Some(node),
         _ => None,
@@ -124,8 +124,17 @@ pub(super) fn frame_of(info: &ComponentInfo, source: &str) -> Option<aim::Frame>
             body: None,
             span,
         }),
-        // The child block's frames are the next slice.
-        children: Vec::new(),
+        // The child block's frames, in source order. `if` / ForEach / Repeat and attribute
+        // chains are not frames of their own, so they are skipped here rather than flattened
+        // into something that prints as a component.
+        children: node
+            .children
+            .iter()
+            .filter_map(|item| match item {
+                UiItem::Node(child) => Some(frame_of_node(child, &prepared, &context, info)),
+                _ => None,
+            })
+            .collect(),
         span,
     })
 }
@@ -248,6 +257,117 @@ fn offset_at(text: &str, line: usize, column: usize) -> Option<usize> {
     (offset <= text.len()).then_some(offset)
 }
 
+/// One node and its children, so the recursion has the same shape at every depth.
+fn frame_of_node(
+    node: &crate::build::stage::process_component_build::UiNode,
+    prepared: &str,
+    context: &LowerCtx<'_>,
+    info: &ComponentInfo,
+) -> aim::Frame {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, prepared, SourceType::ts()).parse();
+    let construct_params = if parsed.panicked || !parsed.errors.is_empty() {
+        Vec::new()
+    } else {
+        // Looked up by the position the walker reported: a child frame's arguments are not the
+        // first construction in the body, so `construction_arguments` (which stops at the first
+        // match) would return the parent's.
+        all_construction_arguments(&parsed.program, prepared, info.build_body_line, context)
+            .into_iter()
+            .find(|(position, _)| *position == (node.line, node.col))
+            .map(|(_, arguments)| arguments)
+            .unwrap_or_default()
+    };
+    let span = name_span(prepared, info, node.line, node.col, &node.component);
+    aim::Frame {
+        view_class: node.component.clone(),
+        construct_params,
+        page: crate::build::ets_compile::source_page(),
+        line: node.line as u32,
+        column: node.col as u32,
+        param_generator: Some(aim::ParamGenerator {
+            params: Vec::new(),
+            body: None,
+            span,
+        }),
+        children: node
+            .children
+            .iter()
+            .filter_map(|item| match item {
+                UiItem::Node(child) => Some(frame_of_node(child, prepared, context, info)),
+                _ => None,
+            })
+            .collect(),
+        span,
+    }
+}
+
+/// Every construction call in `body`, in source order, as `(line, column, arguments)`.
+///
+/// A child frame's position is reported by the build walker relative to the body it read, and
+/// the same body is parsed once here, so the arguments are collected in one pass and looked up
+/// by position instead of re-parsing per frame. Positions come from `position_of`, the same
+/// reading `construction_arguments` uses.
+fn all_construction_arguments(
+    program: &ox::Program<'_>,
+    body: &str,
+    start_line: usize,
+    context: &LowerCtx<'_>,
+) -> Vec<((usize, usize), Vec<aim::Expression>)> {
+    // Every call, at every depth: a child frame sits inside the arrow function
+    // `rewrite_builders` wrapped its block in, so walking only `program.body` would see the
+    // parent and nothing else (measured: `Text.create()` printed empty for
+    // `Column() { Text('x') }`).
+    struct Calls<'ast, 'b> {
+        body: &'b str,
+        start_line: usize,
+        context: &'b LowerCtx<'ast>,
+        out: &'b mut Vec<((usize, usize), Vec<aim::Expression>)>,
+    }
+    impl<'ast, 'b> oxc_ast_visit::Visit<'ast> for Calls<'ast, 'b> {
+        fn visit_call_expression(&mut self, call: &ox::CallExpression<'ast>) {
+            // `&LowerCtx` is a thin reference, so copying it out keeps `self` free for `out`.
+            let context = self.context;
+            let name = match &call.callee {
+                ox::Expression::Identifier(identifier) => Some(identifier.name.as_str()),
+                _ => None,
+            };
+            // A construction is a call on a bare name; `.width(…)` has a member callee and is
+            // an attribute, not a frame.
+            if name.is_some() {
+                let position = position_of(self.body, call.span.start as usize, self.start_line);
+                let count = call.arguments.len();
+                let arguments = call
+                    .arguments
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, argument)| {
+                        if index + 1 == count {
+                            return None;
+                        }
+                        match argument {
+                            ox::Argument::SpreadElement(_) => None,
+                            _ => Some(argument.to_expression()),
+                        }
+                    })
+                    .map(|argument| lower_expression(context, argument))
+                    .collect();
+                self.out.push((position, arguments));
+            }
+            oxc_ast_visit::walk::walk_call_expression(self, call);
+        }
+    }
+    let mut out = Vec::new();
+    let mut calls = Calls {
+        body,
+        start_line,
+        context,
+        out: &mut out,
+    };
+    oxc_ast_visit::Visit::visit_program(&mut calls, program);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,8 +401,14 @@ struct Probe {
         assert!(frame.construct_params.is_empty());
         // Every frame hands its params over through `componentCall.paramsGenerator_ = …`.
         let generator = frame.param_generator.as_ref().expect("a param generator");
-        assert!(generator.params.is_empty(), "the lambda takes no parameters");
-        assert!(generator.body.is_none(), "the lambda body is the next slice's");
+        assert!(
+            generator.params.is_empty(),
+            "the lambda takes no parameters"
+        );
+        assert!(
+            generator.body.is_none(),
+            "the lambda body is the next slice's"
+        );
         // The child block inside `Column() {}` is empty, so no frame nests; no compile sets a
         // page in a unit test.
         assert!(frame.children.is_empty());
@@ -467,6 +593,9 @@ struct Probe {
         let info = first_component(source);
         let frame = frame_of(&info, source).expect("a frame");
         assert_eq!(frame.line, 8);
-        assert_eq!(&source.lines().nth(7).unwrap()[frame.column as usize - 1..], "Text('x')");
+        assert_eq!(
+            &source.lines().nth(7).unwrap()[frame.column as usize - 1..],
+            "Text('x')"
+        );
     }
 }

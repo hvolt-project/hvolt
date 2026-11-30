@@ -81,6 +81,13 @@ pub(crate) struct FieldInfo {
     /// First argument of `@Provide` / `@Consume` / `@StorageLink` / `@StorageProp` /
     /// `@LocalStorageLink` / `@LocalStorageProp`, verbatim (`'theme'` or `KEY`).
     pub(crate) key_expr: Option<String>,
+    /// Where the key argument sits in the prepared source.
+    ///
+    /// A printed string literal needs its original position for `print_program`'s source-text
+    /// pass to keep the quote style the file wrote (`'key'` stays single-quoted, `"key"` stays
+    /// double). Without it the printer falls back to its own default and every key changes
+    /// quotes.
+    pub(crate) key_span: Option<oxc_span::Span>,
     /// That argument's text when it is a string literal.
     pub(crate) key_value: Option<String>,
     /// Declared type text, verbatim (e.g. "number", "string", "audio.AudioCapturer | undefined").

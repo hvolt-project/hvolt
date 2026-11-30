@@ -49,10 +49,7 @@ pub(crate) fn print_expression<'a>(
                 value: n.value,
             },
         )),
-        E::Null(n) => ox::Expression::NullLiteral(boxed(
-            alloc,
-            ox::NullLiteral { span: n.span },
-        )),
+        E::Null(n) => ox::Expression::NullLiteral(boxed(alloc, ox::NullLiteral { span: n.span })),
         E::Numeric(n) => {
             let (value, base) = parse_numeric(&n.raw);
             ox::Expression::NumericLiteral(boxed(
@@ -105,8 +102,12 @@ pub(crate) fn print_expression<'a>(
                 lone_surrogates: false,
             },
         )),
-        E::Template(n) => ox::Expression::TemplateLiteral(boxed(alloc, print_template_literal(alloc, n))),
-        E::Identifier(n) => ox::Expression::Identifier(boxed(alloc, identifier(alloc, &n.name, n.span))),
+        E::Template(n) => {
+            ox::Expression::TemplateLiteral(boxed(alloc, print_template_literal(alloc, n)))
+        }
+        E::Identifier(n) => {
+            ox::Expression::Identifier(boxed(alloc, identifier(alloc, &n.name, n.span)))
+        }
         E::MetaProperty(n) => {
             let (meta, property) = n.raw.split_once('.').unwrap_or((&n.raw, ""));
             ox::Expression::MetaProperty(boxed(
@@ -119,7 +120,9 @@ pub(crate) fn print_expression<'a>(
             ))
         }
         E::Super(n) => ox::Expression::Super(boxed(alloc, ox::Super { span: n.span })),
-        E::Array(n) => ox::Expression::ArrayExpression(boxed(alloc, print_array_expression(alloc, n))),
+        E::Array(n) => {
+            ox::Expression::ArrayExpression(boxed(alloc, print_array_expression(alloc, n)))
+        }
         E::Arrow(n) => ox::Expression::ArrowFunctionExpression(print_arrow(alloc, n)),
         E::Assignment(n) => ox::Expression::AssignmentExpression(boxed(
             alloc,
@@ -201,16 +204,14 @@ pub(crate) fn print_expression<'a>(
                 // text instead: it prints as `<callee><arguments>`, which is exactly the
                 // spelling `new X<T>(…)` needs.
                 callee: match print_type_arguments(alloc, &n.type_arguments, n.span) {
-                    Some(type_arguments) => {
-                        ox::Expression::TSInstantiationExpression(boxed(
-                            alloc,
-                            ox::TSInstantiationExpression {
-                                span: n.span,
-                                expression: print_expression(alloc, &n.callee),
-                                type_arguments,
-                            },
-                        ))
-                    }
+                    Some(type_arguments) => ox::Expression::TSInstantiationExpression(boxed(
+                        alloc,
+                        ox::TSInstantiationExpression {
+                            span: n.span,
+                            expression: print_expression(alloc, &n.callee),
+                            type_arguments,
+                        },
+                    )),
                     None => print_expression(alloc, &n.callee),
                 },
                 type_arguments: None,
@@ -226,7 +227,9 @@ pub(crate) fn print_expression<'a>(
                 pure: false,
             },
         )),
-        E::Object(n) => ox::Expression::ObjectExpression(boxed(alloc, print_object_expression(alloc, n))),
+        E::Object(n) => {
+            ox::Expression::ObjectExpression(boxed(alloc, print_object_expression(alloc, n)))
+        }
         E::Parenthesized(n) => ox::Expression::ParenthesizedExpression(boxed(
             alloc,
             ox::ParenthesizedExpression {
@@ -256,7 +259,9 @@ pub(crate) fn print_expression<'a>(
                 quasi: print_template_literal(alloc, &n.quasi),
             },
         )),
-        E::This(n) => ox::Expression::ThisExpression(boxed(alloc, ox::ThisExpression { span: n.span })),
+        E::This(n) => {
+            ox::Expression::ThisExpression(boxed(alloc, ox::ThisExpression { span: n.span }))
+        }
         E::Unary(n) => ox::Expression::UnaryExpression(boxed(
             alloc,
             ox::UnaryExpression {
@@ -297,21 +302,22 @@ pub(crate) fn print_expression<'a>(
             },
         )),
         // See the module docs: the spelling is in `raw`, the tree is not.
-        E::JsxElement(_) => todo!("`aim::JsxElement` keeps only `raw`; rebuilding the JSX tree needs the JSX grammar"),
-        E::JsxFragment(_) => todo!("`aim::JsxFragment` keeps only `raw`; rebuilding the JSX tree needs the JSX grammar"),
+        E::JsxElement(_) => todo!(
+            "`aim::JsxElement` keeps only `raw`; rebuilding the JSX tree needs the JSX grammar"
+        ),
+        E::JsxFragment(_) => todo!(
+            "`aim::JsxFragment` keeps only `raw`; rebuilding the JSX tree needs the JSX grammar"
+        ),
         E::TsAs(n) => ox::Expression::TSAsExpression(boxed(alloc, print_ts_as(alloc, n))),
-        E::TsSatisfies(n) => ox::Expression::TSSatisfiesExpression(boxed(
-            alloc,
-            print_ts_satisfies(alloc, n),
-        )),
-        E::TsTypeAssertion(n) => ox::Expression::TSTypeAssertion(boxed(
-            alloc,
-            print_ts_type_assertion(alloc, n),
-        )),
-        E::TsNonNull(n) => ox::Expression::TSNonNullExpression(boxed(
-            alloc,
-            print_ts_non_null(alloc, n),
-        )),
+        E::TsSatisfies(n) => {
+            ox::Expression::TSSatisfiesExpression(boxed(alloc, print_ts_satisfies(alloc, n)))
+        }
+        E::TsTypeAssertion(n) => {
+            ox::Expression::TSTypeAssertion(boxed(alloc, print_ts_type_assertion(alloc, n)))
+        }
+        E::TsNonNull(n) => {
+            ox::Expression::TSNonNullExpression(boxed(alloc, print_ts_non_null(alloc, n)))
+        }
         E::TsInstantiation(n) => ox::Expression::TSInstantiationExpression(boxed(
             alloc,
             ox::TSInstantiationExpression {
@@ -464,7 +470,10 @@ fn print_array_expression<'a>(
 
 /// An object property's key: a bare name, or the source spelling of a computed key re-parsed
 /// into an expression (`{[k]: v}`).
-fn print_object_key<'a>(alloc: &'a Allocator, property: &aim::ObjectProperty) -> ox::PropertyKey<'a> {
+fn print_object_key<'a>(
+    alloc: &'a Allocator,
+    property: &aim::ObjectProperty,
+) -> ox::PropertyKey<'a> {
     let Some(key) = property.key.as_ref() else {
         todo!("an object property other than `{{...o}}` has a key")
     };
@@ -617,7 +626,10 @@ fn print_private_field<'a>(
 }
 
 /// The element a `?.` chain wraps: a call, a member access or a `!`.
-fn print_chain_element<'a>(alloc: &'a Allocator, expression: &aim::Expression) -> ox::ChainElement<'a> {
+fn print_chain_element<'a>(
+    alloc: &'a Allocator,
+    expression: &aim::Expression,
+) -> ox::ChainElement<'a> {
     match expression {
         aim::Expression::Call(call) => {
             ox::ChainElement::CallExpression(boxed(alloc, print_call(alloc, call)))
@@ -688,7 +700,10 @@ fn print_parameters<'a>(
     )
 }
 
-fn print_parameter<'a>(alloc: &'a Allocator, parameter: &aim::Parameter) -> ox::FormalParameter<'a> {
+fn print_parameter<'a>(
+    alloc: &'a Allocator,
+    parameter: &aim::Parameter,
+) -> ox::FormalParameter<'a> {
     let binding = print_binding_pattern(
         alloc,
         &parameter.binding,
@@ -750,7 +765,9 @@ fn print_binding_pattern<'a>(
     }
     let kind = match binding {
         // Returned above, with the annotation on the inner binding.
-        aim::BindingPattern::Assignment(_) => unreachable!("`Assignment` returns before this match"),
+        aim::BindingPattern::Assignment(_) => {
+            unreachable!("`Assignment` returns before this match")
+        }
         // Only a destructuring *assignment target* can be a member access.
         aim::BindingPattern::Member(_) => unreachable!("a declarator or parameter cannot be `a.b`"),
         aim::BindingPattern::Identifier(name) => ox::BindingPatternKind::BindingIdentifier(boxed(
@@ -849,14 +866,11 @@ fn print_function_expression<'a>(
         ox::Function {
             span: function.span,
             r#type: ox::FunctionType::FunctionExpression,
-            id: function
-                .name
-                .as_ref()
-                .map(|name| ox::BindingIdentifier {
-                    span: function.span,
-                    name: atom(alloc, name),
-                    symbol_id: Cell::new(None),
-                }),
+            id: function.name.as_ref().map(|name| ox::BindingIdentifier {
+                span: function.span,
+                name: atom(alloc, name),
+                symbol_id: Cell::new(None),
+            }),
             generator: function.is_generator,
             r#async: function.is_async,
             declare: false,
@@ -869,10 +883,7 @@ fn print_function_expression<'a>(
                 ox::FormalParameterKind::FormalParameter,
             ),
             return_type: print_type_annotation(alloc, function.return_type.as_ref()),
-            body: Some(boxed(
-                alloc,
-                print_function_body(alloc, &function.body),
-            )),
+            body: Some(boxed(alloc, print_function_body(alloc, &function.body))),
             scope_id: Cell::new(None),
             pure: false,
         },
@@ -1010,9 +1021,10 @@ fn print_simple_assignment_target<'a>(
             alloc,
             print_ts_non_null(alloc, n),
         )),
-        aim::Expression::TsTypeAssertion(n) => ox::SimpleAssignmentTarget::TSTypeAssertion(
-            boxed(alloc, print_ts_type_assertion(alloc, n)),
-        ),
+        aim::Expression::TsTypeAssertion(n) => ox::SimpleAssignmentTarget::TSTypeAssertion(boxed(
+            alloc,
+            print_ts_type_assertion(alloc, n),
+        )),
         aim::Expression::ComputedMember(n) => ox::SimpleAssignmentTarget::ComputedMemberExpression(
             boxed(alloc, print_computed_member(alloc, n)),
         ),
@@ -1098,8 +1110,8 @@ fn print_assignment_pattern<'a>(
                         }
                     }
                 }
-                properties.push(ox::AssignmentTargetProperty::AssignmentTargetPropertyProperty(
-                    boxed(
+                properties.push(
+                    ox::AssignmentTargetProperty::AssignmentTargetPropertyProperty(boxed(
                         alloc,
                         ox::AssignmentTargetPropertyProperty {
                             span,
@@ -1107,8 +1119,8 @@ fn print_assignment_pattern<'a>(
                             binding: print_assignment_maybe_default(alloc, value, span),
                             computed: false,
                         },
-                    ),
-                ));
+                    )),
+                );
             }
             let rest = object
                 .rest
@@ -1317,7 +1329,10 @@ fn print_decorator_expression<'a>(
     ))
 }
 
-fn print_decorator_callee<'a>(alloc: &'a Allocator, decorator: &aim::Decorator) -> ox::Expression<'a> {
+fn print_decorator_callee<'a>(
+    alloc: &'a Allocator,
+    decorator: &aim::Decorator,
+) -> ox::Expression<'a> {
     let identifier = || {
         ox::Expression::Identifier(boxed(
             alloc,
@@ -1693,7 +1708,11 @@ mod tests {
         let allocator = Allocator::default();
         let text = format!("let __aim_probe = {source};");
         let parsed = Parser::new(&allocator, &text, SourceType::ts()).parse();
-        assert!(parsed.errors.is_empty(), "`{source}` parses: {:?}", parsed.errors);
+        assert!(
+            parsed.errors.is_empty(),
+            "`{source}` parses: {:?}",
+            parsed.errors
+        );
 
         let statement = &parsed.program.body[0];
         let ox::Statement::VariableDeclaration(declaration) = statement else {
@@ -1718,19 +1737,8 @@ mod tests {
     #[test]
     fn literals() {
         for source in [
-            "true",
-            "false",
-            "null",
-            "1_000",
-            "0xFF",
-            "1.5e3",
-            "10n",
-            "0xFFn",
-            "/a[b]/gi",
-            "'s'",
-            "`a${x}c`",
-            "`plain`",
-            "x",
+            "true", "false", "null", "1_000", "0xFF", "1.5e3", "10n", "0xFFn", "/a[b]/gi", "'s'",
+            "`a${x}c`", "`plain`", "x",
         ] {
             assert_round_trip(source);
         }

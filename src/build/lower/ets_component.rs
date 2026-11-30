@@ -568,16 +568,18 @@ pub(crate) fn read_component_file(
                     oxc_ast::ast::Expression::CallExpression(call) => call.arguments.first(),
                     _ => None,
                 });
-            let (key_expr, key_value) = match key_arg {
+            let (key_expr, key_value, key_span) = match key_arg {
                 Some(oxc_ast::ast::Argument::StringLiteral(s)) => (
                     Some(s.span().source_text(&prepared).trim().to_string()),
                     Some(s.value.to_string()),
+                    Some(s.span()),
                 ),
                 Some(arg) => (
                     Some(arg.span().source_text(&prepared).trim().to_string()),
                     None,
+                    Some(arg.span()),
                 ),
-                None => (None, None),
+                None => (None, None, None),
             };
             // `@Watch('method')` registers the callback on the field. A member can carry more
             // than one: the reference calls `processWatch` once per decorator and each call
@@ -671,6 +673,7 @@ pub(crate) fn read_component_file(
                 decorator_texts,
                 key_expr,
                 key_value,
+                key_span,
                 type_text: prop
                     .type_annotation
                     .as_ref()

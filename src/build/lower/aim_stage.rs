@@ -68,13 +68,12 @@ pub(crate) fn through_aim(source: String) -> String {
                 // otherwise round-trip silently in production. Reports, does not fail.
                 "check" => {
                     if printed != source {
-                        let first = source
-                            .lines()
-                            .zip(printed.lines())
-                            .find(|(a, b)| a != b);
+                        let first = source.lines().zip(printed.lines()).find(|(a, b)| a != b);
                         match first {
                             Some((want, got)) => {
-                                eprintln!("AIM: round-trip differs\n  want {want:?}\n  got  {got:?}")
+                                eprintln!(
+                                    "AIM: round-trip differs\n  want {want:?}\n  got  {got:?}"
+                                )
                             }
                             None => eprintln!(
                                 "AIM: round-trip differs (length {} -> {})",

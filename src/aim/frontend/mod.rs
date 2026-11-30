@@ -22,7 +22,9 @@ impl<'a> LowerCtx<'a> {
 
     /// The source text a span covers — what a `TypeAnnotation` or `RawFragment` stores.
     pub(crate) fn text(&self, span: oxc_span::Span) -> &'a str {
-        self.source.get(span.start as usize..span.end as usize).unwrap_or("")
+        self.source
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("")
     }
 }
 

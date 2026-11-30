@@ -64,7 +64,8 @@ pub(crate) fn print_file(
     }
     std::fs::write(&path, &text).map_err(|error| format!("write {}: {error}", path.display()))?;
 
-    let record = crate::build::compile::abc_compile::record_name_from_ts(ts_root, &path, entry_module);
+    let record =
+        crate::build::compile::abc_compile::record_name_from_ts(ts_root, &path, entry_module);
     Ok(Emitted {
         path,
         record,
@@ -112,7 +113,11 @@ mod tests {
         for source in cases {
             let alloc = Allocator::default();
             let parsed = Parser::new(&alloc, source, SourceType::ts()).parse();
-            assert!(parsed.errors.is_empty(), "`{source}` parses: {:?}", parsed.errors);
+            assert!(
+                parsed.errors.is_empty(),
+                "`{source}` parses: {:?}",
+                parsed.errors
+            );
             let ctx = crate::aim::frontend::LowerCtx::new(source);
             let file = crate::aim::frontend::lower_program(&ctx, &parsed.program);
             let out_alloc = Allocator::default();
@@ -120,7 +125,11 @@ mod tests {
             let once = crate::build::lower::ets_output::print_program(&printed, source);
 
             let second = Parser::new(&alloc, &once, SourceType::ts()).parse();
-            assert!(second.errors.is_empty(), "`{once}` re-parses: {:?}", second.errors);
+            assert!(
+                second.errors.is_empty(),
+                "`{once}` re-parses: {:?}",
+                second.errors
+            );
             let ctx2 = crate::aim::frontend::LowerCtx::new(&once);
             let file2 = crate::aim::frontend::lower_program(&ctx2, &second.program);
             let printed2 = crate::aim::backend::print_program(&out_alloc, &file2);
@@ -132,8 +141,7 @@ mod tests {
     /// The file lands where the compiler looks, and the record names the module it belongs to.
     #[test]
     fn a_file_is_written_at_its_relative_path_and_named_as_a_record() {
-        let dir = std::env::temp_dir()
-            .join(format!("hvolt-aim2abc-print-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hvolt-aim2abc-print-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 

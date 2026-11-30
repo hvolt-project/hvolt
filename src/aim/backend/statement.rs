@@ -15,51 +15,56 @@ pub(crate) fn print_statement<'a>(
     stmt: &aim::Statement,
 ) -> ox::Statement<'a> {
     match stmt {
-        aim::Statement::Block(block) => {
-            ox::Statement::BlockStatement(oxc_allocator::Box::new_in(print_block(alloc, block), alloc))
-        }
+        aim::Statement::Block(block) => ox::Statement::BlockStatement(oxc_allocator::Box::new_in(
+            print_block(alloc, block),
+            alloc,
+        )),
         aim::Statement::Break(s) => ox::Statement::BreakStatement(oxc_allocator::Box::new_in(
             ox::BreakStatement {
                 span: s.span,
-                label: s.label.as_deref().map(|name| label_identifier(alloc, name, s.span)),
+                label: s
+                    .label
+                    .as_deref()
+                    .map(|name| label_identifier(alloc, name, s.span)),
             },
             alloc,
         )),
-        aim::Statement::Continue(s) => ox::Statement::ContinueStatement(
-            oxc_allocator::Box::new_in(
+        aim::Statement::Continue(s) => {
+            ox::Statement::ContinueStatement(oxc_allocator::Box::new_in(
                 ox::ContinueStatement {
                     span: s.span,
-                    label: s.label.as_deref().map(|name| label_identifier(alloc, name, s.span)),
+                    label: s
+                        .label
+                        .as_deref()
+                        .map(|name| label_identifier(alloc, name, s.span)),
                 },
                 alloc,
-            ),
-        ),
+            ))
+        }
         aim::Statement::Debugger(s) => ox::Statement::DebuggerStatement(
             oxc_allocator::Box::new_in(ox::DebuggerStatement { span: s.span }, alloc),
         ),
-        aim::Statement::DoWhile(s) => ox::Statement::DoWhileStatement(
-            oxc_allocator::Box::new_in(
-                ox::DoWhileStatement {
-                    span: s.span,
-                    body: print_statement(alloc, &s.body),
-                    test: super::expression::print_expression(alloc, &s.test),
-                },
-                alloc,
-            ),
-        ),
+        aim::Statement::DoWhile(s) => ox::Statement::DoWhileStatement(oxc_allocator::Box::new_in(
+            ox::DoWhileStatement {
+                span: s.span,
+                body: print_statement(alloc, &s.body),
+                test: super::expression::print_expression(alloc, &s.test),
+            },
+            alloc,
+        )),
         aim::Statement::Empty(s) => ox::Statement::EmptyStatement(oxc_allocator::Box::new_in(
             ox::EmptyStatement { span: s.span },
             alloc,
         )),
-        aim::Statement::Expression(s) => ox::Statement::ExpressionStatement(
-            oxc_allocator::Box::new_in(
+        aim::Statement::Expression(s) => {
+            ox::Statement::ExpressionStatement(oxc_allocator::Box::new_in(
                 ox::ExpressionStatement {
                     span: s.span,
                     expression: super::expression::print_expression(alloc, &s.expression),
                 },
                 alloc,
-            ),
-        ),
+            ))
+        }
         aim::Statement::ForIn(s) => ox::Statement::ForInStatement(oxc_allocator::Box::new_in(
             ox::ForInStatement {
                 span: s.span,
@@ -110,39 +115,33 @@ pub(crate) fn print_statement<'a>(
             },
             alloc,
         )),
-        aim::Statement::Labeled(s) => ox::Statement::LabeledStatement(
-            oxc_allocator::Box::new_in(
-                ox::LabeledStatement {
-                    span: s.span,
-                    label: label_identifier(alloc, &s.label, s.span),
-                    body: print_statement(alloc, &s.body),
-                },
-                alloc,
-            ),
-        ),
-        aim::Statement::Return(s) => ox::Statement::ReturnStatement(
-            oxc_allocator::Box::new_in(
-                ox::ReturnStatement {
-                    span: s.span,
-                    argument: s
-                        .argument
-                        .as_ref()
-                        .map(|argument| super::expression::print_expression(alloc, argument)),
-                },
-                alloc,
-            ),
-        ),
-        aim::Statement::Switch(s) => ox::Statement::SwitchStatement(
-            oxc_allocator::Box::new_in(
-                ox::SwitchStatement {
-                    span: s.span,
-                    discriminant: super::expression::print_expression(alloc, &s.discriminant),
-                    cases: switch_cases(alloc, &s.cases),
-                    scope_id: Cell::new(None),
-                },
-                alloc,
-            ),
-        ),
+        aim::Statement::Labeled(s) => ox::Statement::LabeledStatement(oxc_allocator::Box::new_in(
+            ox::LabeledStatement {
+                span: s.span,
+                label: label_identifier(alloc, &s.label, s.span),
+                body: print_statement(alloc, &s.body),
+            },
+            alloc,
+        )),
+        aim::Statement::Return(s) => ox::Statement::ReturnStatement(oxc_allocator::Box::new_in(
+            ox::ReturnStatement {
+                span: s.span,
+                argument: s
+                    .argument
+                    .as_ref()
+                    .map(|argument| super::expression::print_expression(alloc, argument)),
+            },
+            alloc,
+        )),
+        aim::Statement::Switch(s) => ox::Statement::SwitchStatement(oxc_allocator::Box::new_in(
+            ox::SwitchStatement {
+                span: s.span,
+                discriminant: super::expression::print_expression(alloc, &s.discriminant),
+                cases: switch_cases(alloc, &s.cases),
+                scope_id: Cell::new(None),
+            },
+            alloc,
+        )),
         aim::Statement::Throw(s) => ox::Statement::ThrowStatement(oxc_allocator::Box::new_in(
             ox::ThrowStatement {
                 span: s.span,
@@ -154,10 +153,9 @@ pub(crate) fn print_statement<'a>(
             ox::TryStatement {
                 span: s.span,
                 block: oxc_allocator::Box::new_in(print_block(alloc, &s.block), alloc),
-                handler: s
-                    .handler
-                    .as_ref()
-                    .map(|handler| oxc_allocator::Box::new_in(print_catch_clause(alloc, handler), alloc)),
+                handler: s.handler.as_ref().map(|handler| {
+                    oxc_allocator::Box::new_in(print_catch_clause(alloc, handler), alloc)
+                }),
                 finalizer: s
                     .finalizer
                     .as_ref()
@@ -187,9 +185,9 @@ pub(crate) fn print_statement<'a>(
         aim::Statement::Declaration(decl) => {
             ox::Statement::from(super::declaration::print_declaration(alloc, decl))
         }
-        aim::Statement::ModuleDeclaration(module_decl) => {
-            ox::Statement::from(super::declaration::print_module_declaration(alloc, module_decl))
-        }
+        aim::Statement::ModuleDeclaration(module_decl) => ox::Statement::from(
+            super::declaration::print_module_declaration(alloc, module_decl),
+        ),
     }
 }
 
@@ -209,7 +207,6 @@ pub(crate) fn print_block<'a>(alloc: &'a Allocator, block: &aim::Block) -> ox::B
         scope_id: Cell::new(None),
     }
 }
-
 
 /// 函数体：`aim::Block.directives` 在这里落回 `ox::FunctionBody.directives`。
 ///
@@ -389,11 +386,7 @@ fn print_binding_pattern<'a>(
     }
 }
 
-fn identifier_pattern<'a>(
-    alloc: &'a Allocator,
-    name: &str,
-    span: Span,
-) -> ox::BindingPattern<'a> {
+fn identifier_pattern<'a>(alloc: &'a Allocator, name: &str, span: Span) -> ox::BindingPattern<'a> {
     ox::BindingPattern {
         kind: ox::BindingPatternKind::BindingIdentifier(oxc_allocator::Box::new_in(
             ox::BindingIdentifier {
@@ -493,8 +486,9 @@ fn any_type<'a>(alloc: &'a Allocator, span: Span) -> ox::TSType<'a> {
 fn is_identifier_name(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
-        Some(first) if first.is_alphabetic() || first == '_' || first == '$' => chars
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '$'),
+        Some(first) if first.is_alphabetic() || first == '_' || first == '$' => {
+            chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        }
         _ => false,
     }
 }
@@ -502,9 +496,9 @@ fn is_identifier_name(name: &str) -> bool {
 fn print_for_init<'a>(alloc: &'a Allocator, init: &aim::ForInit) -> ox::ForStatementInit<'a> {
     match init {
         // 除 VariableDeclaration 之外 `ForStatementInit` 全是 `Expression` 的继承变体。
-        aim::ForInit::Expression(expr) => ox::ForStatementInit::from(
-            super::expression::print_expression(alloc, expr),
-        ),
+        aim::ForInit::Expression(expr) => {
+            ox::ForStatementInit::from(super::expression::print_expression(alloc, expr))
+        }
         aim::ForInit::VariableDeclaration(declaration) => {
             ox::ForStatementInit::VariableDeclaration(oxc_allocator::Box::new_in(
                 super::declaration::print_variable_declaration(alloc, declaration),
@@ -533,9 +527,11 @@ fn print_for_target<'a>(alloc: &'a Allocator, target: &aim::ForTarget) -> ox::Fo
         }
         // `for ([a, b] of xs)` / `for ({ k } of xs)`：解构左值，还原成
         // `ArrayAssignmentTarget` / `ObjectAssignmentTarget`。
-        aim::ForTarget::Pattern(pattern) => {
-            ox::ForStatementLeft::from(print_assignment_pattern(alloc, pattern, pattern_span(pattern)))
-        }
+        aim::ForTarget::Pattern(pattern) => ox::ForStatementLeft::from(print_assignment_pattern(
+            alloc,
+            pattern,
+            pattern_span(pattern),
+        )),
     }
 }
 
@@ -643,29 +639,33 @@ fn print_object_target<'a>(
             _ => None,
         };
         if let Some(init) = shorthand_init {
-            properties.push(ox::AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(
+            properties.push(
+                ox::AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(
+                    oxc_allocator::Box::new_in(
+                        ox::AssignmentTargetPropertyIdentifier {
+                            span: object.span,
+                            binding: identifier_reference(alloc, key, object.span),
+                            init: init.map(|init| super::expression::print_expression(alloc, init)),
+                        },
+                        alloc,
+                    ),
+                ),
+            );
+            continue;
+        }
+        properties.push(
+            ox::AssignmentTargetProperty::AssignmentTargetPropertyProperty(
                 oxc_allocator::Box::new_in(
-                    ox::AssignmentTargetPropertyIdentifier {
+                    ox::AssignmentTargetPropertyProperty {
                         span: object.span,
-                        binding: identifier_reference(alloc, key, object.span),
-                        init: init.map(|init| super::expression::print_expression(alloc, init)),
+                        name: property_key(alloc, key, object.span),
+                        binding: print_target_maybe_default(alloc, value, object.span),
+                        computed: false,
                     },
                     alloc,
                 ),
-            ));
-            continue;
-        }
-        properties.push(ox::AssignmentTargetProperty::AssignmentTargetPropertyProperty(
-            oxc_allocator::Box::new_in(
-                ox::AssignmentTargetPropertyProperty {
-                    span: object.span,
-                    name: property_key(alloc, key, object.span),
-                    binding: print_target_maybe_default(alloc, value, object.span),
-                    computed: false,
-                },
-                alloc,
             ),
-        ));
+        );
     }
     let rest = object
         .rest

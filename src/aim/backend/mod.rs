@@ -27,11 +27,7 @@ pub(crate) fn print_program<'a>(alloc: &'a Allocator, file: &aim::AimFile) -> ox
         } else {
             ox::CommentKind::Line
         };
-        comments.push(ox::Comment::new(
-            comment.span.start,
-            comment.span.end,
-            kind,
-        ));
+        comments.push(ox::Comment::new(comment.span.start, comment.span.end, kind));
     }
 
     let mut directives = ArenaVec::new_in(alloc);

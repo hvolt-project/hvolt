@@ -140,7 +140,7 @@ fn print_function_declaration<'a>(
     )
 }
 
-fn print_class_declaration<'a>(
+pub(crate) fn print_class_declaration<'a>(
     alloc: &'a Allocator,
     class: &aim::ClassDeclaration,
 ) -> ox::Class<'a> {
@@ -181,7 +181,10 @@ fn print_class_declaration<'a>(
     }
 }
 
-fn print_type_alias<'a>(alloc: &'a Allocator, alias: &aim::TypeAlias) -> ox::TSTypeAliasDeclaration<'a> {
+fn print_type_alias<'a>(
+    alloc: &'a Allocator,
+    alias: &aim::TypeAlias,
+) -> ox::TSTypeAliasDeclaration<'a> {
     ox::TSTypeAliasDeclaration {
         span: alias.span,
         id: binding_identifier(alloc, &alias.name, alias.span),
@@ -240,7 +243,10 @@ fn signature_from_class_element<'a>(
                     optional: property.optional,
                     readonly: property.readonly,
                     key: property_key(alloc, &property.key, property.span),
-                    type_annotation: print_type_annotation(alloc, property.type_annotation.as_ref()),
+                    type_annotation: print_type_annotation(
+                        alloc,
+                        property.type_annotation.as_ref(),
+                    ),
                 },
                 alloc,
             ),
@@ -298,28 +304,29 @@ fn signature_from_class_element<'a>(
                 ),
             ))
         }
-        aim::ClassElement::ConstructSignature(construct) => {
-            Some(ox::TSSignature::TSConstructSignatureDeclaration(
-                oxc_allocator::Box::new_in(
-                    ox::TSConstructSignatureDeclaration {
-                        span: construct.span,
-                        type_parameters: None,
-                        params: oxc_allocator::Box::new_in(
-                            print_formal_parameters(alloc, &construct.params, construct.span),
-                            alloc,
-                        ),
-                        return_type: print_type_annotation(alloc, construct.return_type.as_ref()),
-                        scope_id: Cell::new(None),
-                    },
-                    alloc,
-                ),
-            ))
-        }
+        aim::ClassElement::ConstructSignature(construct) => Some(
+            ox::TSSignature::TSConstructSignatureDeclaration(oxc_allocator::Box::new_in(
+                ox::TSConstructSignatureDeclaration {
+                    span: construct.span,
+                    type_parameters: None,
+                    params: oxc_allocator::Box::new_in(
+                        print_formal_parameters(alloc, &construct.params, construct.span),
+                        alloc,
+                    ),
+                    return_type: print_type_annotation(alloc, construct.return_type.as_ref()),
+                    scope_id: Cell::new(None),
+                },
+                alloc,
+            )),
+        ),
         aim::ClassElement::Accessor(_) | aim::ClassElement::StaticBlock(_) => None,
     }
 }
 
-fn print_enum<'a>(alloc: &'a Allocator, enum_declaration: &aim::EnumDeclaration) -> ox::TSEnumDeclaration<'a> {
+fn print_enum<'a>(
+    alloc: &'a Allocator,
+    enum_declaration: &aim::EnumDeclaration,
+) -> ox::TSEnumDeclaration<'a> {
     let mut members = oxc_allocator::Vec::new_in(alloc);
     for (name, initializer) in &enum_declaration.members {
         members.push(ox::TSEnumMember {
@@ -493,7 +500,10 @@ pub(crate) fn print_class_element<'a>(
                     },
                     decorators: print_decorators(alloc, &property.decorators),
                     key: property_key(alloc, &property.key, property.span),
-                    type_annotation: print_type_annotation(alloc, property.type_annotation.as_ref()),
+                    type_annotation: print_type_annotation(
+                        alloc,
+                        property.type_annotation.as_ref(),
+                    ),
                     value: property
                         .init
                         .as_ref()
@@ -521,7 +531,10 @@ pub(crate) fn print_class_element<'a>(
                     r#type: ox::AccessorPropertyType::AccessorProperty,
                     decorators: print_decorators(alloc, &accessor.decorators),
                     key: property_key(alloc, &accessor.key, accessor.span),
-                    type_annotation: print_type_annotation(alloc, accessor.type_annotation.as_ref()),
+                    type_annotation: print_type_annotation(
+                        alloc,
+                        accessor.type_annotation.as_ref(),
+                    ),
                     // `aim::AccessorProperty` 没有初值与 `static` 字段，两者都落成缺省。
                     value: None,
                     computed: accessor.computed,
@@ -583,7 +596,11 @@ fn print_index_signature<'a>(
             parameters
         },
         // 签名自己的注解是值类型。
-        type_annotation: print_type_annotation_or_any(alloc, index.type_annotation.as_ref(), index.span),
+        type_annotation: print_type_annotation_or_any(
+            alloc,
+            index.type_annotation.as_ref(),
+            index.span,
+        ),
         readonly: false,
         r#static: false,
     }
@@ -699,11 +716,13 @@ fn print_formal_parameters<'a>(
             decorators: oxc_allocator::Vec::new_in(alloc),
             pattern: print_parameter_pattern(alloc, parameter),
             // 构造器参数属性 `constructor(public readonly x: T)`。
-            accessibility: parameter.accessibility.as_ref().map(|accessibility| match accessibility {
-                aim::Accessibility::Public => ox::TSAccessibility::Public,
-                aim::Accessibility::Protected => ox::TSAccessibility::Protected,
-                aim::Accessibility::Private => ox::TSAccessibility::Private,
-            }),
+            accessibility: parameter.accessibility.as_ref().map(
+                |accessibility| match accessibility {
+                    aim::Accessibility::Public => ox::TSAccessibility::Public,
+                    aim::Accessibility::Protected => ox::TSAccessibility::Protected,
+                    aim::Accessibility::Private => ox::TSAccessibility::Private,
+                },
+            ),
             readonly: parameter.readonly,
             r#override: parameter.is_override,
         });
@@ -755,16 +774,16 @@ fn print_binding_pattern<'a>(
     span: Span,
 ) -> ox::BindingPattern<'a> {
     let kind = match binding {
-        aim::BindingPattern::Identifier(name) => ox::BindingPatternKind::BindingIdentifier(
-            oxc_allocator::Box::new_in(
+        aim::BindingPattern::Identifier(name) => {
+            ox::BindingPatternKind::BindingIdentifier(oxc_allocator::Box::new_in(
                 ox::BindingIdentifier {
                     span,
                     name: atom(alloc, name),
                     symbol_id: Cell::new(None),
                 },
                 alloc,
-            ),
-        ),
+            ))
+        }
         aim::BindingPattern::Object(object) => {
             let mut properties = oxc_allocator::Vec::new_in(alloc);
             for (key, value) in &object.properties {
@@ -864,7 +883,11 @@ fn rest_element<'a>(
     )
 }
 
-fn binding_identifier<'a>(alloc: &'a Allocator, name: &str, span: Span) -> ox::BindingIdentifier<'a> {
+fn binding_identifier<'a>(
+    alloc: &'a Allocator,
+    name: &str,
+    span: Span,
+) -> ox::BindingIdentifier<'a> {
     ox::BindingIdentifier {
         span,
         name: atom(alloc, name),
@@ -920,7 +943,10 @@ fn print_decorators<'a>(
     printed
 }
 
-fn decorator_expression<'a>(alloc: &'a Allocator, decorator: &aim::Decorator) -> ox::Expression<'a> {
+fn decorator_expression<'a>(
+    alloc: &'a Allocator,
+    decorator: &aim::Decorator,
+) -> ox::Expression<'a> {
     let callee = decorator_callee(alloc, decorator);
     if !decorator.is_call {
         // `@Entry`：没有被调用，就是被调用者本身（`@Entry` 与 `@Entry()` 印出来不同）。
@@ -1013,11 +1039,7 @@ fn type_from_raw_text<'a>(alloc: &'a Allocator, raw: &str, span: Span) -> ox::TS
 /// AIM 的 `TypeAnnotation` 只有 `raw` 文本，而 oxc 把谓词放在独立的 `TSTypePredicate` 变体上
 /// —— 按普通类型解析必然失败（`let x: value is string` 不是合法类型），于是落到 `any`。
 /// 这里先把文本拆成 `参数名 / asserts / 断言类型`，参数名必须是标识符或 `this`，否则不算谓词。
-fn predicate_from_raw<'a>(
-    alloc: &'a Allocator,
-    text: &str,
-    span: Span,
-) -> Option<ox::TSType<'a>> {
+fn predicate_from_raw<'a>(alloc: &'a Allocator, text: &str, span: Span) -> Option<ox::TSType<'a>> {
     let text = text.trim();
     let (asserts, rest) = match text.strip_prefix("asserts ") {
         Some(rest) => (true, rest.trim_start()),
@@ -1065,7 +1087,10 @@ fn predicate_from_raw<'a>(
 }
 
 /// 先按类型谓词试一次，失败再按普通类型解析。
-fn type_from_annotation<'a>(alloc: &'a Allocator, annotation: &aim::TypeAnnotation) -> ox::TSType<'a> {
+fn type_from_annotation<'a>(
+    alloc: &'a Allocator,
+    annotation: &aim::TypeAnnotation,
+) -> ox::TSType<'a> {
     predicate_from_raw(alloc, &annotation.raw, annotation.span)
         .unwrap_or_else(|| type_from_raw(alloc, annotation))
 }
@@ -1260,17 +1285,15 @@ pub(crate) fn print_module_declaration<'a>(
                 any = true;
                 specifiers.push(match specifier {
                     aim::ImportSpecifier::Named { imported, local } => {
-                        ox::ImportDeclarationSpecifier::ImportSpecifier(
-                            oxc_allocator::Box::new_in(
-                                ox::ImportSpecifier {
-                                    span: d.span,
-                                    imported: export_name(alloc, imported),
-                                    local: binding_identifier(alloc, local, d.span),
-                                    import_kind: ox::ImportOrExportKind::Value,
-                                },
-                                alloc,
-                            ),
-                        )
+                        ox::ImportDeclarationSpecifier::ImportSpecifier(oxc_allocator::Box::new_in(
+                            ox::ImportSpecifier {
+                                span: d.span,
+                                imported: export_name(alloc, imported),
+                                local: binding_identifier(alloc, local, d.span),
+                                import_kind: ox::ImportOrExportKind::Value,
+                            },
+                            alloc,
+                        ))
                     }
                     aim::ImportSpecifier::Default { local } => {
                         ox::ImportDeclarationSpecifier::ImportDefaultSpecifier(
@@ -1319,10 +1342,7 @@ pub(crate) fn print_module_declaration<'a>(
                                 span: d.span,
                                 attributes_keyword: ox::IdentifierName {
                                     span: d.span,
-                                    name: atom(
-                                        alloc,
-                                        d.with_keyword.as_deref().unwrap_or("with"),
-                                    ),
+                                    name: atom(alloc, d.with_keyword.as_deref().unwrap_or("with")),
                                 },
                                 with_entries: entries,
                             },
@@ -1356,10 +1376,7 @@ pub(crate) fn print_module_declaration<'a>(
                         .as_ref()
                         .map(|inner| print_declaration(alloc, inner)),
                     specifiers,
-                    source: d
-                        .source
-                        .as_ref()
-                        .map(|s| plain_string(alloc, s, d.span)),
+                    source: d.source.as_ref().map(|s| plain_string(alloc, s, d.span)),
                     export_kind: ox::ImportOrExportKind::Value,
                     with_clause: None,
                 },
@@ -1369,10 +1386,9 @@ pub(crate) fn print_module_declaration<'a>(
         aim::ModuleDeclaration::ExportDefault(d) => {
             let declaration = match &d.declaration {
                 aim::ExportDefaultDeclarationKind::Function(f) => {
-                    ox::ExportDefaultDeclarationKind::FunctionDeclaration(oxc_allocator::Box::new_in(
-                        print_function_declaration(alloc, f),
-                        alloc,
-                    ))
+                    ox::ExportDefaultDeclarationKind::FunctionDeclaration(
+                        oxc_allocator::Box::new_in(print_function_declaration(alloc, f), alloc),
+                    )
                 }
                 aim::ExportDefaultDeclarationKind::Class(c) => {
                     ox::ExportDefaultDeclarationKind::ClassDeclaration(oxc_allocator::Box::new_in(
@@ -1388,9 +1404,9 @@ pub(crate) fn print_module_declaration<'a>(
                 aim::ExportDefaultDeclarationKind::Expression(expr) => {
                     // oxc inherits `Expression`'s variants into this enum, so the expression
                     // is re-tagged rather than wrapped.
-                    ox::ExportDefaultDeclarationKind::from(
-                        super::expression::print_expression(alloc, expr),
-                    )
+                    ox::ExportDefaultDeclarationKind::from(super::expression::print_expression(
+                        alloc, expr,
+                    ))
                 }
             };
             ox::ModuleDeclaration::ExportDefaultDeclaration(oxc_allocator::Box::new_in(

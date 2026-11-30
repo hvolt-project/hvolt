@@ -48,16 +48,20 @@ pub(super) fn lifecycle_of(
         anchor(source, info.declaration_offset, &info.name),
         info.name.len(),
     );
-    kinds_of(info, protocol, crate::build::ets::api_available::uses_recycle_render_stack())
-        .into_iter()
-        .map(|kind| aim::LifecycleMember {
-            kind,
-            // Filled by the pass that owns the statements: a V1 member's body is derived from the
-            // members' backstores, a V2 reset from their keys and initializers.
-            body: None,
-            span,
-        })
-        .collect()
+    kinds_of(
+        info,
+        protocol,
+        crate::build::ets::api_available::uses_recycle_render_stack(),
+    )
+    .into_iter()
+    .map(|kind| aim::LifecycleMember {
+        kind,
+        // Filled by the pass that owns the statements: a V1 member's body is derived from the
+        // members' backstores, a V2 reset from their keys and initializers.
+        body: None,
+        span,
+    })
+    .collect()
 }
 
 /// The kinds, with the project-wide reuse gate handed in instead of read, so the decision is
@@ -107,11 +111,7 @@ fn v2_kinds(info: &ComponentInfo) -> Vec<aim::LifecycleKind> {
     let mut kinds: Vec<aim::LifecycleKind> = Vec::new();
     // `this.initParam(name, …)` stands in the constructor, one per `@Param` member, in member
     // order (`process_struct_componentV2.rs:103-107`).
-    let params: Vec<&FieldInfo> = info
-        .fields
-        .iter()
-        .filter(|field| v2_param(field))
-        .collect();
+    let params: Vec<&FieldInfo> = info.fields.iter().filter(|field| v2_param(field)).collect();
     for _ in &params {
         kinds.push(aim::LifecycleKind::InitParam);
     }
@@ -442,10 +442,7 @@ struct Plain {
   }
 }
 ";
-            (
-                members(source),
-                emitted(source, V1_PROTOCOL),
-            )
+            (members(source), emitted(source, V1_PROTOCOL))
         })
         .join()
         .expect("the gate thread finishes");
@@ -649,7 +646,10 @@ struct Badge {
         assert_eq!(members.len(), 4);
         for member in &members {
             assert_eq!(member.span, component.span, "the struct's own span");
-            assert!(member.body.is_none(), "the statements belong to another pass");
+            assert!(
+                member.body.is_none(),
+                "the statements belong to another pass"
+            );
         }
     }
 }

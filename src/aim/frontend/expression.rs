@@ -116,14 +116,12 @@ pub(crate) fn lower_expression(ctx: &LowerCtx<'_>, expr: &ox::Expression<'_>) ->
             class: Box::new(lower_class(ctx, n)),
             span: n.span,
         }),
-        E::ConditionalExpression(n) => {
-            aim::Expression::Conditional(aim::ConditionalExpression {
-                test: Box::new(lower_expression(ctx, &n.test)),
-                consequent: Box::new(lower_expression(ctx, &n.consequent)),
-                alternate: Box::new(lower_expression(ctx, &n.alternate)),
-                span: n.span,
-            })
-        }
+        E::ConditionalExpression(n) => aim::Expression::Conditional(aim::ConditionalExpression {
+            test: Box::new(lower_expression(ctx, &n.test)),
+            consequent: Box::new(lower_expression(ctx, &n.consequent)),
+            alternate: Box::new(lower_expression(ctx, &n.alternate)),
+            span: n.span,
+        }),
         E::FunctionExpression(n) => aim::Expression::Function(lower_function_expression(ctx, n)),
         E::ImportExpression(n) => aim::Expression::Import(aim::ImportExpression {
             // `phase` (`import.source('m')`) has no AIM field.
@@ -224,7 +222,9 @@ pub(crate) fn lower_expression(ctx: &LowerCtx<'_>, expr: &ox::Expression<'_>) ->
         E::StaticMemberExpression(n) => aim::Expression::StaticMember(lower_static_member(ctx, n)),
         E::PrivateFieldExpression(n) => aim::Expression::PrivateField(lower_private_field(ctx, n)),
         E::V8IntrinsicExpression(_) => {
-            todo!("`%Foo()` is a V8 intrinsic, not a language construct, and aim has no node for it")
+            todo!(
+                "`%Foo()` is a V8 intrinsic, not a language construct, and aim has no node for it"
+            )
         }
     }
 }
@@ -291,7 +291,10 @@ fn lower_array_expression(ctx: &LowerCtx<'_>, n: &ox::ArrayExpression<'_>) -> ai
     }
 }
 
-fn lower_object_expression(ctx: &LowerCtx<'_>, n: &ox::ObjectExpression<'_>) -> aim::ObjectExpression {
+fn lower_object_expression(
+    ctx: &LowerCtx<'_>,
+    n: &ox::ObjectExpression<'_>,
+) -> aim::ObjectExpression {
     aim::ObjectExpression {
         properties: n
             .properties
@@ -360,10 +363,7 @@ fn lower_arguments(ctx: &LowerCtx<'_>, arguments: &[ox::Argument<'_>]) -> Vec<ai
 
 /// `aim::NewExpression` still holds plain expressions: `new Foo(...a)` has no AIM slot for a
 /// spread argument, so that shape panics rather than dropping the operator.
-fn lower_new_arguments(
-    ctx: &LowerCtx<'_>,
-    arguments: &[ox::Argument<'_>],
-) -> Vec<aim::Expression> {
+fn lower_new_arguments(ctx: &LowerCtx<'_>, arguments: &[ox::Argument<'_>]) -> Vec<aim::Expression> {
     arguments
         .iter()
         .map(|argument| match argument.as_expression() {
@@ -475,7 +475,10 @@ fn lower_function_expression(ctx: &LowerCtx<'_>, n: &ox::Function<'_>) -> aim::F
     }
 }
 
-fn lower_arrow(ctx: &LowerCtx<'_>, n: &ox::ArrowFunctionExpression<'_>) -> aim::ArrowFunctionExpression {
+fn lower_arrow(
+    ctx: &LowerCtx<'_>,
+    n: &ox::ArrowFunctionExpression<'_>,
+) -> aim::ArrowFunctionExpression {
     let body = if n.expression {
         // `() => expr` keeps its expression as the single statement of the body.
         match n.body.statements.first() {
@@ -512,7 +515,10 @@ fn lower_function_body(ctx: &LowerCtx<'_>, body: &ox::FunctionBody<'_>) -> aim::
 ///
 /// `declaration::lower_parameters` is private to that module, so the list is assembled here
 /// from `declaration::lower_parameter` and one extra rest parameter.
-fn lower_parameters(ctx: &LowerCtx<'_>, parameters: &ox::FormalParameters<'_>) -> Vec<aim::Parameter> {
+fn lower_parameters(
+    ctx: &LowerCtx<'_>,
+    parameters: &ox::FormalParameters<'_>,
+) -> Vec<aim::Parameter> {
     let mut lowered: Vec<aim::Parameter> = parameters
         .items
         .iter()
@@ -566,9 +572,9 @@ fn lower_assignment_target(
     use ox::AssignmentTarget as T;
 
     match target {
-        T::AssignmentTargetIdentifier(id) => aim::AssignmentTarget::Expression(Box::new(
-            aim::Expression::Identifier(identifier(id)),
-        )),
+        T::AssignmentTargetIdentifier(id) => {
+            aim::AssignmentTarget::Expression(Box::new(aim::Expression::Identifier(identifier(id))))
+        }
         T::TSAsExpression(n) => {
             aim::AssignmentTarget::Expression(Box::new(aim::Expression::TsAs(lower_ts_as(ctx, n))))
         }
@@ -606,19 +612,17 @@ fn lower_simple_assignment_target(
     use ox::SimpleAssignmentTarget as T;
 
     match target {
-        T::AssignmentTargetIdentifier(id) => {
-            Box::new(aim::Expression::Identifier(identifier(id)))
-        }
+        T::AssignmentTargetIdentifier(id) => Box::new(aim::Expression::Identifier(identifier(id))),
         T::TSAsExpression(n) => Box::new(aim::Expression::TsAs(lower_ts_as(ctx, n))),
         T::TSSatisfiesExpression(n) => {
             Box::new(aim::Expression::TsSatisfies(lower_ts_satisfies(ctx, n)))
         }
-        T::TSNonNullExpression(n) => {
-            Box::new(aim::Expression::TsNonNull(lower_ts_non_null_expression(ctx, n)))
-        }
-        T::TSTypeAssertion(n) => {
-            Box::new(aim::Expression::TsTypeAssertion(lower_ts_type_assertion(ctx, n)))
-        }
+        T::TSNonNullExpression(n) => Box::new(aim::Expression::TsNonNull(
+            lower_ts_non_null_expression(ctx, n),
+        )),
+        T::TSTypeAssertion(n) => Box::new(aim::Expression::TsTypeAssertion(
+            lower_ts_type_assertion(ctx, n),
+        )),
         T::ComputedMemberExpression(n) => Box::new(aim::Expression::ComputedMember(
             lower_computed_member(ctx, n),
         )),
@@ -721,18 +725,19 @@ fn lower_target_maybe_default(
         T::ComputedMemberExpression(n) => aim::BindingPattern::Member(Box::new(
             aim::Expression::ComputedMember(lower_computed_member(ctx, n)),
         )),
-        T::StaticMemberExpression(n) => {
-            aim::BindingPattern::Member(Box::new(aim::Expression::StaticMember(lower_static_member(
-                ctx, n,
-            ))))
-        }
+        T::StaticMemberExpression(n) => aim::BindingPattern::Member(Box::new(
+            aim::Expression::StaticMember(lower_static_member(ctx, n)),
+        )),
         T::PrivateFieldExpression(n) => aim::BindingPattern::Member(Box::new(
             aim::Expression::PrivateField(lower_private_field(ctx, n)),
         )),
         // `[a = 1] = xs`: the default wraps the binding.
         T::AssignmentTargetWithDefault(with_default) => {
             aim::BindingPattern::Assignment(aim::BindingAssignment {
-                left: Box::new(lower_assignment_target_to_binding(ctx, &with_default.binding)),
+                left: Box::new(lower_assignment_target_to_binding(
+                    ctx,
+                    &with_default.binding,
+                )),
                 right: Box::new(lower_expression(ctx, &with_default.init)),
                 span: with_default.span,
             })
@@ -759,11 +764,9 @@ fn lower_assignment_target_to_binding(
         T::ComputedMemberExpression(n) => aim::BindingPattern::Member(Box::new(
             aim::Expression::ComputedMember(lower_computed_member(ctx, n)),
         )),
-        T::StaticMemberExpression(n) => {
-            aim::BindingPattern::Member(Box::new(aim::Expression::StaticMember(lower_static_member(
-                ctx, n,
-            ))))
-        }
+        T::StaticMemberExpression(n) => aim::BindingPattern::Member(Box::new(
+            aim::Expression::StaticMember(lower_static_member(ctx, n)),
+        )),
         T::PrivateFieldExpression(n) => aim::BindingPattern::Member(Box::new(
             aim::Expression::PrivateField(lower_private_field(ctx, n)),
         )),

@@ -544,6 +544,7 @@ pub(crate) struct ArrayBinding {
 ///
 /// Types are only ever *checked*; nothing rewrites them, and `es2abc` wants the source
 /// spelling. Modelling them structurally would add ten node kinds with no consumer.
+#[derive(Clone)]
 pub(crate) struct TypeAnnotation {
     pub(crate) raw: String,
     pub(crate) span: AimSpan,
@@ -973,8 +974,10 @@ pub(crate) struct StateField {
     pub(crate) is_optional: bool,
     /// The initializer as written, without the `=`. `None` when the member has none.
     pub(crate) initial: Option<String>,
-    /// The argument of a keyed decorator (`@StorageLink('key')`), as written.
+    /// The argument of a keyed decorator (`@StorageLink('key')`), as written, without quotes.
     pub(crate) key: Option<String>,
+    /// Where that argument sits, so a printed literal keeps the quote style the source used.
+    pub(crate) key_span: Option<AimSpan>,
     pub(crate) backstore: Option<Backstore>,
     pub(crate) accessor: Option<Accessor>,
     pub(crate) span: AimSpan,

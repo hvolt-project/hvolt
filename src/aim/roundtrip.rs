@@ -19,8 +19,6 @@ use crate::build::lower::ets_output;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-
-
 /// The fixture a path belongs to: `fixtures/<name>/...` -> `<name>`.
 fn fixture_of(path: &Path) -> String {
     path.components()
@@ -82,14 +80,17 @@ fn aim_roundtrip_ts_corpus() {
             continue;
         }
 
-        let before = ets_output::without_new_type_arguments(&ets_output::print_for_comparison(&parsed.program));
+        let before = ets_output::without_new_type_arguments(&ets_output::print_for_comparison(
+            &parsed.program,
+        ));
 
         let ctx = frontend::LowerCtx::new(&source);
         let aim_file = frontend::lower_program(&ctx, &parsed.program);
 
         let out_alloc = Allocator::default();
         let printed = backend::print_program(&out_alloc, &aim_file);
-        let after = ets_output::without_new_type_arguments(&ets_output::print_for_comparison(&printed));
+        let after =
+            ets_output::without_new_type_arguments(&ets_output::print_for_comparison(&printed));
 
         if before != after {
             let first_diff = before

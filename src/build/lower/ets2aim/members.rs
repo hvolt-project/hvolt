@@ -41,7 +41,10 @@ fn declared_kind(info: &FieldInfo, source: &str) -> Option<aim::BackstoreKind> {
         "SynchedPropertyObjectTwoWayPU" => aim::BackstoreKind::SynchedPropertyObjectTwoWayPU,
         "SynchedPropertyNesedObjectPU" => aim::BackstoreKind::SynchedPropertyNesedObjectPU,
         other => {
-            debug_assert!(false, "v1_backstore_type returned an unknown class: {other}");
+            debug_assert!(
+                false,
+                "v1_backstore_type returned an unknown class: {other}"
+            );
             return None;
         }
     })
@@ -57,7 +60,8 @@ pub(super) fn state_field_of(info: &FieldInfo, source: &str) -> aim::StateField 
         // simple *declares* `SynchedPropertySimpleOneWayPU` while its constructor builds
         // `SynchedPropertyObjectTwoWayPU`. Compute the declaration side from the same function
         // so the two can never drift, and keep `None` when they agree.
-        declared_as: declared_kind(info, source).filter(|declared| std::mem::discriminant(declared) != std::mem::discriminant(&kind)),
+        declared_as: declared_kind(info, source)
+            .filter(|declared| std::mem::discriminant(declared) != std::mem::discriminant(&kind)),
         // The class comes from `kind`, so the annotation stored beside it is the type argument
         // it carries: `private __x: ObservedPropertySimplePU<number>` reads back as
         // `ObservedPropertySimplePU` + `number`, not as the whole declaration.
@@ -76,7 +80,11 @@ pub(super) fn state_field_of(info: &FieldInfo, source: &str) -> aim::StateField 
         is_readonly: info.is_readonly,
         is_optional: info.is_optional,
         initial: info.initial.clone(),
-        key: info.key_literal(),
+        // The raw value, without quotes: `StringLiteral` carries the content and the printer
+        // adds the quotes. `key_literal()` already quotes, so using it here would print
+        // `'"localKey"'`.
+        key: info.key_value.clone(),
+        key_span: info.key_span,
         type_annotation: info.type_text.as_ref().map(|text| aim::TypeAnnotation {
             raw: text.clone(),
             span,
@@ -202,6 +210,7 @@ mod tests {
             decorators: decorators.iter().map(|name| (*name).to_string()).collect(),
             decorator_texts: decorators.iter().map(|name| format!("@{name}")).collect(),
             key_expr: None,
+            key_span: None,
             key_value: None,
             type_text: ty.map(str::to_string),
             is_optional: false,
@@ -337,6 +346,26 @@ mod tests {
         }
     }
 
+    /// The body of a printed class, one trimmed line per member.
+    ///
+    /// The emitter's `field_declaration_text` produces an intermediate string with four-space
+    /// indentation; codegen produces the final file with tabs and the class wrapper around it.
+    /// Comparing the lines themselves is what the two stages can be held to: layout belongs to
+    /// codegen, and the golden files check that separately.
+    fn member_lines(text: &str) -> String {
+        text.lines()
+            .filter(|line| !line.starts_with("class ") && line.trim() != "}")
+            .map(str::trim)
+            // `oxc_codegen` decides quoting globally (`Codegen::quote`), so a literal the AIM
+            // printer synthesizes comes out single-quoted while the emitter's own
+            // `format!("\"{name}\"")` writes double. The two are the same literal; comparing
+            // them at the quote level would only record which side spelled it.
+            .map(|line| line.replace('\'', "\""))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// The AIM printer and the emitter must produce the same bytes for the same member.
     ///
     /// This is the comparison the whole layer exists for: `ets2aim` states the member, the
@@ -357,13 +386,14 @@ mod tests {
                 };
                 let info = field(&source, ty, &[decorator]);
                 let lowered = state_field_of(&info, &source);
-                let ours = printer::print_member(&lowered);
+                let ours = member_lines(&printer::print_member_text(&lowered, &source));
                 let facts = crate::build::stage::process_component_class::file_facts(&source);
-                let theirs =
-                    crate::build::stage::process_component_member::field_declaration_text(
-                        &info, &facts, &[],
-                    );
-                assert_eq!(ours, theirs, "@{decorator} on {ty:?}");
+                let theirs = crate::build::stage::process_component_member::field_declaration_text(
+                    &info,
+                    &facts,
+                    &[],
+                );
+                assert_eq!(ours, member_lines(&theirs), "@{decorator} on {ty:?}");
             }
         }
     }
@@ -413,11 +443,14 @@ mod tests {
                         continue;
                     }
                     let lowered = state_field_of(info, &text);
-                    let ours = printer::print_member(&lowered);
-                    let theirs =
-                        crate::build::stage::process_component_member::field_declaration_text(
-                            info, &facts, &[],
-                        );
+                    let ours = member_lines(&printer::print_member_text(&lowered, &text));
+                    let theirs = member_lines(
+                        &crate::build::stage::process_component_member::field_declaration_text(
+                            info,
+                            &facts,
+                            &[],
+                        ),
+                    );
                     checked += 1;
                     if ours != theirs {
                         let name = &info.name;
@@ -456,7 +489,8 @@ mod tests {
     /// same type text is simple only in the file that declares the enum.
     #[test]
     fn an_enum_type_is_simple_only_where_the_file_declares_it() {
-        let declared = "enum Kind { A, B }\n@Component\nstruct Probe {\n  @State probe: Kind = Kind.A;\n}\n";
+        let declared =
+            "enum Kind { A, B }\n@Component\nstruct Probe {\n  @State probe: Kind = Kind.A;\n}\n";
         let info = field("  @State probe: Kind = Kind.A;", Some("Kind"), &["State"]);
         let with_enum = state_field_of(&info, declared);
         assert_eq!(
