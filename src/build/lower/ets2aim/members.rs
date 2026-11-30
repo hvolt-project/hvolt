@@ -337,6 +337,41 @@ mod tests {
         }
     }
 
+    /// The AIM printer and the emitter must produce the same bytes for the same member.
+    ///
+    /// This is the comparison the whole layer exists for: `ets2aim` states the member, the
+    /// printer writes it back, and the result is held to what
+    /// `process_component_member::field_declaration_text` already produces. A member that
+    /// disagrees is either a fact AIM did not carry or a rule the printer got wrong; both show
+    /// up here rather than in a built artifact.
+    #[test]
+    fn the_aim_printer_writes_the_same_member_the_emitter_does() {
+        use crate::aim::backend::component as printer;
+        let protocols = ["State", "Prop", "Link", "ObjectLink", "Provide", "Consume"];
+        let types = [Some("number"), Some("string"), Some("Date")];
+        for decorator in protocols {
+            for ty in types {
+                let source = match ty {
+                    Some(ty) => format!("@{decorator} {NAME}: {ty};"),
+                    None => format!("@{decorator} {NAME};"),
+                };
+                let info = field(&source, ty, &[decorator]);
+                let lowered = state_field_of(&info, &source);
+                let ours = format!(
+                    "{}{}",
+                    printer::print_backstore(&lowered).unwrap_or_default(),
+                    printer::print_accessor(&lowered).unwrap_or_default()
+                );
+                let facts = crate::build::stage::process_component_class::file_facts(&source);
+                let theirs =
+                    crate::build::stage::process_component_member::field_declaration_text(
+                        &info, &facts, &[],
+                    );
+                assert_eq!(ours, theirs, "@{decorator} on {ty:?}");
+            }
+        }
+    }
+
     /// Where construction and declaration agree, `declared_as` stays `None` so a printer knows
     /// there is nothing to reconcile.
     #[test]

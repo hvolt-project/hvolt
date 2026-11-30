@@ -557,7 +557,10 @@ fn written_member_text(f: &FieldInfo) -> String {
     out
 }
 
-fn field_declaration_text(
+/// The declaration one member becomes. Public so the AIM printing side can be held to the same
+/// bytes: `aim::backend::component` prints a backstore from the AIM node, and a test compares
+/// the two outputs on the same member rather than trusting a reading of this function.
+pub(crate) fn field_declaration_text(
     f: &FieldInfo,
     facts: &crate::build::stage::process_component_class::FileFacts,
     next_comments: &[String],
