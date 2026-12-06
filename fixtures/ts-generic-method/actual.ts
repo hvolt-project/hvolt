@@ -3,7 +3,7 @@ if (!('finalizeConstruction' in ViewPU.prototype)) {
 }
 interface BatchProbe87_Params {}
 class Util {
-	identity<T>(input: T): T {
+	identity(input: T): T {
 		return input;
 	}
 }

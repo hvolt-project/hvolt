@@ -37,6 +37,7 @@ use crate::build::stage::ets_checker::{
     self, BuiltinStyleTables, ComponentTables, ExternalMembers,
 };
 use crate::build::stage::pre_define;
+use crate::build::stage::trace;
 
 // ---------------------------------------------------------------------------------------------
 // member level
@@ -282,7 +283,7 @@ impl SystemModules {
                 }
             }
         }
-        if std::env::var("HVOLT_DEBUG_VALUES").is_ok() {
+        if trace::Switch::DebugValues.on() {
             eprintln!(
                 "DEBUG values: modules={} values={} util={:?} has_fs={:?} fs_opensync={:?} has_autofinalizer={:?}",
                 modules.len(),
@@ -743,6 +744,10 @@ pub(crate) struct FileModel<'a> {
     returns: Vec<(String, String)>,
     /// `class → its extends clause`, for the classes this file imports (depth-bounded walk).
     bases: HashMap<String, Vec<String>>,
+    /// The module's `main_pages.json`, read from the module around `dir`. `None` when no module
+    /// config was found at all (a unit test with a snippet), which is a different answer from a
+    /// module that declares no pages ([`crate::build::stage::page_set`]'s third row).
+    pages: Option<crate::build::stage::page_set::PageSet>,
     /// The program the file is compiled against.
     program: &'a ProgramModel,
 }
@@ -762,6 +767,7 @@ impl<'a> FileModel<'a> {
             declarations: ProgramModel::declarations_for(dir, source),
             returns: crate::build::ets_assemble::imported_returns(source, dir),
             bases: crate::build::ets_assemble::imported_bases(source, dir),
+            pages: dir.and_then(crate::build::stage::page_set::pages_of_file_dir),
             program,
         }
     }
@@ -786,6 +792,30 @@ impl<'a> FileModel<'a> {
     /// The `extends` clauses of the classes this file imports.
     pub(crate) fn bases(&self) -> &HashMap<String, Vec<String>> {
         &self.bases
+    }
+
+    /// Whether the module's `main_pages.json` names this file's page.
+    ///
+    /// `file` is the name a diagnostic carries (`ets/pages/Index.ets`); the reduction to the page
+    /// name is [`crate::build::stage::page_set::page_of_file`]'s, not a second spelling of it.
+    ///
+    /// **When the model has no answer, the old criterion answers.** `None` means the directory
+    /// walk found no module config at all (a unit test handing in source text, or a tree the walk
+    /// did not reach), and there "a file under `pages/` is a page" is what the criterion said
+    /// before the configuration was read. A module that *does* answer, even with an empty set, is
+    /// obeyed: a page diagnostic on a file nobody configured is a false positive, and refusing it
+    /// is what the empty set buys.
+    pub(crate) fn is_page(&self, file: &str) -> bool {
+        match &self.pages {
+            Some(pages) => pages.contains_file(file),
+            None => file.contains("/pages/"),
+        }
+    }
+
+    /// The page set this file was resolved against, for a caller that wants the whole table.
+    #[allow(dead_code)] // no caller reads it whole; `is_page` is the question.
+    pub(crate) fn pages(&self) -> Option<&crate::build::stage::page_set::PageSet> {
+        self.pages.as_ref()
     }
 
     /// The program the file is compiled against: every project-level query starts here.

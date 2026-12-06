@@ -206,36 +206,6 @@ pub(crate) fn build_all(
     Ok(produced)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The C++ runtime is read from the SDK's own arm64 toolchain directory.
-    ///
-    /// A module built with `CMAKE_CXX_STANDARD 20` cannot be loaded without it, so the path
-    /// this resolves has to be the one the NDK installs.
-    #[test]
-    fn cxx_runtime_resolves_the_ndk_copy() {
-        let root = std::env::temp_dir().join(format!("hvolt-cxx-{}", std::process::id()));
-        let abi_dir =
-            crate::sdk::manage::component_root(&root, "native").join("llvm/lib/aarch64-linux-ohos");
-        std::fs::create_dir_all(&abi_dir).expect("mkdir");
-        let expected = abi_dir.join("libc++_shared.so");
-        std::fs::write(&expected, b"x").expect("write");
-        assert_eq!(cxx_runtime(&root), Some(expected));
-        std::fs::remove_dir_all(&root).expect("cleanup");
-    }
-
-    /// A tree without the SDK's toolchain yields nothing rather than a wrong path.
-    #[test]
-    fn cxx_runtime_is_absent_without_the_toolchain() {
-        let root = std::env::temp_dir().join(format!("hvolt-nocxx-{}", std::process::id()));
-        std::fs::create_dir_all(&root).expect("mkdir");
-        assert_eq!(cxx_runtime(&root), None);
-        std::fs::remove_dir_all(&root).expect("cleanup");
-    }
-}
-
 ///  flags for every  under the project vendor, found from  upwards.
 fn include_flags(module_dir: &Path) -> Vec<String> {
     // The project root, not the module: members carry an `hvolt.toml` of their own, and their
@@ -276,4 +246,34 @@ fn include_flags(module_dir: &Path) -> Vec<String> {
     }
     // One flag, not one per directory: cmake keeps only the last -DCMAKE_CXX_FLAGS given.
     vec![format!("-DCMAKE_CXX_FLAGS={}", flags.join(" "))]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The C++ runtime is read from the SDK's own arm64 toolchain directory.
+    ///
+    /// A module built with `CMAKE_CXX_STANDARD 20` cannot be loaded without it, so the path
+    /// this resolves has to be the one the NDK installs.
+    #[test]
+    fn cxx_runtime_resolves_the_ndk_copy() {
+        let root = std::env::temp_dir().join(format!("hvolt-cxx-{}", std::process::id()));
+        let abi_dir =
+            crate::sdk::manage::component_root(&root, "native").join("llvm/lib/aarch64-linux-ohos");
+        std::fs::create_dir_all(&abi_dir).expect("mkdir");
+        let expected = abi_dir.join("libc++_shared.so");
+        std::fs::write(&expected, b"x").expect("write");
+        assert_eq!(cxx_runtime(&root), Some(expected));
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    /// A tree without the SDK's toolchain yields nothing rather than a wrong path.
+    #[test]
+    fn cxx_runtime_is_absent_without_the_toolchain() {
+        let root = std::env::temp_dir().join(format!("hvolt-nocxx-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        assert_eq!(cxx_runtime(&root), None);
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
 }

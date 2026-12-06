@@ -1,0 +1,1416 @@
+;; ============================================================================
+;; ABNF-C3C4（本批）：S6 的 27 个「靠恢复区才有树」的文件所缺的语法，以及 D1 类
+;; 三条无恢复区的静默错解析。逐条依据与改前/改后树见 work/migrate-align/ABNF-C3C4.md。
+;;
+;;   C3-1 `const enum`        declaration 里 enum_declaration 排到 lexical_declaration 之前
+;;   C3-2 `struct extends`    struct_declaration / component_declaration 接 class_heritage
+;;   C3-3 无名 `struct`       同上，_type_identifier 变可选（并挡住 `extends`/`implements`）
+;;   C3-4 名为 `get`/`set` 的方法  method_definition 照 method_signature 的写法补 !( _ l_paren )
+;;   C3-5 `let x!: T`         variable_declarator 把带 bang 的那支排前面
+;;   C4-1 类型谓词 `v is T`     _call_signature 的 type_predicate_annotation 排到 type_annotation 前
+;;   C4-2 class 表达式 / function 表达式   提到 primary_expression 的 _identifier 之前
+;;   C4-3 `import { X as Y }` import_specifier 把 as 支排前
+;;   另：`@Sendable type`（type_alias_declaration 接装饰器）与 `(1, 2)` / `a, b`
+;;       （sequence_expression 用 !( _ comma ) 守卫）——同属 S6 清单/同一族缺陷。
+;; ============================================================================
+
+;; ==========================================================================
+;; typescript.abnf —— 由 convert_grammar_json.py 从 tree-sitter-typescript 的
+;; grammar.json 自动转换而来，供 rowan-peg 0.2.10 使用。**请勿手工编辑**。
+;;
+;; 源文件 : tree-sitter-typescript.grammar.json
+;; sha256 : 99dc4b95424dff47c89acb50d5d3f25b081b07eaff43994b7881dccd4186b214
+;; 规则数 : 229（其中 token 规则 25）
+;; trivia : 注入 _trivia（extras 模仿）
+;;
+;; 语法依据（实读，非猜测）：
+;;   rowan-peg 0.2.10 的 README.md / grammar.abnf（自举语法）/ src/lib.rs / src/utils.rs
+;;   仓库 examples/example-json/json.abnf
+;;   并用 rowan-peg 二进制 + rustc 实编译验证（见 CONVERSION-REPORT.md）
+;; ==========================================================================
+
+;; ---- 0) 导出 ---------------------------------------------------------
+;; `exports` 必须出现在任何规则声明之前：rowan-peg 自举语法里
+;;   decl-list = _ [export-list _] +(decl _)
+;; 也就是 comments -> exports -> decls 的顺序。放错位置解析会静默截断。
+;; `trivia = _` 是上游惯例（把内部 trivia 规则 `_` 以 pub 名 trivia 导出，
+;; 顺带避免 `_` 这个规则名产生空的 SyntaxKind 名）。
+;; 说明：exports 只决定 `pub rule` 可见性与重命名；SyntaxKind 变体是对**所有**
+;; 规则自动生成的（src/lib.rs: start_process 遍历 decls），与是否导出无关。
+exports [
+    program hash_bang_line export_statement namespace_export export_clause export_specifier
+    _module_export_name declaration import import_statement import_clause _from_clause
+    namespace_import named_imports import_specifier import_attribute statement
+    expression_statement variable_declaration lexical_declaration variable_declarator
+    statement_block else_clause if_statement switch_statement for_statement for_in_statement
+    _for_header while_statement do_statement try_statement with_statement break_statement
+    continue_statement debugger_statement return_statement throw_statement empty_statement
+    labeled_statement switch_body switch_case switch_default catch_clause finally_clause
+    parenthesized_expression _expressions expression primary_expression yield_expression object
+    object_pattern assignment_pattern object_assignment_pattern array array_pattern
+    _jsx_element jsx_element html_character_reference jsx_expression _jsx_child
+    jsx_opening_element jsx_identifier _jsx_identifier nested_identifier jsx_namespace_name
+    _jsx_element_name jsx_closing_element jsx_self_closing_element _jsx_attribute
+    _jsx_attribute_name jsx_attribute _jsx_string unescaped_double_jsx_string_fragment
+    unescaped_single_jsx_string_fragment _jsx_attribute_value class class_declaration
+    class_heritage function_expression function_declaration generator_function
+    generator_function_declaration arrow_function _call_signature _formal_parameter
+    optional_chain call_expression new_expression await_expression member_expression
+    subscript_expression _lhs_expression assignment_expression _augmented_assignment_lhs
+    augmented_assignment_expression _initializer _destructuring_pattern spread_element
+    ternary_expression binary_expression unary_expression update_expression sequence_expression
+    string unescaped_double_string_fragment unescaped_single_string_fragment escape_sequence
+    comment template_string template_substitution regex regex_pattern regex_flags number
+    _identifier identifier private_property_identifier meta_property this super true false null
+    undefined arguments decorator decorator_member_expression decorator_call_expression
+    class_body field_definition formal_parameters class_static_block pattern rest_pattern
+    method_definition pair pair_pattern _property_name computed_property_name
+    _reserved_identifier _semicolon public_field_definition _jsx_start_opening_element
+    _import_identifier non_null_expression method_signature abstract_method_signature
+    function_signature decorator_parenthesized_expression type_assertion as_expression
+    satisfies_expression instantiation_expression import_require_clause extends_clause
+    _extends_clause_single implements_clause ambient_declaration abstract_class_declaration
+    module internal_module _module import_alias nested_type_identifier interface_declaration
+    extends_type_clause enum_declaration enum_body enum_assignment type_alias_declaration
+    accessibility_modifier override_modifier required_parameter optional_parameter
+    _parameter_name omitting_type_annotation adding_type_annotation opting_type_annotation
+    type_annotation _type_query_member_expression_in_type_annotation
+    _type_query_call_expression_in_type_annotation asserts asserts_annotation type
+    tuple_parameter optional_tuple_parameter optional_type rest_type _tuple_type_member
+    constructor_type primary_type template_type template_literal_type infer_type
+    conditional_type generic_type type_predicate type_predicate_annotation
+    _type_query_member_expression _type_query_subscript_expression _type_query_call_expression
+    _type_query_instantiation_expression type_query index_type_query lookup_type
+    mapped_type_clause literal_type _number existential_type flow_maybe_type parenthesized_type
+    predefined_type type_arguments object_type call_signature property_signature
+    type_parameters type_parameter default_type constraint construct_signature index_signature
+    array_type tuple_type readonly_type union_type intersection_type function_type
+    _type_identifier identifier_alias statement_identifier shorthand_property_identifier
+    shorthand_property_identifier_pattern member_expression_alias property_identifier
+    string_fragment string_alias call_expression_alias parenthesized_expression_alias
+    interface_body required_parameter_alias optional_parameter_alias this_type
+    subscript_expression_alias instantiation_expression_alias unary_expression_alias
+    type_identifier tok_00 _expr_head _expr_tail _expr_binop _expr_assignop _idc _type_head
+    _type_tail _template_chars1 component_declaration struct_declaration
+    arkts_function_declaration builder_statement builder_block extend_attribute_statement
+    dollar_binding_expression trivia = _
+]
+
+;; ---- 1) 字面量 token 表 ----------------------------------------------
+;; rowan-peg 对裸字面量会自己反推 token 名；命中不了 PUNCT_NAMES 的字面量会直接
+;; UnknownLiteral 报错。所以这里把每个字面量都落成显式 token 规则，名字沿用
+;; rowan-peg 的命名表，生成的 SyntaxKind 因此是稳定的强类型枚举。
+export_kw = $"export"   ;; 'export'
+star = $<\x2a>   ;; '*'
+default_kw = $"default"   ;; 'default'
+type_kw = $"type"   ;; 'type'
+eq = $<\x3d>   ;; '='
+as_kw = $"as"   ;; 'as'
+namespace_kw = $"namespace"   ;; 'namespace'
+l_curly = $<\x7b>   ;; '{'
+comma = $<\x2c>   ;; ','
+r_curly = $<\x7d>   ;; '}'
+typeof_kw = $"typeof"   ;; 'typeof'
+import_kw = $"import"   ;; 'import'
+from_kw = $"from"   ;; 'from'
+with_kw = $"with"   ;; 'with'
+assert_kw = $"assert"   ;; 'assert'
+var_kw = $"var"   ;; 'var'
+let_kw = $"let"   ;; 'let'
+const_kw = $"const"   ;; 'const'
+bang = $<\x21>   ;; '!'
+else_kw = $"else"   ;; 'else'
+if_kw = $"if"   ;; 'if'
+switch_kw = $"switch"   ;; 'switch'
+for_kw = $"for"   ;; 'for'
+l_paren = $<\x28>   ;; '('
+semicolon = $<\x3b>   ;; ';'
+r_paren = $<\x29>   ;; ')'
+await_kw = $"await"   ;; 'await'
+in_kw = $"in"   ;; 'in'
+of_kw = $"of"   ;; 'of'
+while_kw = $"while"   ;; 'while'
+do_kw = $"do"   ;; 'do'
+try_kw = $"try"   ;; 'try'
+break_kw = $"break"   ;; 'break'
+continue_kw = $"continue"   ;; 'continue'
+debugger_kw = $"debugger"   ;; 'debugger'
+return_kw = $"return"   ;; 'return'
+throw_kw = $"throw"   ;; 'throw'
+colon = $<\x3a>   ;; ':'
+case_kw = $"case"   ;; 'case'
+catch_kw = $"catch"   ;; 'catch'
+finally_kw = $"finally"   ;; 'finally'
+yield_kw = $"yield"   ;; 'yield'
+l_brack = $<\x5b>   ;; '['
+r_brack = $<\x5d>   ;; ']'
+r_angle = $<\x3e>   ;; '>'
+dot = $<\x2e>   ;; '.'
+l_angle_slash = $( <\x3c> <\x2f> )   ;; '</'
+slash_r_angle = $( <\x2f> <\x3e> )   ;; '/>'
+double_quote = $<\x22>   ;; '"'
+single_quote = $<\x27>   ;; "'"
+class_kw = $"class"   ;; 'class'
+async_kw = $"async"   ;; 'async'
+function_kw = $"function"   ;; 'function'
+fat_arrow = $( <\x3d> <\x3e> )   ;; '=>'
+question_dot = $( <\x3f> <\x2e> )   ;; '?.'
+new_kw = $"new"   ;; 'new'
+using_kw = $"using"   ;; 'using'
+pluseq = $( <\x2b> <\x3d> )   ;; '+='
+minuseq = $( <\x2d> <\x3d> )   ;; '-='
+stareq = $( <\x2a> <\x3d> )   ;; '*='
+slasheq = $( <\x2f> <\x3d> )   ;; '/='
+percenteq = $( <\x25> <\x3d> )   ;; '%='
+careteq = $( <\x5e> <\x3d> )   ;; '^='
+ampeq = $( <\x26> <\x3d> )   ;; '&='
+pipeeq = $( <\x7c> <\x3d> )   ;; '|='
+shreq = $( <\x3e> <\x3e> <\x3d> )   ;; '>>='
+ushreq = $( <\x3e> <\x3e> <\x3e> <\x3d> )   ;; '>>>='
+shleq = $( <\x3c> <\x3c> <\x3d> )   ;; '<<='
+star2eq = $( <\x2a> <\x2a> <\x3d> )   ;; '**='
+amp2eq = $( <\x26> <\x26> <\x3d> )   ;; '&&='
+pipe2eq = $( <\x7c> <\x7c> <\x3d> )   ;; '||='
+question2eq = $( <\x3f> <\x3f> <\x3d> )   ;; '??='
+dot3 = $( <\x2e> <\x2e> <\x2e> )   ;; '...'
+question = $<\x3f>   ;; '?'
+amp2 = $( <\x26> <\x26> )   ;; '&&'
+pipe2 = $( <\x7c> <\x7c> )   ;; '||'
+shr = $( <\x3e> <\x3e> )   ;; '>>'
+ushr = $( <\x3e> <\x3e> <\x3e> )   ;; '>>>'
+shl = $( <\x3c> <\x3c> )   ;; '<<'
+amp = $<\x26>   ;; '&'
+caret = $<\x5e>   ;; '^'
+pipe = $<\x7c>   ;; '|'
+plus = $<\x2b>   ;; '+'
+minus = $<\x2d>   ;; '-'
+slash = $<\x2f>   ;; '/'
+percent = $<\x25>   ;; '%'
+star2 = $( <\x2a> <\x2a> )   ;; '**'
+l_angle = $<\x3c>   ;; '<'
+lteq = $( <\x3c> <\x3d> )   ;; '<='
+eq2 = $( <\x3d> <\x3d> )   ;; '=='
+eq3 = $( <\x3d> <\x3d> <\x3d> )   ;; '==='
+neq = $( <\x21> <\x3d> )   ;; '!='
+neq2 = $( <\x21> <\x3d> <\x3d> )   ;; '!=='
+gteq = $( <\x3e> <\x3d> )   ;; '>='
+question2 = $( <\x3f> <\x3f> )   ;; '??'
+instanceof_kw = $"instanceof"   ;; 'instanceof'
+tilde = $<\x7e>   ;; '~'
+void_kw = $"void"   ;; 'void'
+delete_kw = $"delete"   ;; 'delete'
+plus_plus = $( <\x2b> <\x2b> )   ;; '++'
+minus_minus = $( <\x2d> <\x2d> )   ;; '--'
+back_quote = $<\x60>   ;; '`'
+dollar_l_curly = $( <\x24> <\x7b> )   ;; '${'
+target_kw = $"target"   ;; 'target'
+meta_kw = $"meta"   ;; 'meta'
+at = $<\x40>   ;; '@'
+static_kw = $"static"   ;; 'static'
+readonly_kw = $"readonly"   ;; 'readonly'
+get_kw = $"get"   ;; 'get'
+set_kw = $"set"   ;; 'set'
+declare_kw = $"declare"   ;; 'declare'
+public_kw = $"public"   ;; 'public'
+private_kw = $"private"   ;; 'private'
+protected_kw = $"protected"   ;; 'protected'
+override_kw = $"override"   ;; 'override'
+module_kw = $"module"   ;; 'module'
+any_kw = $"any"   ;; 'any'
+number_kw = $"number"   ;; 'number'
+boolean_kw = $"boolean"   ;; 'boolean'
+string_kw = $"string"   ;; 'string'
+symbol_kw = $"symbol"   ;; 'symbol'
+object_kw = $"object"   ;; 'object'
+abstract_kw = $"abstract"   ;; 'abstract'
+accessor_kw = $"accessor"   ;; 'accessor'
+satisfies_kw = $"satisfies"   ;; 'satisfies'
+require_kw = $"require"   ;; 'require'
+extends_kw = $"extends"   ;; 'extends'
+implements_kw = $"implements"   ;; 'implements'
+global_kw = $"global"   ;; 'global'
+interface_kw = $"interface"   ;; 'interface'
+enum_kw = $"enum"   ;; 'enum'
+minus_question_colon = $( <\x2d> <\x3f> <\x3a> )   ;; '-?:'
+plus_question_colon = $( <\x2b> <\x3f> <\x3a> )   ;; '+?:'
+question_colon = $( <\x3f> <\x3a> )   ;; '?:'
+asserts_kw = $"asserts"   ;; 'asserts'
+infer_kw = $"infer"   ;; 'infer'
+is_kw = $"is"   ;; 'is'
+keyof_kw = $"keyof"   ;; 'keyof'
+unique_kw = $"unique"   ;; 'unique'
+unknown_kw = $"unknown"   ;; 'unknown'
+never_kw = $"never"   ;; 'never'
+l_curly_pipe = $( <\x7b> <\x7c> )   ;; '{|'
+pipe_r_curly = $( <\x7c> <\x7d> )   ;; '|}'
+struct_kw = $"struct"   ;; 'struct'
+dollar_dollar = $( <\x24> <\x24> )   ;; '$$'
+
+;; ---- 2) 正则 token 表 ------------------------------------------------
+;; tree-sitter PATTERN（JS 正则）-> rowan-peg 字符类。注释里保留原始正则便于对账。
+;; [内联] #!.*
+;;   -> $( <\x23> <\x21> *<^\x0a\x0d\u{2028}-\u{2029}> )
+;; [内联] &(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,5})|[A-Za-z]{1,30});
+;;   -> $( <\x26> ( <\x23> ( <Xx> 1*6 <0-9A-Fa-f> / 1*5 <0-9> ) / 1*30 <A-Za-z> ) <\x3b> )
+;; [内联] [a-zA-Z_$][a-zA-Z\d_$]*-[a-zA-Z\d_$\-]*
+;;   -> $( <\x24A-Z_a-z> *<\x240-9A-Z_a-z> <\x2d> *<\x24\x2d0-9A-Z_a-z> )
+;; [内联] ([^"&]|&[^#A-Za-z])+
+;;   -> $( +( <^\x22\x26> / <\x26> <^\x23A-Za-z> ) )
+;; [内联] ([^'&]|&[^#A-Za-z])+
+;;   -> $( +( <^\x26-\x27> / <\x26> <^\x23A-Za-z> ) )
+;; [内联] [^"\\\r\n]+
+;;   -> $( +<^\x0a\x0d\x22\x5c> )
+;; [内联] [^'\\\r\n]+
+;;   -> $( +<^\x0a\x0d\x27\x5c> )
+;; [内联] [^xu0-7]
+;;   -> $( <^0-7ux> )
+;; [内联] [0-7]{1,3}
+;;   -> $( 1*3 <0-7> )
+;; [内联] x[0-9a-fA-F]{2}
+;;   -> $( "x" 2 <0-9A-Fa-f> )
+;; [内联] u[0-9a-fA-F]{4}
+;;   -> $( "u" 4 <0-9A-Fa-f> )
+;; [内联] u\{[0-9a-fA-F]+\}
+;;   -> $( "u" <\x7b> +<0-9A-Fa-f> <\x7d> )
+;; [内联] [\r?][\n\u2028\u2029]
+;;   -> $( <\x0d\x3f> <\x0a\u{2028}-\u{2029}> )
+;; [内联] [^\r\n\u2028\u2029]*
+;;   -> $( *<^\x0a\x0d\u{2028}-\u{2029}> )
+;; [内联] [^*]*\*+([^/*][^*]*\*+)*
+;;   -> $( *<^\x2a> +<\x2a> *( <^\x2a\x2f> *<^\x2a> +<\x2a> ) )
+;; [内联] .
+;;   -> $( <^\x0a\x0d\u{2028}-\u{2029}> )
+;; [内联] [^\]\n\\]
+;;   -> $( <^\x0a\x5c-\x5d> )
+;; [内联] [^/\\\[\n]
+;;   -> $( <^\x0a\x2f\x5b-\x5c> )
+;; [内联] [a-z]+
+;;   -> $( +<a-z> )
+;; [内联] [\da-fA-F](_?[\da-fA-F])*
+;;   -> $( <0-9A-Fa-f> *( [ <_> ] <0-9A-Fa-f> ) )
+;; [内联] [1-9]
+;;   -> $( <1-9> )
+;; [内联] \d(_?\d)*
+;;   -> $( <0-9> *( [ <_> ] <0-9> ) )
+;; [内联] [0-1](_?[0-1])*
+;;   -> $( <0-1> *( [ <_> ] <0-1> ) )
+;; [内联] [0-7](_?[0-7])*
+;;   -> $( <0-7> *( [ <_> ] <0-7> ) )
+;; [内联] [^\x00-\x1F\s\p{Zs}0-9:;`"'@#.,|^&<=>+\-*/\\%?!~()\[\]{}\uFEFF\u2060\u200B\u2028\u2029]|\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]+\}
+;;   -> $( ( <^\x00-\x23\x25-\x40\x5b-\x5e\x60\x7b-\x7e\u{a0}\u{1680}\u{2000}-\u{200b}\u{2028}-\u{2029}\u{202f}\u{205f}-\u{2060}\u{3000}\u{feff}> / <\x5c> "u" 4 <0-9A-Fa-f> / <\x5c> "u" <\x7b> +<0-9A-Fa-f> <\x7d> ) )
+;; [内联] [^\x00-\x1F\s\p{Zs}:;`"'@#.,|^&<=>+\-*/\\%?!~()\[\]{}\uFEFF\u2060\u200B\u2028\u2029]|\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]+\}
+;;   -> $( ( <^\x00-\x23\x25-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7e\u{a0}\u{1680}\u{2000}-\u{200b}\u{2028}-\u{2029}\u{202f}\u{205f}-\u{2060}\u{3000}\u{feff}> / <\x5c> "u" 4 <0-9A-Fa-f> / <\x5c> "u" <\x7b> +<0-9A-Fa-f> <\x7d> ) )
+
+;; ---- 3) 辅助规则与 external 替身 --------------------------------------
+;; extras 模仿：tree-sitter 的 extras 在任意 token 之间被隐式跳过，PEG 没有这个机制，
+;; 因此在每条序列的元素之间显式插入 trivia 规则 `_`（rowan-peg 自举语法里就是这个惯例，
+;; 见其 grammar.abnf: `pat-list = pat-op *(_ pat-op)`，并在 exports 里写成 `trivia = _`）。
+;; 空白按「有没有行终止符」拆成两条（ASI 的判定条件，见 TYPED-AST-DESIGN §2.3）：
+;; _ws_nl 只吃 ECMAScript 那 4 个行终止符（LF / CR / LS / PS），「这里换行了吗」因此是一次 kind 比较；
+;; _ws_sp 吃其余空白（TAB / VT / FF / space / NBSP / Zs 区 / BOM —— FF 按 ECMAScript 算空白不算行终止符）。
+;; 两条仍各自必须匹配「恰好 1 个字符」且互不重叠，否则
+;; *(comment / html_comment / _ws_nl / _ws_sp) 会因可匹配空串而无限循环（rust-peg 会静态报错）。
+;; `_ws` 整个退休，**不**写成 `_ws = ( _ws_nl / _ws_sp )`：那样 `_ws` 会变成节点规则（规则体不再以 `$`
+;; 开头），凭空多一层 _WS 节点包装，Trivia::_ws_tokens() 也随之失配。它在全文只被这一处引用。
+_ = *( comment / html_comment / _ws_nl / _ws_sp )
+_ws_nl = $(<\x0a\x0d\u{2028}\u{2029}>)
+_ws_sp = $(<\x09\x0b\x0c\x20\u{a0}\u{1680}\u{2000}-\u{200a}\u{202f}\u{205f}\u{3000}\u{feff}>)
+
+;; S6：「不含行终止符」的 trivia，就是上面 `_` 去掉 `_ws_nl`。
+;; ECMAScript 的 [no LineTerminator here] 位置（`return` / `break` / `continue` / `throw`
+;; 与后缀 `++`·`--`）必须用它：`return_kw _ [ _expressions ]` 里的 `_` 会贪婪吃掉换行，
+;; 于是 `return\nx` 被解析成「返回 x」。换成 `_sp` 后换行留在外面，由可选表达式放弃匹配、
+;; 再由紧跟的 `_` 吃掉，`return\nx` 因此是「一条无表达式 return + 一条表达式语句」。
+;; 注意它是**节点**规则（`*( … )` 不以 `$` 开头），树里出现 `_SP` 节点；
+;; 它和 `TRIVIA` 一样只是空白与注释，立面必须同样过滤（见 src/syntax/kind.rs 的 is_trivia）。
+;; 它可匹配空串，但**只**用在序列位置（不在 `*`/`+` 的重复体里），所以不会造成无限循环。
+_sp = *( comment / html_comment / _ws_sp )
+
+;; 空匹配：任意位置都成功且不消耗字符（用于 _automatic_semicolon 一类的零宽语义）。
+;; `[ !<a> ]` = 可选否定前瞻，永远成功且零宽。
+_empty = $( [ !<a> ] )
+
+;; external 替身: _template_chars
+_template_chars = $( *( <\x5c> <\x00-\u{10ffff}> / "$" !"{" / <^\x24\x5c\x60> ) )
+;; external 替身: html_comment
+html_comment = $("<!--" *(!"-->" <\x00-\u{10ffff}>) "-->")
+;; external 替身: jsx_text
+jsx_text = $(+<^\x7b\x3c>)
+
+
+;; ---- 4) 语法规则 -----------------------------------------------------
+;; CHOICE 含 BLANK -> 归一为可选
+program = _ [ hash_bang_line ] _ *( _ ( statement / r_curly ) ) _
+
+;; 含 PATTERN（正则 `.` 按 JS 语义展开为「除行终止符外任意字符」）
+hash_bang_line = $( <\x23> <\x21> *<^\x0a\x0d\u{2028}-\u{2029}> )
+
+;; CHOICE 含 BLANK -> 归一为可选
+export_statement = ( export_kw !_idc _ ( star _ _from_clause / namespace_export _ _from_clause / export_clause _
+                   _from_clause / export_clause ) _ _semicolon / *( _ decorator ) _ export_kw !_idc _ ( declaration
+                   / default_kw !_idc _ ( declaration / expression _ _semicolon ) ) / export_kw !_idc _ type_kw !_idc _
+                   export_clause _ [ _from_clause ] _ _semicolon / export_kw !_idc _ eq _ expression _ _semicolon /
+                   export_kw !_idc _ as_kw !_idc _ namespace_kw !_idc _ identifier _ _semicolon )
+
+namespace_export = star _ as_kw !_idc _ _module_export_name
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+export_clause = l_curly _ [ export_specifier _ *( _ ( comma _ export_specifier ) ) ] _ [ comma ] _ r_curly
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+export_specifier = [ ( type_kw !_idc / typeof_kw !_idc ) ] _ _module_export_name _ [ as_kw !_idc _ _module_export_name ]
+
+_module_export_name = ( identifier / string )
+
+;; ---- 手写改写: declaration ----
+;; ---- declaration 加 ArkTS 分支：让 export_statement 的 `@dec export <decl>`、
+;;      `export struct` 能落到 struct 上。其余分支照抄原序，语义不变。
+;; ---- C3-1（ABNF-C3C4）：`enum_declaration` 提到 `lexical_declaration` 之前。
+;;      `enum_declaration` 本来就写了 `[ const_kw ] _ enum_kw …`，但它排在
+;;      `lexical_declaration` 之后；PEG 有序选择里 `lexical_declaration` 先成功吃掉
+;;      `const`（把 `enum` 当变量名），于是 `const enum X { … }` 变成
+;;      「LEXICAL_DECLARATION(const, enum) + 表达式语句 + 语句块」＝ 3 条语句（oxc 1 条）。
+;; ---- GRAMMAR-USING（TS 5.2 显式资源管理）：`using_declaration` 插在 `lexical_declaration`
+;;      之前。位置不改变既有选择的语义——`using` 是独立 token，`let`/`const` 两支都不匹配它；
+;;      它与 `lexical_declaration` 同表只为一个可达性：顶层 `program` 与块内 `statement`
+;;      都经 `declaration` 走到 `using` 声明，不必在 `statement` 里另开一支。
+declaration = ( component_declaration / struct_declaration / arkts_function_declaration / function_declaration / generator_function_declaration / class_declaration / enum_declaration / using_declaration / lexical_declaration / variable_declaration / function_signature / abstract_class_declaration / module / internal_module / type_alias_declaration / interface_declaration / import_alias / ambient_declaration )
+
+import = $( "import" )
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+import_statement = import_kw !_idc _ [ ( type_kw !_idc / typeof_kw !_idc ) ] _ ( import_clause _ _from_clause /
+                   import_require_clause / string ) _ [ import_attribute ] _ _semicolon
+
+;; CHOICE 含 BLANK -> 归一为可选
+import_clause = ( namespace_import / named_imports / _import_identifier _ [ comma _ ( namespace_import /
+                named_imports ) ] )
+
+_from_clause = from_kw !_idc _ string
+
+namespace_import = star _ as_kw !_idc _ identifier
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+named_imports = l_curly _ [ import_specifier _ *( _ ( comma _ import_specifier ) ) ] _ [ comma ] _ r_curly
+
+;; CHOICE 含 BLANK -> 归一为可选
+import_specifier = [ ( type_kw !_idc / typeof_kw !_idc ) ] _ ( ( _module_export_name / identifier_alias ) _ as_kw !_idc _
+                   _import_identifier / _import_identifier )
+
+import_attribute = ( with_kw !_idc / assert_kw !_idc ) _ object
+
+;; ---- 手写改写: statement ----
+;; 语句分派顺序：tree-sitter 靠词法「关键字优先」把 `let`/`class`/`if`/`return`
+;; 先当关键字，PEG 里同样的词也会匹配 identifier 模式。原序把 expression_statement
+;; 放在 declaration 之前，于是 `let x = 1;` 被解析成**两条**语句（`let` 当标识符表达式，
+;; 可空 _semicolon 让它「成功」），`class A { ... }` 被解析成 `class` + `A` + 对象字面量。
+;; 这里改成「关键字开头的规则在前、expression_statement 最后」——等价于关键字优先。
+;; 类型族依赖这条：`let a: string` 必须先走 lexical_declaration 才谈得上 type_annotation。
+statement = component_declaration / arkts_function_declaration / export_statement / import_statement / debugger_statement / declaration / statement_block / if_statement / switch_statement / for_statement / for_in_statement / while_statement / do_statement / try_statement / with_statement / break_statement / continue_statement / return_statement / throw_statement / empty_statement / labeled_statement / builder_statement / extend_attribute_statement / expression_statement / error_statement
+
+expression_statement = _expressions _ _semicolon
+
+;; ---- S6: 错误恢复（TYPED-AST-DESIGN §2.1 / §2.4） ----
+;; PEG 里没有「往 parser 里插 ERROR 节点」的位置：一次失败，RuleGuard::drop 就把事件流
+;; truncate 回进入点，finish() 又 assert! 只有一个孩子 —— 所以恢复只能写进语法。
+;; 办法是一个**最后一位**的有序选择兜底分支：成功吞掉一段「看不懂的 token」，留下带 kind 的
+;; 节点，原文由 _error_tok 逐字符留住（lossless 不破）。真规则只要有一条能匹配就轮不到它，
+;; 因此**已能解析的文件的树一个字都不变**（实测见 work/migrate-align/SYNTAX-S6.md）。
+;;
+;; 兜底 token：吃掉恰好 1 个字符。$ 形 → 是 token 规则（decl_is_token 判 token）。
+_error_tok = $(<\x00-\u{10ffff}>)
+
+;; 兜底语句：至少吃 1 个字符就成功，绝不失败、绝不空转（`+` 保证非空，
+;; rust-peg 的「可空重复体」静态检查因此不触发）。
+;; 同步集（遇到就停手、把控制权还给外层）必须用**纯 token 规则** semicolon / r_curly /
+;; pipe_r_curly，并各自带上 `_` 以便在 trivia 之前就停：
+;;   **不能用 `_semicolon`** —— 它是 `[ semicolon ]`，永远成功；放进否定前瞻会让
+;;   `!( _semicolon / … )` 恒假、error_statement 永远匹配不上（设计文档 §2.4 的写法在此需修正）。
+;; `}` 必须停：否则一个坏语句会吞掉整个块的右花括号，块永远合不上。
+error_statement = +( !( ( _ semicolon ) / ( _ r_curly ) / ( _ pipe_r_curly ) ) _ _error_tok )
+
+variable_declaration = var_kw !_idc _ variable_declarator _ *( _ ( comma _ variable_declarator ) ) _ _semicolon
+
+lexical_declaration = ( let_kw !_idc / const_kw !_idc ) _ variable_declarator _ *( _ ( comma _ variable_declarator ) ) _
+                      _semicolon
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 部分分支带 precedence（原序保留）
+variable_declarator = ( identifier _ bang _ type_annotation /
+                      ( identifier / _destructuring_pattern ) _ [ type_annotation ] _ [ _initializer ] )
+
+;; 引用外部扫描器符号 _automatic_semicolon（已替换为 PEG 替身） | CHOICE 含 BLANK -> 归一为可选
+statement_block = l_curly _ *( _ statement ) _ r_curly
+
+else_clause = else_kw !_idc _ statement
+
+;; CHOICE 含 BLANK -> 归一为可选
+if_statement = if_kw !_idc _ parenthesized_expression _ statement _ [ else_clause ]
+
+switch_statement = switch_kw !_idc _ parenthesized_expression _ switch_body
+
+;; CHOICE 含 BLANK -> 归一为可选
+for_statement = for_kw !_idc _ l_paren _ ( lexical_declaration / variable_declaration / _expressions _ semicolon /
+                empty_statement ) _ ( _expressions _ semicolon / empty_statement ) _ [ _expressions ] _
+                r_paren _ statement
+
+;; CHOICE 含 BLANK -> 归一为可选
+for_in_statement = for_kw !_idc _ [ await_kw !_idc ] _ _for_header _ statement
+
+;; ---- 手写改写: _for_header ----
+;; for-in/of 头部：PEG 有序选择要求「更具体的分支在前」。
+;; tree-sitter 靠 GLR + 词法优先级把 `for (const x of y)` 分对了，
+;; 直接照搬原序会让 `const` 先被 _lhs_expression 里的 _reserved_identifier 吃掉。
+_for_header = l_paren _ ( ( let_kw !_idc / const_kw !_idc ) _ ( identifier / _destructuring_pattern ) _ [ _initializer ] / var_kw !_idc _ ( identifier / _destructuring_pattern ) _ [ _initializer ] / parenthesized_expression / _lhs_expression ) _ ( in_kw !_idc / of_kw !_idc ) _ _expressions _ r_paren
+
+while_statement = while_kw !_idc _ parenthesized_expression _ statement
+
+;; CHOICE 含 BLANK -> 归一为可选
+do_statement = do_kw !_idc _ statement _ while_kw !_idc _ parenthesized_expression _ [ _semicolon ]
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+try_statement = try_kw !_idc _ statement_block _ [ catch_clause ] _ [ finally_clause ]
+
+with_statement = with_kw !_idc _ parenthesized_expression _ statement
+
+;; CHOICE 含 BLANK -> 归一为可选
+break_statement = break_kw !_idc _sp [ statement_identifier ] _ _semicolon
+
+;; CHOICE 含 BLANK -> 归一为可选
+continue_statement = continue_kw !_idc _sp [ statement_identifier ] _ _semicolon
+
+debugger_statement = debugger_kw !_idc _ _semicolon
+
+;; CHOICE 含 BLANK -> 归一为可选
+return_statement = return_kw !_idc _sp [ _expressions ] _ _semicolon
+
+throw_statement = throw_kw !_idc _sp _expressions _ _semicolon
+
+;; token 规则（字面量 ';'）
+empty_statement = $( <\x3b> )
+
+labeled_statement = statement_identifier _ colon _ statement
+
+switch_body = l_curly _ *( _ ( switch_case / switch_default ) ) _ r_curly
+
+;; ---- 手写改写: switch_case ----
+;; ---- D8: switch 的多 case。依据 Aigis/common/eventExtension.ets:45-60（4 个 case 连着）。
+;;      第一条 case 的语句重复体会把下一条的 `case` 当标识符表达式吃掉（_semicolon 可空），
+;;      于是第二个 case 永远解析不到；`default` 后面没有 case 时才侥幸成立。
+;;      修法：语句重复体加「不得以 case/default 起句」的前瞻守卫。注意守卫必须放在 `_`
+;;      之后：放在 `_` 之前时它看到的是空白而不是 `case`，守卫形同虚设（实测踩过）。
+switch_case = case_kw !_idc _ _expressions _ colon _ *( _ !( case_kw !_idc / default_kw !_idc ) statement )
+
+;; ---- 手写改写: switch_default ----
+switch_default = default_kw !_idc _ colon _ *( _ !( case_kw !_idc / default_kw !_idc ) statement )
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+catch_clause = catch_kw !_idc _ [ l_paren _ ( identifier / _destructuring_pattern ) _ [ type_annotation ] _ r_paren
+               ] _ statement_block
+
+finally_clause = finally_kw !_idc _ statement_block
+
+;; CHOICE 含 BLANK -> 归一为可选
+parenthesized_expression = l_paren _ ( expression _ [ type_annotation ] !( _ comma ) / sequence_expression ) _ r_paren
+
+_expressions = ( expression !( _ comma ) / sequence_expression )
+
+;; ---- 手写改写: expression ----
+;; S6：后缀 `++`·`--` 是 [no LineTerminator here] 位置 —— 行终止符之后不许把 `++`
+;; 当后缀。所以后缀那一支用 `_sp`（不含行终止符的 trivia），并且把 update_expression
+;; 从 `_expr_tail` 里拿出来 —— 否则「任意 trivia + _expr_tail」那条分支仍会跨行匹配。
+;; 兑现的是「后缀不跨行」这一半：`a\n++b` 现在不会解析成 `a++`。
+;; 另一半（`a; ++b`）没有兑现，因为 prefix `++`/`--` 根本不在语法里（S4 已记：
+;; `++a` 解析成 `+(+a)`），实测 `a\n++b` 是 `a + (+b)` 一条表达式语句。
+;; 树形后果：后缀 UPDATE_EXPRESSION 是 EXPRESSION 的直接子节点（不再套 _EXPR_TAIL 壳），
+;; 立面 src/syntax/ast/expr.rs 的 tails / tree 必须同样收它。
+expression = _expr_head *( ( _sp update_expression ) / ( _ _expr_tail ) )
+
+;; ---- 手写改写: primary_expression ----
+;; ---- C4-2（ABNF-C3C4）：`class` / `function_expression` / `generator_function` 与 C1 的
+;;      `this`/`super`/`true`/`false`/`null` 同一根因——`_identifier` 是字符类 token，会先吃掉
+;;      关键字。实测 `const A = class { v = 1; };` 改前是 `_IDENTIFIER("class")` + 语句块
+;;      （3 条语句，oxc 1 条）、`private tick = function () { return 1; };` 改前是
+;;      `function()` 调用 + 语句块 + 恢复区。两者都必须在 `_identifier` 之前。
+;; ---- D3: 单参数箭头函数。样本依据 components/labeled.ets:114 一类 ForEach 回调。
+;;      原序让 parenthesized_expression 先成功吃掉 `(a)`，PEG 不会回头重试
+;;      arrow_function，于是 `let g = (a) => a;` 在 `=` 处漂移成赋值表达式。
+;;      修法同 §5 顺序清单：更长的形态（arrow_function）排前。
+primary_expression = ( arrow_function / function_expression / generator_function / class / parenthesized_expression / this !_idc / super !_idc / true !_idc / false !_idc / null !_idc / meta_property / import_expression / _identifier / number / string / template_string / regex / object / array )
+
+;; ---- 手写改写: yield_expression ----
+yield_expression = yield_kw !_idc _ ( star _ expression / [ expression ] )
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+object = l_curly _ [ [ ( pair / spread_element / method_definition / shorthand_property_identifier ) ] _ *( _
+         ( comma _ [ ( pair / spread_element / method_definition / shorthand_property_identifier ) ] ) ) ] _
+         r_curly
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+object_pattern = l_curly _ [ [ ( pair_pattern / rest_pattern / object_assignment_pattern /
+                 shorthand_property_identifier_pattern ) ] _ *( _ ( comma _ [ ( pair_pattern / rest_pattern /
+                 object_assignment_pattern / shorthand_property_identifier_pattern ) ] ) ) ] _ r_curly
+
+assignment_pattern = pattern _ eq _ expression
+
+object_assignment_pattern = ( shorthand_property_identifier_pattern / _destructuring_pattern ) _ eq _
+                            expression
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+array = l_brack _ [ [ ( expression / spread_element ) ] _ *( _ ( comma _ [ ( expression / spread_element ) ] )
+        ) ] _ r_brack
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+array_pattern = l_brack _ [ [ ( pattern / assignment_pattern ) ] _ *( _ ( comma _ [ ( pattern /
+                assignment_pattern ) ] ) ) ] _ r_brack
+
+_jsx_element = ( jsx_element / jsx_self_closing_element )
+
+jsx_element = jsx_opening_element _ *( _ _jsx_child ) _ jsx_closing_element
+
+;; 含 PATTERN
+html_character_reference = $( <\x26> ( <\x23> ( <Xx> 1*6 <0-9A-Fa-f> / 1*5 <0-9> ) / 1*30 <A-Za-z> ) <\x3b> )
+
+;; CHOICE 含 BLANK -> 归一为可选
+jsx_expression = l_curly _ [ ( expression / sequence_expression / spread_element ) ] _ r_curly
+
+;; 引用外部扫描器符号 jsx_text（已替换为 PEG 替身）
+_jsx_child = ( jsx_text / html_character_reference / _jsx_element / jsx_expression )
+
+jsx_opening_element = _jsx_start_opening_element _ r_angle
+
+;; 含 PATTERN
+jsx_identifier = $( <\x24A-Z_a-z> *<\x240-9A-Z_a-z> <\x2d> *<\x24\x2d0-9A-Z_a-z> )
+
+_jsx_identifier = ( identifier_alias / identifier )
+
+;; ---- 手写改写: nested_identifier ----
+;; 嵌套标识符。原体 `( identifier / member_expression_alias ) "." property_identifier`，
+;; 左侧分支就是自己 -> 环。改成后缀循环：`a ( "." b )*`
+nested_identifier = identifier *( _ ( dot _ property_identifier ) )
+
+jsx_namespace_name = _jsx_identifier _ colon _ _jsx_identifier
+
+_jsx_element_name = ( _jsx_identifier / member_expression_alias / jsx_namespace_name )
+
+;; CHOICE 含 BLANK -> 归一为可选
+jsx_closing_element = l_angle_slash _ [ _jsx_element_name ] _ r_angle
+
+jsx_self_closing_element = _jsx_start_opening_element _ slash_r_angle
+
+_jsx_attribute = ( jsx_attribute / jsx_expression )
+
+_jsx_attribute_name = ( property_identifier / jsx_namespace_name )
+
+;; CHOICE 含 BLANK -> 归一为可选
+jsx_attribute = _jsx_attribute_name _ [ eq _ _jsx_attribute_value ]
+
+_jsx_string = ( double_quote _ *( _ ( string_fragment / html_character_reference ) ) _ double_quote /
+              single_quote _ *( _ ( string_fragment / html_character_reference ) ) _ single_quote )
+
+;; 含 PATTERN
+unescaped_double_jsx_string_fragment = $( +( <^\x22\x26> / <\x26> <^\x23A-Za-z> ) )
+
+;; 含 PATTERN
+unescaped_single_jsx_string_fragment = $( +( <^\x26-\x27> / <\x26> <^\x23A-Za-z> ) )
+
+_jsx_attribute_value = ( string_alias / jsx_expression / _jsx_element )
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+class = *( _ decorator ) _ class_kw !_idc _ [ _type_identifier ] _ [ type_parameters ] _ [ class_heritage ] _
+        class_body
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | 引用外部扫描器符号 _automatic_semicolon（已替换为 PEG 替身） | CHOICE 含 BLANK -> 归一为可选
+class_declaration = *( _ decorator ) _ class_kw !_idc _ _type_identifier _ [ type_parameters ] _ [ class_heritage ]
+                    _ class_body
+
+;; CHOICE 含 BLANK -> 归一为可选
+class_heritage = ( extends_clause _ [ implements_clause ] / implements_clause )
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+function_expression = [ async_kw !_idc ] _ function_kw !_idc _ [ identifier ] _ _call_signature _ statement_block
+
+;; CHOICE 含 BLANK -> 归一为可选 | 引用外部扫描器符号 _automatic_semicolon（已替换为 PEG 替身） | CHOICE 含 BLANK -> 归一为可选
+function_declaration = [ async_kw !_idc ] _ function_kw !_idc _ identifier _ _call_signature _ statement_block
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+generator_function = [ async_kw !_idc ] _ function_kw !_idc _ star _ [ identifier ] _ _call_signature _ statement_block
+
+;; CHOICE 含 BLANK -> 归一为可选 | 引用外部扫描器符号 _automatic_semicolon（已替换为 PEG 替身） | CHOICE 含 BLANK -> 归一为可选
+generator_function_declaration = [ async_kw !_idc ] _ function_kw !_idc _ star _ identifier _ _call_signature _
+                                 statement_block
+
+;; CHOICE 含 BLANK -> 归一为可选
+;; ---- G22（ETS2AIM-ARROWBLOCK）：`ConciseBody` 的**块体**排前。TS 规范
+;;      `ArrowFunction : ArrowParameters => ConciseBody`，`ConciseBody : ExpressionBody |
+;;      FunctionBody`，`FunctionBody` 以 `{` 开头，而 `ExpressionBody` 是一个
+;;      `AssignmentExpression`——所以 `=> {` 一律是函数体，对象体只能写成 `=> ({ … })`。
+;;      原序 `( expression / statement_block )` 让 `expression` 的 `object` 分支先吃掉
+;;      `{}`，把 `() => {}` 读成**空对象字面量**（P3C §5 G22 实测 4 条
+;;      `fixtures/builder-param-proxy`；census 1498 条 `if` 的体全是 `() => {}`）。
+;;      PEG 不回溯选择支，所以长的（块体）必须排前，与 D3 把 `arrow_function` 排在
+;;      `parenthesized_expression` 之前是同一条顺序规则。
+arrow_function = [ async_kw !_idc ] _ ( identifier_alias / identifier / _call_signature ) _ fat_arrow _ ( statement_block
+                 / expression )
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+_call_signature = [ type_parameters ] _ formal_parameters _ [ ( type_predicate_annotation / asserts_annotation /
+                  type_annotation ) ]
+
+;; ---- 手写改写: _formal_parameter ----
+;; ---- D7: 可选形式参数。依据 dialog.ets:102 `(password: string, checked?: boolean) => void`
+;;      与 DynamicWidgets.ets:129 `updateRequestFn?: () => void`：required_parameter 先成功
+;;      吃掉 `b`，随后 `?` 无处可去，PEG 不回退到 optional_parameter。长的在前。
+_formal_parameter = ( optional_parameter / required_parameter )
+
+;; token 规则（字面量 '?.'）
+optional_chain = $( <\x3f> <\x2e> )
+
+;; ---- 手写改写: call_expression ----
+;; 以下都是「后缀形式」：吃掉算子 + 操作数，产出与 tree-sitter 同名的节点，
+;; 只是不再自己吃掉左侧对象（左侧对象由 expression 的循环提供）。
+call_expression = [ type_arguments _ ] _ [ optional_chain _ ] _ arguments / template_string
+
+;; ---- 手写改写: new_expression ----
+;; ---- D6: 表达式首部的关键字形态（new / await / yield / typeof 等）必须排在
+;;      primary_expression 之前，并挂 !_idc 词界守卫。依据（实测漂移，loose 能过、
+;;      strict 拆成多语句）：`new Foo(1);` → 2 条语句（TYPE-FAMILY 报告 §6.4 记录了这个
+;;      遗留问题，本次一并修）；`new webview.WebviewController()`（WebReader/pages/Index.ets:58）、
+;;      `const a = await f();`（Aigis/.../entryability/EntryAbility.ets 全篇）、
+;;      `typeof obj[key] === 'object'`（Aigis/common/utils.ets:13）。
+;; ---- G24: `new` 的被调是成员链（`new a.b.C()`）----
+;;      TS `MemberExpression : … | new MemberExpression Arguments`（ES2015 §12.3），
+;;      而 `MemberExpression` 自身带 `. IdentifierName` 与 `[ Expression ]` 两种后缀。
+;;      上面 D6 那段点名的 `new webview.WebviewController()` 正是这个形态；原体只收
+;;      `primary_expression`（tree-sitter 的 `new_expression` 就是这么写的，本语法由它
+;;      转写而来），于是该样本读成 `(new webview).WebviewController()`——`NEW_EXPRESSION`
+;;      只有 `webview` 一个孩子，`.WebviewController()` 落到外层 `expression` 的后缀上
+;;      （ets2aim 侧记作 `R:expr_new_suffix`，ETS2AIM-SKIP-CENSUS2.md §11）。
+;;      修法：被调吃一条**与 `expression` 相同的后缀循环**——`member_expression` 与
+;;      `subscript_expression` 在本语法里本来就是不带左侧对象的后缀形态；循环排在
+;;      `[ type_arguments ]` / `[ arguments ]` 之前，实参表因此仍归 `new` 自己，
+;;      `new Foo().bar()` 的 `.bar()` 留在外层后缀上（门禁钉在 `src/syntax/tests.rs`）。
+new_expression = new_kw !_idc _ primary_expression *( _ ( member_expression / subscript_expression ) ) _ [ type_arguments ] _ [ arguments ]
+
+;; ---- 手写改写: await_expression ----
+await_expression = await_kw !_idc _ expression
+
+;; ---- 手写改写: member_expression ----
+member_expression = ( dot / optional_chain ) _ ( identifier / private_property_identifier )
+
+;; ---- 手写改写: subscript_expression ----
+subscript_expression = [ optional_chain _ ] _ l_brack _ _expressions _ r_brack
+
+;; ---- 手写改写: _lhs_expression ----
+;; 赋值目标：不再需要左递归（成员/下标已由 expression 的后缀循环处理）
+_lhs_expression = primary_expression / non_null_expression
+
+;; ---- 手写改写: assignment_expression ----
+assignment_expression = _expr_assignop _ expression
+
+;; ---- 手写改写: _augmented_assignment_lhs ----
+_augmented_assignment_lhs = _lhs_expression
+
+augmented_assignment_expression = _augmented_assignment_lhs _ ( pluseq / minuseq / stareq / slasheq /
+                                  percenteq / careteq / ampeq / pipeeq / shreq / ushreq / shleq / star2eq /
+                                  amp2eq / pipe2eq / question2eq ) _ expression
+
+_initializer = eq _ expression
+
+_destructuring_pattern = ( object_pattern / array_pattern )
+
+spread_element = dot3 _ expression
+
+;; ---- 手写改写: ternary_expression ----
+ternary_expression = question _ expression _ colon _ expression
+
+;; ---- 手写改写: binary_expression ----
+binary_expression = _expr_binop _ _expr_head
+
+;; ---- 手写改写: unary_expression ----
+unary_expression = ( bang / tilde / minus / plus / typeof_kw !_idc / void_kw !_idc / delete_kw !_idc ) _ expression
+
+;; ---- 手写改写: update_expression ----
+update_expression = plus_plus / minus_minus
+
+sequence_expression = expression _ *( _ ( comma _ expression ) )
+
+;; ---- 手写改写: string ----
+;; ===========================================================================
+;; 手写改写：ArkTS（.ets）构造扩展
+;;
+;; 依据是 69 个真实 .ets 样本的实测清单（扫描器 grammar/_build/scan_arkts.py，
+;; 输出 scan_arkts.json），不是猜测。每条新规则上方注明它对应哪个 ArkTS 构造、
+;; 样本出处与出现次数；完整清单与判定见 ARKTS-EXTENSION-REPORT.md。
+;;
+;; 这一块同时修正 5 处「已有规则」的缺陷。它们不是语义变更，而是 PEG 有序选择/
+;; ALIAS 绑定错误；不修的话真实 .ets 连纯 TS 部分都解析不动（证据见报告 §5）：
+;;   D1 string         单引号分支用了 JSX 片段（连 ' 都吃），单引号字符串必失败
+;;   D2 template_string 片段同样错绑 JSX 片段（连 ` 都吃），模板字符串必失败
+;;   D3 primary_expression  parenthesized_expression 抢在 arrow_function 之前，
+;;                     `(a) => a` 被解析成「括号表达式 + 赋值 + 垃圾」
+;;   D4 enum_body      _property_name 抢在 enum_assignment 之前，`enum E { A = 0 }` 失败
+;;   D5 decorator      分支顺序 + call/member 别名已改成「纯后缀」，
+;;                     `@Entry(storage)` / `@Watch('x')` 吃不到参数
+;; ===========================================================================
+;; ---- D1: 单引号字符串。全部 69 个样本都以单引号为主，例 WebReader/.../pages/Index.ets:5。
+;;      原体两个分支都用 string_fragment，而该 ALIAS 绑到
+;;      unescaped_double_jsx_string_fragment（只排除 " 与 &），于是 'x' 里连 ' 也被吃掉。
+string = double_quote _ *( _ ( unescaped_double_string_fragment / escape_sequence ) ) _ double_quote / single_quote _ *( _ ( unescaped_single_string_fragment / escape_sequence ) ) _ single_quote
+
+;; 含 PATTERN
+unescaped_double_string_fragment = $( +<^\x0a\x0d\x22\x5c> )
+
+;; 含 PATTERN
+unescaped_single_string_fragment = $( +<^\x0a\x0d\x27\x5c> )
+
+;; 含 PATTERN | 含 PATTERN | 含 PATTERN | 含 PATTERN | 含 PATTERN | 含 PATTERN
+escape_sequence = $( <\x5c> ( <^0-7ux> / 1*3 <0-7> / "x" 2 <0-9A-Fa-f> / "u" 4 <0-9A-Fa-f> / "u" <\x7b>
+                  +<0-9A-Fa-f> <\x7d> / <\x0d\x3f> <\x0a\u{2028}-\u{2029}> ) )
+
+;; 含 PATTERN | 含 PATTERN
+comment = $( ( <\x2f> <\x2f> *<^\x0a\x0d\u{2028}-\u{2029}> / <\x2f> <\x2a> *<^\x2a> +<\x2a> *( <^\x2a\x2f>
+          *<^\x2a> +<\x2a> ) <\x2f> ) )
+
+;; ---- 手写改写: template_string ----
+;; ---- D2: 模板字符串。样本依据 WebReader/.../pages/Index.ets:7-31 的多行模板
+;;      ERROR_PAGE_HTML、Aigis/.../otpUtils.ets:109。片段改用模板专用的
+;;      _template_chars1（排除反引号 $ 与转义），与 template_literal_type 同源。
+template_string = back_quote _ *( _ ( _template_chars1 / escape_sequence / template_substitution ) ) _ back_quote
+
+template_substitution = dollar_l_curly _ _expressions _ r_curly
+
+;; 内联 IMMEDIATE_TOKEN 已外提为独立 token 规则 tok_00 | CHOICE 含 BLANK -> 归一为可选
+regex = slash _ regex_pattern _ tok_00 _ [ regex_flags ]
+
+;; 含 PATTERN（正则 `.` 按 JS 语义展开为「除行终止符外任意字符」） | 含 PATTERN | 含 PATTERN
+regex_pattern = $( +( <\x5b> *( <\x5c> <^\x0a\x0d\u{2028}-\u{2029}> / <^\x0a\x5c-\x5d> ) <\x5d> / <\x5c>
+                <^\x0a\x0d\u{2028}-\u{2029}> / <^\x0a\x2f\x5b-\x5c> ) )
+
+;; 含 PATTERN
+regex_flags = $( +<a-z> )
+
+;; 含 PATTERN | CHOICE 含 BLANK -> 归一为可选 | 含 PATTERN | CHOICE 含 BLANK -> 归一为可选 | 含 PATTERN | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | 含 PATTERN | 含 PATTERN
+number = $( ( ( "0x" / "0X" ) <0-9A-Fa-f> *( [ <_> ] <0-9A-Fa-f> ) / ( "0" / [ "0" ] <1-9> [ [ "_" ] <0-9> *(
+         [ <_> ] <0-9> ) ] ) <\x2e> [ <0-9> *( [ <_> ] <0-9> ) ] [ ( "e" / "E" ) [ ( <\x2d> / <\x2b> ) ] <0-9>
+         *( [ <_> ] <0-9> ) ] / <\x2e> <0-9> *( [ <_> ] <0-9> ) [ ( "e" / "E" ) [ ( <\x2d> / <\x2b> ) ] <0-9>
+         *( [ <_> ] <0-9> ) ] / ( "0" / [ "0" ] <1-9> [ [ "_" ] <0-9> *( [ <_> ] <0-9> ) ] ) ( "e" / "E" ) [ (
+         <\x2d> / <\x2b> ) ] <0-9> *( [ <_> ] <0-9> ) / <0-9> *( [ <_> ] <0-9> ) / ( "0b" / "0B" ) <0-1> *( [
+         <_> ] <0-1> ) / ( "0o" / "0O" ) <0-7> *( [ <_> ] <0-7> ) / ( ( "0x" / "0X" ) <0-9A-Fa-f> *( [ <_> ]
+         <0-9A-Fa-f> ) / ( "0b" / "0B" ) <0-1> *( [ <_> ] <0-1> ) / ( "0o" / "0O" ) <0-7> *( [ <_> ] <0-7> ) /
+         <0-9> *( [ <_> ] <0-9> ) ) "n" ) )
+
+_identifier = ( undefined !_idc / identifier )
+
+;; 含 PATTERN（正则 `\p{Zs}` 展开为 Unicode 空格分隔符集合并入字符类；正则 `\s` 展开为 JS WhiteSpace/LineTerminator 集合）
+identifier = $( (
+             <^\x00-\x23\x25-\x40\x5b-\x5e\x60\x7b-\x7e\u{a0}\u{1680}\u{2000}-\u{200b}\u{2028}-\u{2029}\u{202f}\u{205f}-\u{2060}\u{3000}\u{feff}>
+             / <\x5c> "u" 4 <0-9A-Fa-f> / <\x5c> "u" <\x7b> +<0-9A-Fa-f> <\x7d> ) *(
+             <^\x00-\x23\x25-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7e\u{a0}\u{1680}\u{2000}-\u{200b}\u{2028}-\u{2029}\u{202f}\u{205f}-\u{2060}\u{3000}\u{feff}>
+             / <\x5c> "u" 4 <0-9A-Fa-f> / <\x5c> "u" <\x7b> +<0-9A-Fa-f> <\x7d> ) )
+
+;; 含 PATTERN（正则 `\p{Zs}` 展开为 Unicode 空格分隔符集合并入字符类；正则 `\s` 展开为 JS WhiteSpace/LineTerminator 集合）
+private_property_identifier = $( <\x23> (
+                              <^\x00-\x23\x25-\x40\x5b-\x5e\x60\x7b-\x7e\u{a0}\u{1680}\u{2000}-\u{200b}\u{2028}-\u{2029}\u{202f}\u{205f}-\u{2060}\u{3000}\u{feff}>
+                              / <\x5c> "u" 4 <0-9A-Fa-f> / <\x5c> "u" <\x7b> +<0-9A-Fa-f> <\x7d> ) *(
+                              <^\x00-\x23\x25-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7e\u{a0}\u{1680}\u{2000}-\u{200b}\u{2028}-\u{2029}\u{202f}\u{205f}-\u{2060}\u{3000}\u{feff}>
+                              / <\x5c> "u" 4 <0-9A-Fa-f> / <\x5c> "u" <\x7b> +<0-9A-Fa-f> <\x7d> ) )
+
+meta_property = ( new_kw !_idc _ dot _ target_kw !_idc / import_kw !_idc _ dot _ meta_kw !_idc )
+
+;; token 规则（字面量 'this'）
+this = $( "this" )
+
+;; token 规则（字面量 'super'）
+super = $( "super" )
+
+;; token 规则（字面量 'true'）
+true = $( "true" )
+
+;; token 规则（字面量 'false'）
+false = $( "false" )
+
+;; token 规则（字面量 'null'）
+null = $( "null" )
+
+;; token 规则（字面量 'undefined'）
+undefined = $( "undefined" )
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+arguments = l_paren _ [ [ ( expression / spread_element ) ] _ *( _ ( comma _ [ ( expression / spread_element )
+            ] ) ) ] _ r_paren
+
+;; ---- 手写改写: decorator ----
+;; ---- D5 + 构造 2: 装饰器。样本依据 @Entry(storage)（Aegis.../pages/Index.ets:191）、
+;;      @Watch('onValueChanged')（ItemEditPage.ets:56）、@StorageProp('..')（Index.ets:197）、
+;;      @Extend(Text)（fixtures-seed/extend-slide-warn/input.ets:1），共 403 处。
+;;      改成 `(nested_identifier / identifier) [arguments]`：既吃掉带参装饰器，
+;;      也保留 `@ns.Dec` 形态；原体里的 member/call 别名在手写表达式族里已是「纯后缀」。
+decorator = at _ ( nested_identifier / identifier ) _ [ arguments ]
+
+decorator_member_expression = ( identifier / member_expression_alias ) _ dot _ property_identifier
+
+;; CHOICE 含 BLANK -> 归一为可选
+decorator_call_expression = ( identifier / member_expression_alias ) _ [ type_arguments ] _ arguments
+
+;; CHOICE 含 BLANK -> 归一为可选 | 引用外部扫描器符号 _function_signature_automatic_semicolon（已替换为 PEG 替身） | CHOICE 含 BLANK -> 归一为可选
+class_body = l_curly _ *( _ ( *( _ decorator ) _ method_definition _ [ _semicolon ] / method_signature _ [
+             comma ] / class_static_block / ( abstract_method_signature / index_signature / method_signature /
+             public_field_definition ) _ ( _semicolon / comma ) / semicolon / error_statement ) ) _ r_curly
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+field_definition = *( _ decorator ) _ [ static_kw !_idc ] _ _property_name _ [ _initializer ]
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+formal_parameters = l_paren _ [ _formal_parameter _ *( _ ( comma _ _formal_parameter ) ) _ [ comma ] ] _
+                    r_paren
+
+;; 引用外部扫描器符号 _automatic_semicolon（已替换为 PEG 替身） | CHOICE 含 BLANK -> 归一为可选
+class_static_block = static_kw !_idc _ statement_block
+
+pattern = ( _lhs_expression / rest_pattern )
+
+rest_pattern = dot3 _ _lhs_expression
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+method_definition = [ accessibility_modifier ] _ [ static_kw !_idc ] _ [ override_modifier !_idc ] _ [ readonly_kw !_idc ] _ [
+                    async_kw !_idc !( _ l_paren ) ] _ [ ( get_kw !_idc !( _ l_paren ) / set_kw !_idc !( _ l_paren ) / star ) ] _ _property_name _ [ question ] _
+                    _call_signature _ statement_block
+
+pair = _property_name _ colon _ expression
+
+pair_pattern = _property_name _ colon _ ( pattern / assignment_pattern )
+
+_property_name = ( property_identifier / private_property_identifier / string / number /
+                 computed_property_name )
+
+computed_property_name = l_brack _ expression _ r_brack
+
+_reserved_identifier = ( declare_kw !_idc / namespace_kw !_idc / type_kw !_idc / public_kw !_idc / private_kw !_idc / protected_kw !_idc /
+                       override_kw !_idc / readonly_kw !_idc / module_kw !_idc / any_kw !_idc / number_kw !_idc / boolean_kw !_idc / string_kw !_idc /
+                       symbol_kw !_idc / export_kw !_idc / object_kw !_idc / new_kw !_idc / readonly_kw !_idc / get_kw !_idc / set_kw !_idc / async_kw !_idc /
+                       static_kw !_idc / export_kw !_idc / let_kw !_idc )
+
+;; 引用外部扫描器符号 _automatic_semicolon（已替换为 PEG 替身） | CHOICE 含 BLANK -> 归一为可选
+_semicolon = [ semicolon ]
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+public_field_definition = *( _ decorator ) _ [ ( declare_kw !_idc _ [ accessibility_modifier ] /
+                          accessibility_modifier _ [ declare_kw !_idc ] ) ] _ ( [ static_kw !_idc ] _ [ override_modifier !_idc
+                          ] _ [ readonly_kw !_idc ] / [ abstract_kw !_idc ] _ [ readonly_kw !_idc ] / [ readonly_kw !_idc ] _ [
+                          abstract_kw !_idc ] / [ accessor_kw !_idc ] ) _ _property_name _ [ ( question / bang ) ] _ [
+                          type_annotation ] _ [ _initializer ]
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+_jsx_start_opening_element = l_angle _ [ ( _jsx_identifier / jsx_namespace_name / ( identifier /
+                             member_expression_alias ) _ [ type_arguments ] ) _ *( _ _jsx_attribute ) ]
+
+_import_identifier = ( identifier / identifier_alias )
+
+;; ---- 手写改写: non_null_expression ----
+non_null_expression = bang
+
+;; ---- 手写改写: method_signature ----
+;; ---- D9: 名为 set/get 的方法签名的吃法。依据 @ohos/hypium 的 ambient 声明
+;;      （Aigis/oh_modules/.../@ohos/hypium/index.ets:27 `static set(key: string, value: Object): void`）。
+;;      method_signature 的可选修饰分支 `[ (get_kw / set_kw / star) ]` 会先把 `set` 当修饰符吃掉，
+;;      随后 `_property_name` 撞上 `(`，PEG 不回退 → 整条成员解析不动。
+;;      修法：修饰符后面紧跟 `(` 时不算修饰符（零宽前瞻，不消耗输入）。
+method_signature = [ accessibility_modifier ] _ [ static_kw !_idc ] _ [ override_modifier !_idc ] _ [ readonly_kw !_idc ] _ [ async_kw !_idc ] _ [ ( get_kw !_idc !( _ l_paren ) / set_kw !_idc !( _ l_paren ) / star ) ] _ _property_name _ [ question ] _ _call_signature
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+abstract_method_signature = [ accessibility_modifier ] _ abstract_kw !_idc _ [ override_modifier !_idc ] _ [
+                            ( get_kw !_idc !( _ l_paren ) / set_kw !_idc !( _ l_paren ) / star ) ] _ _property_name _ [
+                            question ] _ _call_signature
+
+;; CHOICE 含 BLANK -> 归一为可选 | 引用外部扫描器符号 _function_signature_automatic_semicolon（已替换为 PEG 替身） | CHOICE 含 BLANK -> 归一为可选
+function_signature = [ async_kw !_idc ] _ function_kw !_idc _ identifier _ _call_signature _ [ _semicolon ]
+
+decorator_parenthesized_expression = l_paren _ ( identifier / member_expression_alias / call_expression_alias
+                                     ) _ r_paren
+
+type_assertion = type_arguments _ expression
+
+;; ---- 手写改写: as_expression ----
+as_expression = as_kw !_idc _ type
+
+;; ---- 手写改写: satisfies_expression ----
+satisfies_expression = satisfies_kw !_idc _ type
+
+;; ---- 手写改写: instantiation_expression ----
+instantiation_expression = type_arguments
+
+import_require_clause = identifier _ eq _ require_kw !_idc _ l_paren _ string _ r_paren
+
+extends_clause = extends_kw !_idc _ _extends_clause_single _ *( _ ( comma _ _extends_clause_single ) )
+
+;; CHOICE 含 BLANK -> 归一为可选
+_extends_clause_single = ( generic_type / expression _ [ type_arguments ] )
+
+implements_clause = implements_kw !_idc _ type _ *( _ ( comma _ type ) )
+
+ambient_declaration = declare_kw !_idc _ ( declaration / global_kw !_idc _ statement_block / module_kw !_idc _ dot _
+                      property_identifier _ colon _ type _ _semicolon )
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+abstract_class_declaration = *( _ decorator ) _ abstract_kw !_idc _ class_kw !_idc _ _type_identifier _ [ type_parameters
+                             ] _ [ class_heritage ] _ class_body
+
+module = module_kw !_idc _ _module
+
+internal_module = namespace_kw !_idc _ _module
+
+;; CHOICE 含 BLANK -> 归一为可选
+_module = ( string / identifier !( _ dot ) / nested_identifier ) _ [ statement_block ]
+
+import_alias = import_kw !_idc _ identifier _ eq _ ( identifier / nested_identifier ) _ _semicolon
+
+nested_type_identifier = ( identifier / nested_identifier ) _ dot _ _type_identifier
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+interface_declaration = interface_kw !_idc _ _type_identifier _ [ type_parameters ] _ [ extends_type_clause ] _
+                        interface_body
+
+extends_type_clause = extends_kw !_idc _ ( _type_identifier / nested_type_identifier / generic_type ) _ *( _ ( comma
+                      _ ( _type_identifier / nested_type_identifier / generic_type ) ) )
+
+;; CHOICE 含 BLANK -> 归一为可选
+enum_declaration = [ const_kw !_idc ] _ enum_kw !_idc _ identifier _ enum_body
+
+;; ---- 手写改写: enum_body ----
+;; ---- D4: enum 带初值。样本依据 Aigis/.../crypto/googleAuth.ets:8 `ALGORITHM_UNSPECIFIED = 0,`。
+;;      原序 (_property_name / enum_assignment) 里短分支先成功，`A = 0` 在 `=` 处失败且不回退。
+enum_body = l_curly _ [ ( enum_assignment / _property_name ) _ *( _ ( comma _ ( enum_assignment / _property_name ) ) ) _ [ comma ] ] _ r_curly
+
+enum_assignment = _property_name _ _initializer
+
+;; CHOICE 含 BLANK -> 归一为可选
+type_alias_declaration = *( _ decorator ) _ type_kw !_idc _ _type_identifier _ [ type_parameters ] _ eq _ type _ _semicolon
+
+accessibility_modifier = ( public_kw !_idc / private_kw !_idc / protected_kw !_idc )
+
+;; token 规则（字面量 'override'）
+override_modifier = $( "override" )
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+required_parameter = _parameter_name _ [ type_annotation ] _ [ _initializer ]
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+optional_parameter = _parameter_name _ question _ [ type_annotation ] _ [ _initializer ]
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+_parameter_name = *( _ decorator ) _ [ accessibility_modifier ] _ [ override_modifier !_idc ] _ [ readonly_kw !_idc ] _ (
+                  pattern / this !_idc )
+
+omitting_type_annotation = minus_question_colon _ type
+
+adding_type_annotation = plus_question_colon _ type
+
+opting_type_annotation = question_colon _ type
+
+type_annotation = colon _ type
+
+_type_query_member_expression_in_type_annotation = ( import !_idc / member_expression_alias / call_expression_alias
+                                                   ) _ dot _ ( private_property_identifier /
+                                                   property_identifier )
+
+_type_query_call_expression_in_type_annotation = ( import !_idc / member_expression_alias ) _ arguments
+
+asserts = asserts_kw !_idc _ ( type_predicate / identifier / this !_idc )
+
+asserts_annotation = colon _ asserts
+
+;; ---- 手写改写: type ----
+;;
+;; 环根：tree-sitter 的 primary_type CHOICE 直接把 union_type / intersection_type
+;; / array_type / lookup_type / conditional_type 当分支，而这五条又都以
+;; primary_type 或 type 开头，于是 type -> primary_type -> union_type -> type。
+;; 这里把这五条改成**后缀形式**（只吃「算子 + 右操作数」，不再吃左侧对象），
+;; 左侧对象统一由 type 的后缀循环提供；primary_type 只留真正的原子形态，环消失。
+;; 与 expression 同构，因此优先级/结合性同样下移到 typed AST 层（shunting-yard
+;; 对扁平子节点还原，算子 token 全部留在树里，种类与位置无损）。
+;; ---------------------------------------------------------------------------
+type = _type_head *( _ _type_tail )
+
+tuple_parameter = ( identifier / rest_pattern ) _ type_annotation
+
+optional_tuple_parameter = identifier _ question _ type_annotation
+
+optional_type = type _ question
+
+rest_type = dot3 _ type
+
+_tuple_type_member = ( required_parameter_alias / optional_parameter_alias / optional_type / rest_type / type
+                     )
+
+;; ---- 手写改写: constructor_type ----
+constructor_type = [ abstract_kw !_idc ] _ new_kw !_idc _ [ type_parameters ] _ formal_parameters _ fat_arrow _ type
+
+;; ---- 手写改写: primary_type ----
+;; 原子形态（已剔除上面五条递归分支），并按 PEG「先长后短」重排：
+;; generic_type / nested_type_identifier 必须在 _type_identifier 之前，否则
+;; `Map<K, V>`、`NS.Type` 的前缀会被 _type_identifier 吃掉；type_query /
+;; index_type_query / this_type / predefined_type / literal_type / const_kw 都是
+;; 关键字形态，也得排在 _type_identifier 之前（tree-sitter 靠 GLR + 最长匹配，
+;; PEG 只能靠顺序，见报告 §9 第 3 条）。
+;;
+;; 每个关键字形态后面挂一个 `!<...>` 词界守卫：PEG 的 token 是纯字面量匹配、没有
+;; 「关键字优先」，`any`/`null`/`this` 这些会吃掉 `anyValue`/`nullish`/`thisValue`
+;; 的前缀（实测会退化成「类型 + 垃圾语句」，而且整条输入仍被吃光，只看 consumed
+;; 计数发现不了）。守卫用 ASCII 标识符续字符集，非 ASCII 续写不在覆盖范围内。
+primary_type = parenthesized_type / generic_type / nested_type_identifier / type_query / index_type_query / flow_maybe_type / this_type / predefined_type !_idc / literal_type !_idc / const_kw !_idc / _type_identifier / mapped_type / object_type / tuple_type / existential_type / template_literal_type
+
+;; ---- 手写改写: template_type ----
+;; `${...}` 里原只允许 ( primary_type / infer_type )（那时 primary_type 混着
+;; union/intersection 等递归分支）；现在 primary_type 只剩原子，这里改用完整
+;; type，`${A | B}`、`${T["k"]}` 才解析得动（infer_type 已在 _type_head 里）。
+template_type = dollar_l_curly _ type _ r_curly
+
+;; ---- 手写改写: template_literal_type ----
+;; 模板字面量类型。原体用 string_fragment，而转换器把 string_fragment 这个 ALIAS 名
+;; 绑定到了 unescaped_double_jsx_string_fragment（JSX 字符串片段，只排除 " 和 &），
+;; 于是重复体会把结尾的反引号也吃进去，`` `x${A}y` `` 必然失败。这里改用模板专用
+;; 字符片段（排除 ` $ 与反斜杠转义），与 template_string 的语义一致。
+;; 注意必须用**非空**版本：_template_chars 允许匹配空串，放进重复体会被 rust-peg
+;; 静态拒绝（loops infinitely because loop body can match without consuming input）。
+template_literal_type = back_quote _ *( _ ( _template_chars1 / template_type ) ) _ back_quote
+
+;; ---- 手写改写: infer_type ----
+infer_type = infer_kw !_idc _ _type_identifier _ [ extends_kw !_idc _ type ]
+
+;; ---- 手写改写: conditional_type ----
+;; 后缀形式：`extends T ? A : B`；两个分支仍是完整 type（条件类型右结合）
+conditional_type = extends_kw !_idc _ type _ question _ type _ colon _ type
+
+;; ---- 手写改写: generic_type ----
+;; 泛型类型。原序 ( _type_identifier / nested_type_identifier )：PEG 里 `NS.Type<...>`
+;; 会先让 _type_identifier 吃掉 `NS`，随后 type_arguments 失败、整条序列失败，
+;; 而 PEG 不会回头重试内层 CHOICE（tree-sitter 靠 GLR 才不需要这个顺序）。
+;; 换成「长的在前」：nested_type_identifier 没有点就失败，裸标识符照常落到 _type_identifier。
+generic_type = ( nested_type_identifier / _type_identifier ) _ type_arguments
+
+type_predicate = ( identifier / this !_idc / identifier_alias ) _ is_kw !_idc _ type
+
+type_predicate_annotation = colon _ type_predicate
+
+_type_query_member_expression = ( identifier / this !_idc / subscript_expression_alias / member_expression_alias /
+                                call_expression_alias ) _ ( dot / question_dot ) _ (
+                                private_property_identifier / property_identifier )
+
+;; ---- 手写改写: _type_query_subscript_expression ----
+;; 类型查询里的下标链。断环点：原首部含 subscript_expression_alias（= 自己），
+;; 现在首部只留非递归起点（成员/调用链优先于裸 identifier，保证 `typeof a.b` 完整），
+;; 后缀进重复体，`typeof a[0][1]`、`typeof a[0].b`（下标后面再跟属性）都走同一循环。
+_type_query_subscript_expression = ( call_expression_alias / member_expression_alias / identifier / this !_idc ) *( _ ( [ question_dot ] _ l_brack _ ( predefined_type / string / number ) _ r_brack / ( dot / question_dot ) _ ( private_property_identifier / property_identifier ) ) )
+
+_type_query_call_expression = ( import !_idc / identifier / member_expression_alias / subscript_expression_alias ) _
+                              arguments
+
+_type_query_instantiation_expression = ( import !_idc / identifier / member_expression_alias /
+                                       subscript_expression_alias ) _ type_arguments
+
+;; ---- 手写改写: type_query ----
+;; 类型查询：typeof + 类型位置上的表达式链。
+;; 顺序修正：subscript_expression_alias 现在是「首部 + 0..n 个后缀」，能匹配
+;; 裸 identifier；若让它在 PEG 里先成功，`typeof A<B>` 的 `<B>` 会被留在外面。
+;; 所以把带 type_arguments 的 instantiation 分支提到最前。
+type_query = typeof_kw !_idc _ ( instantiation_expression_alias / subscript_expression_alias / member_expression_alias / call_expression_alias / identifier / this !_idc )
+
+;; ---- 手写改写: index_type_query ----
+index_type_query = keyof_kw !_idc _ primary_type
+
+;; ---- 手写改写: lookup_type ----
+;; 后缀形式：`[T]` 索引访问类型。必须排在 array_type 之前（两者都以 "[" 开头）
+lookup_type = l_brack _ type _ r_brack
+
+;; CHOICE 含 BLANK -> 归一为可选
+mapped_type_clause = _type_identifier _ in_kw !_idc _ type _ [ as_kw !_idc _ type ]
+
+literal_type = ( unary_expression_alias / number / string / true !_idc / false !_idc / null !_idc / undefined !_idc )
+
+_number = ( minus / plus ) _ number
+
+;; token 规则（字面量 '*'）
+existential_type = $( <\x2a> )
+
+flow_maybe_type = question _ primary_type
+
+parenthesized_type = l_paren _ type _ r_paren
+
+predefined_type = ( any_kw !_idc / number_kw !_idc / boolean_kw !_idc / string_kw !_idc / symbol_kw !_idc / unique_kw !_idc _ symbol_kw !_idc / void_kw !_idc
+                  / unknown_kw !_idc / string_kw !_idc / never_kw !_idc / object_kw !_idc )
+
+;; CHOICE 含 BLANK -> 归一为可选
+type_arguments = l_angle _ type _ *( _ ( comma _ type ) ) _ [ comma ] _ r_angle
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+;; 成员次序照 TypeScript 编译器的 `parseTypeMember`（`typescript.js:34480`，hvigor 工具链
+;; `@ohos/hvigor/node_modules/typescript/lib/typescript.js`）：`(`/`<` 先判
+;; `CallSignature`，`new` 且 lookahead 是 `(`/`<` 先判 `ConstructSignature`，`get`/`set`
+;; 之后才是 index signature 与 property-or-method。原次序把 `property_signature` 排在
+;; `call_signature`/`construct_signature` 前面，而本语法的 `property_identifier` 是字面
+;; 字符类（`new`/`m` 都能当属性名），于是 `{ new (): void }` 被读成属性 `new` +
+;; 紧随的 `CALL_SIGNATURE`，构造签名节点从不出现（C12 GAPS 10605015/10605027）——
+;; `ConstructSignature` 的分支在 `typescript.js:34482-34484`：`token() === NewKeyword &&
+;; lookAhead(nextTokenIsOpenParenOrLessThan)` 时才走 `parseSignatureMember(ConstructSignature)`，
+;; 同一判断的 return 在 `:34477`；所以 `new: number`（lookahead 是 `:`）仍落到 property。`property_signature` 与
+;; `index_signature` 的相对次序两边等价：前者要属性名（含 computed），后者要 `[` +
+;; `identifier :`/`mapped_type_clause`，交集为零（`[k: string]` 走 index、`[Sym.x]`
+;; 走 computed），但按上游次序排成 index 在前。
+object_type = ( l_curly / l_curly_pipe ) _ [ [ ( comma / semicolon ) ] _ ( export_statement /
+              call_signature / construct_signature / index_signature / property_signature / method_signature /
+              error_statement )
+              _ *( _ ( ( comma / _semicolon ) _ ( export_statement / call_signature / construct_signature /
+              index_signature / property_signature / method_signature / error_statement ) ) ) _ [ ( comma / _semicolon ) ] ] _
+              ( r_curly / pipe_r_curly )
+
+call_signature = _call_signature
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+property_signature = [ accessibility_modifier ] _ [ static_kw !_idc ] _ [ override_modifier !_idc ] _ [ readonly_kw !_idc ] _
+                     _property_name _ [ question ] _ [ type_annotation ]
+
+;; CHOICE 含 BLANK -> 归一为可选
+type_parameters = l_angle _ type_parameter _ *( _ ( comma _ type_parameter ) ) _ [ comma ] _ r_angle
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+type_parameter = [ const_kw !_idc ] _ _type_identifier _ [ constraint ] _ [ default_type ]
+
+default_type = eq _ type
+
+constraint = ( extends_kw !_idc / colon ) _ type
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+construct_signature = [ abstract_kw !_idc ] _ new_kw !_idc _ [ type_parameters ] _ formal_parameters _ [ type_annotation ]
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+index_signature = [ [ ( minus / plus ) ] _ readonly_kw !_idc ] _ l_brack _ ( ( identifier / identifier_alias ) _
+                  colon _ type / mapped_type_clause ) _ r_brack _ ( type_annotation / omitting_type_annotation
+                  / adding_type_annotation / opting_type_annotation )
+
+;; ---- 手写改写: array_type ----
+;; 后缀形式：`[]`
+array_type = l_brack _ r_brack
+
+;; CHOICE 含 BLANK -> 归一为可选 | CHOICE 含 BLANK -> 归一为可选
+tuple_type = l_brack _ [ _tuple_type_member _ *( _ ( comma _ _tuple_type_member ) ) ] _ [ comma ] _ r_brack
+
+;; ---- 手写改写: readonly_type ----
+;; 下面四条原本都被 _type_identifier 抢在前面而不可达；这里手写并补词界守卫。
+readonly_type = readonly_kw !_idc _ type
+
+;; ---- 手写改写: union_type ----
+;; 后缀形式：`| 右操作数`
+union_type = pipe _ _type_head
+
+;; ---- 手写改写: intersection_type ----
+;; 后缀形式：`& 右操作数`
+intersection_type = amp _ _type_head
+
+;; CHOICE 含 BLANK -> 归一为可选
+function_type = [ type_parameters ] _ formal_parameters _ fat_arrow _ ( type / asserts / type_predicate )
+
+_type_identifier = type_identifier
+
+;; 由 ALIAS(type) 生成；rowan-peg 无运行时别名，只能生成替代节点
+identifier_alias = type_kw !_idc
+
+;; 由 ALIAS(identifier) 生成；rowan-peg 无运行时别名，只能生成替代节点
+statement_identifier = identifier
+
+;; 由 ALIAS(CHOICE) 生成；rowan-peg 无运行时别名，只能生成替代节点
+shorthand_property_identifier = ( identifier / _reserved_identifier )
+
+;; 由 ALIAS(CHOICE) 生成；rowan-peg 无运行时别名，只能生成替代节点
+shorthand_property_identifier_pattern = ( identifier / _reserved_identifier )
+
+;; 由 ALIAS(nested_identifier) 生成；rowan-peg 无运行时别名，只能生成替代节点
+member_expression_alias = nested_identifier
+
+;; 由 ALIAS(identifier) 生成；rowan-peg 无运行时别名，只能生成替代节点
+property_identifier = identifier
+
+;; 由 ALIAS(unescaped_double_jsx_string_fragment) 生成；rowan-peg 无运行时别名，只能生成替代节点
+string_fragment = unescaped_double_jsx_string_fragment
+
+;; 由 ALIAS(_jsx_string) 生成；rowan-peg 无运行时别名，只能生成替代节点
+string_alias = _jsx_string
+
+;; 由 ALIAS(decorator_call_expression) 生成；rowan-peg 无运行时别名，只能生成替代节点
+call_expression_alias = decorator_call_expression
+
+;; 由 ALIAS(decorator_parenthesized_expression) 生成；rowan-peg 无运行时别名，只能生成替代节点
+parenthesized_expression_alias = decorator_parenthesized_expression
+
+;; 由 ALIAS(object_type) 生成；rowan-peg 无运行时别名，只能生成替代节点
+interface_body = object_type
+
+;; 由 ALIAS(tuple_parameter) 生成；rowan-peg 无运行时别名，只能生成替代节点
+required_parameter_alias = tuple_parameter
+
+;; 由 ALIAS(optional_tuple_parameter) 生成；rowan-peg 无运行时别名，只能生成替代节点
+optional_parameter_alias = optional_tuple_parameter
+
+;; ---- 手写改写: this_type ----
+;; this_type 原本是纯 token（$( "this" )）；hand 块里不允许 `$( ... )`（rowan-peg 只在
+;; token 声明顶层接受 slice），所以改成引用同名 token 规则 this 再挂词界守卫。
+;; 代价：THIS_TYPE 由叶子变成包一层 THIS token 的父节点（树形偏差，见报告）。
+this_type = this !_idc
+
+;; 由 ALIAS(_type_query_subscript_expression) 生成；rowan-peg 无运行时别名，只能生成替代节点
+subscript_expression_alias = _type_query_subscript_expression
+
+;; 由 ALIAS(_type_query_instantiation_expression) 生成；rowan-peg 无运行时别名，只能生成替代节点
+instantiation_expression_alias = _type_query_instantiation_expression
+
+;; 由 ALIAS(_number) 生成；rowan-peg 无运行时别名，只能生成替代节点
+unary_expression_alias = _number
+
+;; 由 ALIAS 生成（复制 identifier 的词法体，保持同一 token 形态）
+type_identifier = $( (
+                  <^\x00-\x23\x25-\x40\x5b-\x5e\x60\x7b-\x7e\u{a0}\u{1680}\u{2000}-\u{200b}\u{2028}-\u{2029}\u{202f}\u{205f}-\u{2060}\u{3000}\u{feff}>
+                  / <\x5c> "u" 4 <0-9A-Fa-f> / <\x5c> "u" <\x7b> +<0-9A-Fa-f> <\x7d> ) *(
+                  <^\x00-\x23\x25-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7e\u{a0}\u{1680}\u{2000}-\u{200b}\u{2028}-\u{2029}\u{202f}\u{205f}-\u{2060}\u{3000}\u{feff}>
+                  / <\x5c> "u" 4 <0-9A-Fa-f> / <\x5c> "u" <\x7b> +<0-9A-Fa-f> <\x7d> ) )
+
+;; 由内联 IMMEDIATE_TOKEN 外提生成
+tok_00 = $( <\x2f> )
+
+;; ---- 手写改写: _expr_head ----
+_expr_head = dollar_binding_expression / new_expression / await_expression / yield_expression / unary_expression / primary_expression / type_assertion / internal_module
+
+;; ---- 手写改写: _expr_tail ----
+;; S6：update_expression 不在这里 —— 后缀 `++`·`--` 必须不许跨行，由 expression 的
+;; `( _sp update_expression )` 支承担（见上）。
+_expr_tail = call_expression / member_expression / subscript_expression / binary_expression / non_null_expression / assignment_expression / ternary_expression / as_expression / satisfies_expression / instantiation_expression
+
+;; ---- 手写改写: _expr_binop ----
+;; 长的运算符必须排在短的之前（PEG 首个成功即胜）
+_expr_binop = neq2 / eq3 / ushr / instanceof_kw !_idc / neq / eq2 / lteq / gteq / shl / shr / star2 / question2 / pipe2 / amp2 / in_kw !_idc / l_angle / r_angle / plus / minus / star / slash / percent / amp / pipe / caret
+
+;; ---- 手写改写: _expr_assignop ----
+_expr_assignop = ushreq / star2eq / shleq / shreq / question2eq / amp2eq / pipe2eq / pluseq / minuseq / stareq / slasheq / percenteq / ampeq / pipeeq / careteq / eq
+
+;; ---- 手写改写: _idc ----
+;; ---------------------------------------------------------------------------
+;; 手写改写：类型族的左递归消除
+;;
+;; 覆盖报告 §5.5 的 9 条 stub（type / primary_type / conditional_type /
+;; union_type / intersection_type / array_type / lookup_type /
+;; _type_query_subscript_expression / nested_identifier），以及由它们派生的
+;; 2 条 ALIAS 规则（member_expression_alias / subscript_expression_alias，含
+;; 它们的规则不再成环后自动恢复成普通别名规则），另含 2 处 PEG 分支顺序修正
+;; （primary_type / type_query）与 1 处随 primary_type 收窄而必须放开的下标
+;; （template_type）。
+;;
+;; 手法与表达式族相同：原子 + 后缀循环
+;;     ;; 词界守卫用的单字符 token：ASCII 标识符续字符（字母/数字/_/$）。
+;; rowan-peg 里 `!<多字符类>` 不合法（lookahead 只在 slice 内接受字符类，
+;; 见 src/lib.rs process_patatom -> MatchesWithoutSlice），所以落成 token 规则再 `!_idc`。
+_idc = $( <\x240-9A-Z_a-z> )
+
+;; ---- 手写改写: _type_head ----
+;; 首部顺序：readonly / infer / new 都是**自身也匹配 identifier 模式**的关键字，
+;; 必须排在 primary_type 之前，否则 readonly_type / infer_type / constructor_type
+;; 三条永远不可达（实测：`let r: readonly string[]` 会退化成 readonly 标识符 + 两条表达式语句）。
+_type_head = readonly_type / infer_type / constructor_type / primary_type / function_type / member_expression_alias / call_expression_alias
+
+;; ---- 手写改写: _type_tail ----
+_type_tail = conditional_type / union_type / intersection_type / lookup_type / array_type
+
+;; ---- 手写改写: _template_chars1 ----
+_template_chars1 = $( +( <\x5c> <\x00-\u{10ffff}> / "$" !"{" / <^\x24\x5c\x60> ) )
+
+;; ---- 手写改写: component_declaration ----
+;; ---- 构造 1: struct 声明（带装饰器即组件）。42 处 / 18 文件：
+;;      @Component export struct LabeledTextInput（components/labeled.ets:6）、
+;;      @Entry @Component struct Index（WebReader/pages/Index.ets:55-57）、
+;;      裸 struct（fixtures-seed/struct-common-attr-only/input.ets:2）。
+;;      42/42 都带 @Component，8 个带 @Entry；export 一律在装饰器之后（源序如此）。
+;;      成员体复用 class_body：字段/方法/装饰器成员的形态与 class 一致。
+component_declaration = +( _ decorator ) _ [ export_kw !_idc ] _ struct_kw !_idc _ [ !( extends_kw !_idc ) !( implements_kw !_idc ) _type_identifier ] [ _ class_heritage ] _ class_body
+
+;; ---- 手写改写: struct_declaration ----
+;; ---- 构造 1 的退化形态：无装饰器 struct。样本里没有（ArkTS 实践中都会带装饰器），
+;;      但 `export struct` 走 export_statement 时需要 declaration 能接住它。
+struct_declaration = [ export_kw !_idc ] _ struct_kw !_idc _ [ !( extends_kw !_idc ) !( implements_kw !_idc ) _type_identifier ] [ _ class_heritage ] _ class_body
+
+;; ---- 手写改写: arkts_function_declaration ----
+;; ---- 构造 3: 顶层函数声明带装饰器。样本依据 @Builder function CardMenu
+;;      （CardSwiperPage.ets:19）、@Concurrent async function（importers/aegis.ets:90）、
+;;      @Extend(Text) function slide（fixtures-seed/extend-slide-warn/input.ets:1），共 7 处。
+;;      注意 `@Builder export function` 走 export_statement，不进这条规则。
+arkts_function_declaration = +( _ decorator ) _ [ async_kw !_idc ] _ function_kw !_idc _ identifier _ _call_signature _ statement_block
+
+;; ---- 手写改写: builder_statement ----
+;; ---- 构造 4: builder 尾随块（ArkUI 声明式语法）。169 处 / 19 文件，三种形态都要：
+;;      (a) 块前有属性链：Column().width(x).justifyContent(y) { ... }
+;;          —— WebReader/.../pages/Index.ets:108-117
+;;      (b) 块后还有属性链：Row() { ... }.width('100%').height('100%')
+;;          —— components/labeled.ets:16-23（129 处，最多）
+;;      (c) 无属性链：Column() { ... }（39 处）
+;;      块用独立的 builder_block 而非 statement_block，树里才能直接数出来（校验判据用）。
+builder_statement = identifier _ arguments _ *( _ ( dot _ property_identifier _ arguments ) ) _ builder_block _ *( _ ( dot _ property_identifier _ arguments ) )
+
+;; ---- 手写改写: builder_block ----
+;; ---- 构造 4 的块体
+builder_block = l_curly _ *( _ statement ) _ r_curly
+
+;; ---- 手写改写: extend_attribute_statement ----
+;; ---- 构造 5: @Extend 前导点链（函数体以 "." 起句）。样本依据
+;;      fixtures-seed/extend-slide-warn/input.ets:2-4。
+;;      必须 `+`（至少一个点链）：`*` 会可空 → statement 可空 → 外层重复体死循环。
+extend_attribute_statement = +( _ ( dot _ property_identifier _ arguments ) ) _ _semicolon
+
+;; ---- 手写改写: dollar_binding_expression ----
+;; ---- 构造 6: `$$` 双向绑定。19 处 / 15 文件：TextInput({text: $$this.text})
+;;      （components/labeled.ets:25）、.selected($$this.selected)（dialog.ets:67）、
+;;      .bindSheet($$this.addSheetShow, ...)（pages/Index.ets:1205）。
+;;      保留独立的 $$ token，否则 `$$this` 会被当成一个标识符：
+;;      「解析成功但树里没有绑定节点」正是报告 §4.1 说的假通过。
+dollar_binding_expression = dollar_dollar _ primary_expression
+
+;; ---- 手写改写: import_expression ----
+;; ---- ES `ImportCall : import ( AssignmentExpression ,? )`：动态 `import('m')` 是一个表达式，
+;;      不是 `Call(Identifier "import")`。修前 `import` 被 `_identifier` 吃掉、`(` 只剩一个
+;;      `CALL_EXPRESSION` 尾，与 oxc 的 `ImportExpression` 是两种形状。
+;;      依据：ECMAScript 的 ImportCall；`arguments` 规则本来就有，本规则只补首部。
+;;      追加在文件末尾：rowan-peg 按书写顺序给 SyntaxKind 编号，新 kind 落在末尾，
+;;      既有 418 个 kind 的 discriminant 不变。
+import_expression = import_kw !_idc _ arguments
+
+;; ---- 手写改写: using_declaration ----
+;; ---- TS 5.2 显式资源管理（Explicit Resource Management）的 `using` 声明：
+;;      `UsingDeclaration : using [no LineTerminator here] BindingList ;`
+;;      （TypeScript 5.2 的 `using` 声明；`BindingList` 是 `BindingIdentifier Initializer`
+;;      的逗号列表）。三点依据逐条落到规则体：
+;;      (a) `[no LineTerminator here]` 用 `_sp` 而不是 `_`：`_sp = *( comment / html_comment /
+;;          _ws_sp )` 不含 `_ws_nl`，`return_statement` / `throw_statement` 的同一处限制就用它，
+;;          所以 `using` 与绑定之间换行（`using\nx = y();`）不进本支、仍读成两条语句；
+;;      (b) `BindingList` 复用既有的 `variable_declarator`（它已是 `identifier /
+;;          _destructuring_pattern` 加可选 `type_annotation` 与 `initializer`），不新造绑定形态；
+;;      (c) `!_idc` 挡住 `usingx`，与全部关键字 token 的使用口径一致。
+;;      歧义：`using` 同时是普通标识符（`using = 1;` / `using(x)` / `using.m` / 换行后的
+;;      `using`）。`statement` 的有序选择把 `declaration` 排在 `expression_statement` 之前，
+;;      但本规则在「`using` 后同一行不是绑定」时整体失败并交回外层，那些形态照旧走
+;;      `expression_statement`；门禁在 `src/syntax/tests.rs`（`using_` 前缀两条）。
+;;      追加在文件末尾：rowan-peg 按书写顺序给 SyntaxKind 编号，新 kind 落在末尾，
+;;      既有 419 个 kind 的 discriminant 不变。
+using_declaration = using_kw !_idc _sp variable_declarator _ *( _ ( comma _ variable_declarator ) ) _ _semicolon
+
+;; ---- 手写改写: mapped_type ----
+;; TS 的 `MappedType`（`typescript.js:34549 parseMappedType`，hvigor 工具链
+;; `@ohos/hvigor/node_modules/typescript/lib/typescript.js`）：
+;;   `{ readonly? [ K in T as U? ] ? : V ;? }`
+;; `parseNonArrayType` 的 `case OpenBraceToken` 先 `lookAhead(isStartOfMappedType)` 再分流
+;; （`:34760`：`lookAhead(isStartOfMappedType) ? parseMappedType() : parseTypeLiteral()`），所以
+;; 本规则排在 `primary_type` 的 `object_type` 之前；`isStartOfMappedType`（`:34532`）的判据
+;; 就是 `{` + 可选 `readonly`/`+`/`-` + `[` + 标识符 + `in`，与本规则体一致，非映射的对象
+;; 类型因 `[...]` 后不是 `in` 而整体失败、落回 `object_type`。`mapped_type_clause` 复用既有
+;; 规则（`K in T [as U]`，`as` 对应 `:34558` 的 `parseOptional(AsKeyword)`）；`?`/`+?`/`-?`
+;; 与 `;` 可选、`}` 收尾（`:34559-34580`）。可选标记在词法上是一个 token（`?:` / `+?:` / `-?:`，
+;; 见 `question_colon` / `plus_question_colon` / `minus_question_colon` 与
+;; `opting_type_annotation` / `adding_type_annotation` / `omitting_type_annotation`），所以
+;; 必须走那三条既有规则而不是 `question` + `type_annotation` 两段：`?:` 不会被切成 `?` `:`。
+;; 追加在文件末尾：rowan-peg 按书写顺序给 SyntaxKind 编号，新 kind `MAPPED_TYPE` 落在末尾，
+;; 既有 420 个 kind 的 discriminant 不变。
+mapped_type = l_curly _ [ [ ( plus / minus ) ] _ readonly_kw !_idc _ ] _ l_brack _ mapped_type_clause _ r_brack _ ( adding_type_annotation / omitting_type_annotation / opting_type_annotation / [ type_annotation ] ) _ [ _semicolon ] _ r_curly

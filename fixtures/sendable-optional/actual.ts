@@ -6,17 +6,19 @@ interface SendableOptional_Params {}
 // property written `name?: T` becomes `name: T | undefined = undefined`, and one that writes
 // its own initializer keeps it (`init?: string = 'i'` → `init: string | undefined = 'i'`). A
 // property without the question token is untouched.
-         
-class Box { constructor() { "use sendable"; }
-  value: number | undefined = undefined;
-  init: string | undefined = 'i';
-  plain: boolean = false;
-
-  read(): number {
-    return this.plain ? 1 : 0;
-  }
+class Box {
+	constructor() {
+		'use sendable';
+	}
+	value: number | undefined = undefined;
+	init: string | undefined = 'i';
+	plain: boolean = false;
+	read(): number {
+		return this.plain ? 1 : 0;
+	}
 }
-function make(n: number): number { "use sendable";
+function make(n: number): number {
+	'use sendable';
 	return n;
 }
 class SendableOptional extends ViewPU {

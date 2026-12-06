@@ -337,7 +337,13 @@ pub(crate) fn split_import(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Expand one import line into the rewritten lines.
-/// Every name the program reads as a value.
+/// Every name the program reads as a value — the `oxc` arm.
+///
+/// The production entry is [`value_used_names_of`]: it takes the source and the `oxc`
+/// program, and the `syntax` build answers from `names::value_used_names` on the typed tree
+/// of that same source. This visitor stays as the default build's reader and as the arm the
+/// parity gate compares against (`FRONTEND-OXC-SURVEY` §4.1 C1, additive: no oxc asset is
+/// removed here).
 ///
 /// Decided on the tree: an identifier reference is a use, except inside a type — annotations,
 /// type arguments, interface and alias bodies — because those are erased before the module
@@ -395,6 +401,125 @@ pub(crate) fn value_used_names(
     };
     finder.visit_program(program);
     finder.names
+}
+
+// How many texts the typed arm refused since the last `take_typed_refusals`:
+// `(parse failures, texts with recovery regions)`.
+//
+// A refusal is **not** "no difference": `value_used_names_typed` answers `None` and the
+// caller keeps the `oxc` answer, so the parity gate counts the refusals on their own and does
+// not let `None` read as "no violation" (`FRONTEND-OXC-SURVEY` §4.1 common guardrail:
+// parse failures and non-empty recovery regions are counted explicitly). The count is per
+// thread, which is where a test runs.
+#[cfg(feature = "syntax")]
+thread_local! {
+    static TYPED_REFUSALS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Read and clear the typed arm's refusal count: `(parse failures, recovery regions)`.
+///
+/// Only the C1 parity gate reads it, so the production `syntax` build does not call it; the
+/// counts are still filled by [`value_used_names_typed`], which is why the cell lives in the
+/// production side.
+#[cfg(feature = "syntax")]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn take_typed_refusals() -> (usize, usize) {
+    TYPED_REFUSALS.with(|cells| {
+        let counts = cells.get();
+        cells.set((0, 0));
+        counts
+    })
+}
+
+/// The typed arm of [`value_used_names`]: `names::value_used_names` (`syntax/query/names.rs:91`)
+/// on the source's [`crate::syntax::ast::SyntaxTree`].
+///
+/// The module's own gate (`names.rs:1197-1206`, arm V) already compares this reading with the
+/// `oxc` one, restricted to import binding names, over the `fixtures/**` corpus. `None` when the
+/// grammar cannot read the text without recovery: the caller keeps the `oxc` answer, and
+/// [`take_typed_refusals`] records that the typed arm was not the arm that answered.
+#[cfg(feature = "syntax")]
+pub(crate) fn value_used_names_typed(source: &str) -> Option<std::collections::HashSet<String>> {
+    let tree = match crate::syntax::ast::SyntaxTree::parse(source) {
+        Ok(tree) => tree,
+        Err(_) => {
+            TYPED_REFUSALS.with(|cells| {
+                let (failed, recovered) = cells.get();
+                cells.set((failed + 1, recovered));
+            });
+            return None;
+        }
+    };
+    if !tree.errors().is_empty() {
+        TYPED_REFUSALS.with(|cells| {
+            let (failed, recovered) = cells.get();
+            cells.set((failed, recovered + 1));
+        });
+        return None;
+    }
+    Some(crate::syntax::query::names::value_used_names(&tree))
+}
+
+/// Which arm answers the value-position name set.
+///
+/// The two arms coexist for the length of the migration (`FRONTEND-OXC-SURVEY` §4.1 C1): the
+/// default build reads [`value_used_names`] (the `oxc` visitor above); the `syntax` build reads
+/// [`value_used_names_typed`]. Both are fed the same source snapshot at the call site, so the
+/// gate can run the two on one text and compare the files they emit.
+#[cfg_attr(feature = "syntax", allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueArm {
+    /// The `oxc` program and its `Visit` (default build, and the gate's reference).
+    Oxc,
+    /// `names::value_used_names` on the typed tree (`syntax` build).
+    #[cfg(feature = "syntax")]
+    Typed,
+}
+
+impl ValueArm {
+    /// The arm this build reads.
+    pub(crate) fn of_build() -> ValueArm {
+        #[cfg(feature = "syntax")]
+        {
+            ValueArm::Typed
+        }
+        #[cfg(not(feature = "syntax"))]
+        {
+            ValueArm::Oxc
+        }
+    }
+
+    /// Every name `source` reads as a value, answered by this arm.
+    ///
+    /// The typed arm falls back to the `oxc` answer for a text the grammar refuses; the refusal
+    /// stays visible through [`take_typed_refusals`] so a caller measuring parity cannot count
+    /// it as an agreement.
+    #[cfg_attr(not(feature = "syntax"), allow(unused_variables))]
+    pub(crate) fn names(
+        self,
+        source: &str,
+        program: &oxc_ast::ast::Program<'_>,
+    ) -> std::collections::HashSet<String> {
+        match self {
+            ValueArm::Oxc => value_used_names(program),
+            #[cfg(feature = "syntax")]
+            ValueArm::Typed => {
+                value_used_names_typed(source).unwrap_or_else(|| value_used_names(program))
+            }
+        }
+    }
+}
+
+/// The production entry: the file's source and its `oxc` program, answered by the build's arm.
+///
+/// The source is what the call site already has — the exact text the `oxc` program was parsed
+/// from — so the typed arm reads the same snapshot the default arm does.
+#[cfg(any(not(feature = "syntax"), test))]
+pub(crate) fn value_used_names_of(
+    source: &str,
+    program: &oxc_ast::ast::Program<'_>,
+) -> std::collections::HashSet<String> {
+    ValueArm::of_build().names(source, program)
 }
 
 pub fn emit_import(

@@ -1,43 +1,52 @@
-//! The JavaScript emit half: what TypeScript's `program.emit` leaves of a file that
-//! `getShouldEmitJs` sends through it.
+//! The JavaScript emit half — **the `#[cfg(test)]` oracle since D11-4**; production is
+//! [`crate::aim::pass::js_half`] (P5 `js_half_emit`).
 //!
 //! [`crate::build::ets_transform::emits_js`] answers the reference's
 //! `shouldEmitJs = project.shouldEmitJs || (hasTsNoCheckOrTsIgnoreFlag(file) && !checkHasKeepTs(file))`
 //! (`lib/fast_build/ets_ui/rollup-plugin-ets-typescript.js`), and that answer picks which half of
-//! the reference writes the file `es2abc` compiles:
+//! the reference writes the file the back end compiles:
 //!
 //! - **false** — the transformed tree is printed back *as TypeScript* (`printSourceFile`), the
 //!   shape this pipeline reproduces everywhere: type annotations, `import type` and a non-`const`
-//!   `enum` declaration all reach `es2abc`, which parses them because the staged file is a `.ts`.
-//! - **true** — TypeScript emits **JavaScript** for the file (`program.emit`), and `es2abc` parses
-//!   it as JavaScript because `ark_compiler/utils.writeFileContent` renamed the staged file
-//!   (`isSpecifiedExt(id, EXTNAME_JS) || (target = changeFileExtension(target, EXTNAME_JS))`).
+//!   `enum` declaration all reach the back end.
+//! - **true** — TypeScript emits **JavaScript** for the file (`program.emit`), and the reference
+//!   stages it as `.js` (`ark_compiler/utils.writeFileContent`:
+//!   `isSpecifiedExt(id, EXTNAME_JS) || (target = changeFileExtension(target, EXTNAME_JS))`).
 //!
-//! This module is that second half: a **type eraser plus the one downlevel the emit performs on a
-//! non-`const` `enum`**, applied by spans over the text the lowering produced. Every byte the two
-//! halves agree on is left alone, so the emitted file keeps the layout, the comments and the
-//! string spelling the TypeScript half has.
+//! This module used to be that second half: a type eraser plus the one downlevel the emit performs
+//! on a non-`const` `enum`, applied by spans over the text the lowering produced. D11-4 retired it
+//! from the production path: the parts AIM can carry are P5's two arms (`const enum` declaration
+//! dropped, non-`const` enum lowered to the object the emit builds — with P3's settled member
+//! values, not a slice of the initializer text), and the parts AIM cannot carry (annotations,
+//! `as`/`!` assertions, class modifiers) have no object at all, because types never reach AIM
+//! (S9). What the back end reads is the AIM, so both halves of the reference produce one program.
 //!
-//! The rules are the reference's own emit, measured by running it
+//! **Why the code stays.** It is the oracle the pass is held to: the shapes below are the
+//! reference's own emit, measured by running it
 //! (`…/ets-loader/node_modules/typescript/lib/typescript.js`, `program.emit`, target ES2021,
-//! module ESNext) over the shapes below. `fixtures/probe-tsnocheck-ts` is the one that decides the
-//! record name, and its whole emitted file is
+//! module ESNext) over them, and
+//! `js_half::tests::the_settled_file_is_the_lowering_of_the_emitted_text` lowers this module's
+//! output and requires P5's AIM to be the same tree. It is deleted when the text bridge is
+//! (D11-6), not before.
+//!
+//! `fixtures/probe-tsnocheck-ts` is the probe that decides the record name, and its whole emitted
+//! file is
 //!
 //! ```text
 //! export const v = 7 /* E.A */;
 //! ```
 //!
 //! from a source that carried an `import type`, an `export type` and a `const enum` (the enum
-//! declaration and its uses are already settled by the lowering —
-//! [`crate::build::lower::enum_init::drop_const_enums`]).
+//! declaration and its uses are settled by P4/P5).
 //!
 //! What is *not* reproduced, on purpose: the reference re-prints the whole file (its indent unit
 //! and quote style are the printer's, while this keeps the text it was given); it moves an
 //! initialised class field into the constructor and injects `__classPrivateFieldGet`-style helpers
 //! for `#private` members; and a `namespace`, an `import … = require(…)` or an `export =` has no
 //! JavaScript spelling at all — those are reported as errors rather than written out as syntax
-//! `es2abc` cannot parse.
+//! the back end cannot parse.
 
+#[cfg(test)]
 use oxc_ast::ast::{
     AccessorProperty, BindingPattern, Class, ClassElement, Declaration, Decorator,
     ExportDefaultDeclarationKind, Expression, FormalParameters, Function, ImportDeclaration,
@@ -45,17 +54,22 @@ use oxc_ast::ast::{
     PropertyDefinitionType, Statement, TSEnumDeclaration, TSEnumMemberName, TSModuleDeclaration,
     TSModuleDeclarationKind, TSNamespaceExportDeclaration, TSThisParameter, VariableDeclaration,
 };
+#[cfg(test)]
 use oxc_ast_visit::{walk, Visit};
+#[cfg(test)]
 use oxc_span::{GetSpan, Span};
+#[cfg(test)]
 use oxc_syntax::scope::ScopeFlags;
 
 /// The indentation this emit writes for the statements it synthesises. TypeScript's emitter prints
 /// four spaces, which is also the layout the lowering's printer uses.
+#[cfg(test)]
 const INDENT: &str = "    ";
 
 /// The modifiers that exist only in TypeScript's grammar. `static`, `async`, `get` and `set` are
 /// JavaScript and stay; these are erased wherever they sit in front of a declaration's key. The
 /// list is also what erases `declare`/`abstract` in front of a `class`.
+#[cfg(test)]
 const TS_MODIFIERS: &[&str] = &[
     "public",
     "private",
@@ -72,9 +86,11 @@ const TS_MODIFIERS: &[&str] = &[
 /// Emit the JavaScript TypeScript's own emit would produce for `text`.
 ///
 /// `text` is the lowering's output — the TypeScript the `.ts` half would have staged — and the
-/// answer is what `ets_assemble` writes to a `.js` file instead. An unparsable text, or a construct
-/// with no JavaScript spelling, is an error: the alternative is a `.js` file `es2abc` refuses to
-/// merge, which names neither the file nor the construct.
+/// answer is the text the reference stages as `.js`. Production no longer calls this (P5 settles
+/// the two arms on AIM); it is the oracle the pass is held to. An unparsable text, or a construct
+/// with no JavaScript spelling, is an error: the alternative is a `.js` file the back end refuses
+/// to merge, which names neither the file nor the construct.
+#[cfg(test)]
 pub(crate) fn emit_js(text: &str) -> Result<String, String> {
     let allocator = oxc_allocator::Allocator::default();
     let ret = oxc_parser::Parser::new(&allocator, text, oxc_span::SourceType::ts()).parse();
@@ -99,13 +115,15 @@ pub(crate) fn emit_js(text: &str) -> Result<String, String> {
     Ok(apply_edits(text, eraser.edits))
 }
 
-/// The JavaScript half of a lowering's tail.
+/// The JavaScript half of a lowering's tail — **the oracle**, not production (D11-4).
 ///
 /// One gate decides both of its steps, because the reference's `shouldEmitJs` decides both: a file
 /// it sends through `program.emit` has no `const enum` left (the declaration goes and the uses are
 /// already literals by then — [`crate::build::lower::enum_init::drop_const_enums`]) and no
 /// TypeScript left either. The branch that prints the tree back keeps the text exactly as the
-/// lowering wrote it.
+/// lowering wrote it. P5 (`aim::pass::js_half`) is what production runs now; this chain is what
+/// `js_half::tests::the_settled_file_is_the_lowering_of_the_emitted_text` holds it to.
+#[cfg(test)]
 pub(crate) fn js_half(source: &str, text: &str) -> Result<String, String> {
     if !crate::build::ets_transform::emits_js(source) {
         return Ok(text.to_string());
@@ -115,6 +133,7 @@ pub(crate) fn js_half(source: &str, text: &str) -> Result<String, String> {
 }
 
 /// One replacement over the source text: `[start, end)` becomes `replacement`.
+#[cfg(test)]
 struct Edit {
     start: usize,
     end: usize,
@@ -122,6 +141,7 @@ struct Edit {
 }
 
 /// The collector: a walk over the parsed text that records what the emit removes.
+#[cfg(test)]
 struct Eraser<'t> {
     text: &'t str,
     edits: Vec<Edit>,
@@ -132,6 +152,7 @@ struct Eraser<'t> {
     unsupported: Option<String>,
 }
 
+#[cfg(test)]
 impl<'t> Eraser<'t> {
     /// The text one span covers.
     fn slice(&self, span: Span) -> &'t str {
@@ -559,6 +580,7 @@ impl<'t> Eraser<'t> {
     }
 }
 
+#[cfg(test)]
 impl<'a, 't> Visit<'a> for Eraser<'t> {
     fn visit_statement(&mut self, statement: &Statement<'a>) {
         match statement {
@@ -902,6 +924,7 @@ impl<'a, 't> Visit<'a> for Eraser<'t> {
 
 /// The offset after a node's decorators: a decorator's argument list can hold any expression,
 /// including the words [`TS_MODIFIERS`] names, so the modifier scan starts behind the last one.
+#[cfg(test)]
 fn decorators_end(decorators: &[Decorator<'_>], fallback: usize) -> usize {
     decorators
         .last()
@@ -910,6 +933,7 @@ fn decorators_end(decorators: &[Decorator<'_>], fallback: usize) -> usize {
 }
 
 /// The identifier a binding pattern binds, when it binds a single name.
+#[cfg(test)]
 fn binding_name(pattern: &BindingPattern<'_>) -> Option<String> {
     match &pattern.kind {
         oxc_ast::ast::BindingPatternKind::BindingIdentifier(identifier) => {
@@ -929,6 +953,7 @@ fn binding_name(pattern: &BindingPattern<'_>) -> Option<String> {
 }
 
 /// Whether a statement is a bare `super(...)` call, the first thing a derived constructor writes.
+#[cfg(test)]
 fn is_super_call(statement: &Statement<'_>) -> bool {
     let Statement::ExpressionStatement(statement) = statement else {
         return false;
@@ -941,6 +966,7 @@ fn is_super_call(statement: &Statement<'_>) -> bool {
 
 /// Whether an initializer writes a string, which is an enum member without a reverse mapping:
 /// TypeScript's emit writes `E["A"] = "a";` for it and the numeric pair otherwise.
+#[cfg(test)]
 fn is_string_shaped(expression: &Expression<'_>) -> bool {
     match expression {
         Expression::StringLiteral(_) => true,
@@ -950,6 +976,7 @@ fn is_string_shaped(expression: &Expression<'_>) -> bool {
 }
 
 /// The number a literal initializer writes, for the implicit value of the member after it.
+#[cfg(test)]
 fn numeric_value(expression: &Expression<'_>) -> Option<f64> {
     match expression {
         Expression::NumericLiteral(literal) => Some(literal.value),
@@ -965,6 +992,7 @@ fn numeric_value(expression: &Expression<'_>) -> Option<f64> {
 }
 
 /// How the emit writes a member value that TypeScript computed for it.
+#[cfg(test)]
 fn format_number(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         format!("{}", value as i64)
@@ -974,6 +1002,7 @@ fn format_number(value: f64) -> String {
 }
 
 /// The property key an enum member is written under, quoted the way the emit writes it.
+#[cfg(test)]
 fn key_literal(key: &str) -> String {
     let mut out = String::with_capacity(key.len() + 2);
     out.push('"');
@@ -988,12 +1017,14 @@ fn key_literal(key: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn is_ident_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
 }
 
 /// Apply the edits, dropping the ones an earlier edit already covers: a statement erased whole
 /// covers every annotation inside it.
+#[cfg(test)]
 fn apply_edits(text: &str, mut edits: Vec<Edit>) -> String {
     edits.sort_by(|left, right| {
         left.start

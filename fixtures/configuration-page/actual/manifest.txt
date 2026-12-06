@@ -5,4 +5,5 @@ resources.index
 modules.abc
 sourceMaps.map
 diagnostics.txt
+verdict.txt
 Index.ts

@@ -605,8 +605,8 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
             "compileEntries": compile_entries,
             "updateVersionInfo": {},
         });
-        // The path is handed to es2abc below; a failed write there would compile against a
-        // missing context file, so the failure has to surface here.
+        // The path is the package context the staged sources name; a failed write would leave
+        // the package without its context file, so the failure has to surface here.
         std::fs::write(
             &context,
             serde_json::to_string(&wrapped).map_err(|e| e.to_string())?,
@@ -616,7 +616,9 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     }
     // Third-party packages the app declares; their records are part of the same abc.
     let packages = crate::build::deps::npm::discover(&app_config, project_dir)?;
-    let es2abc = crate::build::ets_assemble::sdk_es2abc()?;
+    // No `es2abc` launcher is resolved: the staged tree is written into the package's abc by the
+    // in-tree `aim2abc` writer (`ets_assemble::assemble_packages` -> `program_emit`), so the
+    // external SDK binary is not part of the product path any more (X3).
     let kit_configs = crate::build::ets_assemble::sdk_kit_configs()?;
     let ts_root = std::env::temp_dir().join(format!("hvolt-ets-{}", std::process::id()));
     // The staging tree always starts empty. The process id is reused, so a directory left by an
@@ -676,10 +678,13 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
                 build_version: (!app_config.app.build_version.is_empty())
                     .then_some(app_config.app.build_version.as_str()),
                 kit_configs_dir: &kit_configs,
-                es2abc: &es2abc,
                 compile_context_info: None,
                 packages: &packages,
-                target_api_version: app_config.app.target_api_version(),
+                // hvolt targets the compile pin's plain level floored at API26 (user ruling
+                // 2026-12-04: hvolt tracks API26+ only; earlier pins keep compatibility).
+                // es2abc's codegen gates read this int untruncated; GetVersionByApi maps its
+                // uint8 narrowing to the bc version (26 -> 24.0.0.0).
+                target_api_version: app_config.app.compiler_target_api_version(),
                 debug: true,
             },
         )

@@ -46,6 +46,8 @@ class BuilderArrowCall extends ViewPU {
 		this.observeComponentCreation2((elmtId, isInitialRender) => {
 			Column.create();
 		}, Column);
+		// 1 a statement-level call at the top of build()
+		this.itemEnd.bind(this)('top');
 		this.observeComponentCreation2((elmtId, isInitialRender) => {
 			List.create();
 		}, List);
@@ -66,7 +68,8 @@ class BuilderArrowCall extends ViewPU {
 						ListItem.create(deepRenderFunction, true);
 						ListItem.swipeAction({ end: {
 							builder: () => {
-								this.itemEnd.bind(this)(item);
+								// 2 a statement-level call inside an inline arrow
+								this.itemEnd(item);
 							},
 							actionAreaDistance: 56
 						} });

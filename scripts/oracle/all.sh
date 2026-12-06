@@ -1,14 +1,24 @@
 #!/bin/bash
 # Regenerate every fixture's golden (hvigor) and actual (hvolt), then compare them.
 #
+# The verdict is the artifact comparison (abc level; D11-6c-2 / C5=A). A fixture whose
+# reference emitted no page has no `golden.ts` and is filed under `DIAG`, as before.
+#
 # Usage: scripts/oracle/all.sh [fixture ...]
 
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
+# Scratch lives inside the repository, never under /tmp: /tmp sits on the container overlay and
+# 308,871 leftover hvolt-* directories from these scripts took it to 99%. Set here so every child
+# process (hvolt, cargo, mktemp) inherits it. HVOLT_TMP_ROOT overrides when a caller wants its own.
+: "${HVOLT_TMP_ROOT:=$ROOT/.scratch/tmp}"
+mkdir -p "$HVOLT_TMP_ROOT"
+export TMPDIR="$HVOLT_TMP_ROOT"
+
 # Where the hvolt side of each comparison lands. Two oracles can run at once (concurrent agents,
-# or a `verify.sh` next to a hand-run `all.sh`), and they must not share a fixture's `actual.ts`:
-# one would read the other's output, or a half-written file. Each run therefore gets its own
+# or a `verify.sh` next to a hand-run `all.sh`), and they must not share a fixture's `actual/`
+# tree: one would read the other's output, or a half-written file. Each run therefore gets its own
 # directory, and the comparison addresses a *view* of the fixture built inside it — the golden
 # side is linked in (shared and read-only), the actual side is this run's alone.
 #
@@ -16,8 +26,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # artifact comparison; when nobody passes one, this script makes its own and removes it on exit.
 RUN_ROOT="${ORACLE_RUN_ROOT:-}"
 if [ -z "$RUN_ROOT" ]; then
-  RUN_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/oracle-runs-XXXXXX")"
-  trap 'rm -rf "${RUN_ROOT:?}"' EXIT
+  RUN_ROOT="$(mktemp -d "${HVOLT_TMP_ROOT}/oracle-runs-XXXXXX")"
 fi
 export RUN_ROOT
 
@@ -95,6 +104,18 @@ for name in "${FIXTURES[@]}"; do
   fi
 done
 
+# The fixture walkers skip directory symlinks, so the self-referential links hvigor leaves
+# beside a fixture it built (`project/project`, `golden/golden`) no longer recurse into the
+# judged corpus: a run reads the same 1381 files whether the links are there or not, and no
+# tracked asset has to be removed for the duration of a run. `run-hvigor.sh` still sweeps its
+# own harvest (untracked links removed, tracked ones restored from HEAD) -- that is the only
+# place a run can rewrite a tracked link.
+cleanup() {
+  [ -n "${RUN_ROOT:-}" ] && [ -z "${ORACLE_RUN_ROOT:-}" ] && rm -rf "${RUN_ROOT:?}"
+  return 0
+}
+trap cleanup EXIT
+
 # The comparison half is what actually dominated the wall time: one `hvolt` process and one
 # `node` process per fixture, mostly process startup rather than work. Each fixture stages its
 # own tree under its own directory, so they run concurrently.
@@ -107,8 +128,9 @@ check_one() {
   fi
   local run="$RUN_ROOT/$name"
   mkdir -p "$run"
-  # `compare.js` addresses both sides by fixed names inside one directory, so the run directory
-  # is a view of the fixture: golden linked (shared, never written), actual belonging to this run.
+  # `compare-artifacts.py` addresses both sides by fixed names inside one directory, and the
+  # `DIAG` bucket keys on the fixture's own `golden.ts`, so the run directory is a view of the
+  # fixture: golden linked (shared, never written), actual belonging to this run.
   ln -sf "$fixture/golden" "$run/golden"
   ln -sf "$fixture/golden.ts" "$run/golden.ts"
   # `compare-artifacts.py` resolves the source names in `sourceMaps.map` under
@@ -129,21 +151,27 @@ check_one() {
     echo "ACTUAL FAIL $name"
     return 1
   }
-  # A fixture whose reference stopped at the diagnostic has no `golden.ts`: `compare.js`
-  # fingerprints the reference's emitted page, and reading a file that was never emitted threw
-  # ENOENT, which produced neither PASS nor FAIL and left the fixture silently uncounted.
-  # Its verdict is the diagnostics one (`compare-artifacts.py`), so name the bucket instead.
+  # A fixture whose reference stopped at the diagnostic has no `golden.ts`: the reference never
+  # emitted a page, so there is nothing for the artifact comparison to judge beyond the
+  # diagnostics bucket it is filed in.
   if [ ! -f "$fixture/golden.ts" ]; then
     printf 'DIAG %s\n' "$fixture"
     return 0
   fi
-  # The verdict is `compare.js`'s; the only thing rewritten here is the directory it names, so a
-  # failure still points at the fixture rather than at this run's temporary tree.
+  # D11-6c-2 / C5=A: the verdict is the **artifact comparison**, not the retired text-AST
+  # comparison (`compare.js`). `compare-artifacts.py` is the judgement the whole oracle has been
+  # reporting beside the AST verdict since 554/0: it compares `modules.abc` through
+  # `ark_disasm` (ids and metadata normalised), the resource index byte for byte, the manifests
+  # field by field, and `sourceMaps.map` by its claims -- i.e. it compares the product, which is
+  # what the reference's `.ts` could only stand in for. `golden/` and `fixtures/` are unchanged:
+  # this is a measuring-tool change, recorded in `D11-6C2-WRITE-STOP.md`.
   local report
-  if report="$(node "$ROOT/scripts/oracle/compare.js" "$run" 2>&1)"; then
-    printf '%s\n' "$report" | sed "s|$run|$fixture|g"
+  if report="$(python3 "$ROOT/scripts/oracle/compare-artifacts.py" "$run" 2>&1)" \
+     && printf '%s\n' "$report" | grep -q '^SAME '; then
+    printf 'PASS %s\n' "$fixture"
     return 0
   fi
+  printf 'FAIL %s\n' "$fixture"
   printf '%s\n' "$report" | sed "s|$run|$fixture|g" >&2
   return 1
 }

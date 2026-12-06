@@ -12,6 +12,13 @@ set -uo pipefail
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-3}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Scratch lives inside the repository, never under /tmp: /tmp sits on the container overlay and
+# 308,871 leftover hvolt-* directories from these scripts took it to 99%. Set here so every child
+# process (hvolt, cargo, mktemp) inherits it. HVOLT_TMP_ROOT overrides when a caller wants its own.
+: "${HVOLT_TMP_ROOT:=$ROOT/.scratch/tmp}"
+mkdir -p "$HVOLT_TMP_ROOT"
+export TMPDIR="$HVOLT_TMP_ROOT"
 # 仓库内的 `.cargo-home` 只有在解析得开时才用于离线构建；它可能只下载了部分
 # crate（实测：`fluent-uri v0.4.1` 缺失时 clippy 报成一条编译错误）。用离线
 # `cargo metadata` 判它能不能用，不能就用调用者自己的 `~/.cargo`。
@@ -23,8 +30,9 @@ fi
 cd "$ROOT"
 
 # The container ships its toolchain under `/opt/software/<name>/bin` (`software.env` names the
-# same tools at `/srv/software`, the host-side mount). `compare.js` needs `node`; without it the
-# oracle stage can only report that it could not judge anything.
+# same tools at `/srv/software`, the host-side mount). The oracle verdict is
+# `compare-artifacts.py` (python3, D11-6c-2 / C5=A); the retired `compare.js` was the only stage
+# that needed `node`.
 if [ -d /opt/software ]; then
   for dir in /opt/software/*/bin; do
     [ -d "$dir" ] && PATH="$PATH:$dir"
@@ -58,7 +66,7 @@ esac
 # 所以这一编译不是零成本；但依赖已被 test/clippy 编过，只有本 crate 的二进制要重新 codegen，
 # 比整棵树冷编小一个量级。实测这个证明：`src/build/stage/ets_checker.rs` 写于 16:50:53，
 # 同一分钟 16:51:04 就出现了新的 `target/debug/hvolt`。
-build_log="$(mktemp "${TMPDIR:-/tmp}/verify-build.XXXXXX")"
+build_log="$(mktemp "${HVOLT_TMP_ROOT}/verify-build.XXXXXX")"
 built=1
 if cargo build --offline > "$build_log" 2>&1; then
   say "build" "ok"
@@ -87,42 +95,35 @@ oracle_args=()
 # GNU agree). With a `.log` suffix it created the literal name instead, so a second concurrent
 # run died on `File exists`, left `oracle_log` empty, and this script went on to print
 # `oracle  passed,  failed` with both counts blank.
-oracle_log="$(mktemp "${TMPDIR:-/tmp}/verify-oracle.XXXXXX")"
+oracle_log="$(mktemp "${HVOLT_TMP_ROOT}/verify-oracle.XXXXXX")"
 # `all.sh` puts each fixture's hvolt side in a per-run directory, so two oracles cannot read each
-# other's `actual.ts`. This script owns that root because the artifact pass below looks at the
+# other's `actual/` tree. This script owns that root because the artifact pass below looks at the
 # same directories once the oracle has finished.
-ORACLE_RUN_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/verify-runs-XXXXXX")"
+ORACLE_RUN_ROOT="$(mktemp -d "${HVOLT_TMP_ROOT}/verify-runs-XXXXXX")"
 export ORACLE_RUN_ROOT
-# `compare.js` is what decides a fixture, and it needs `node`. Without it every fixture falls
-# through to a stderr line that is neither `PASS` nor `FAIL`, which used to print as
-# `0 passed, 0 failed` — a green-looking line for a stage that never judged anything.
-# `all.sh` still runs without `node`: the hvolt side of every fixture is what the artifact pass
-# below compares, and that half does not need it. Only the verdict is unavailable.
+# `compare-artifacts.py` is what decides a fixture (abc level since D11-6c-2); it needs no
+# `node`. Every fixture still produces either a `PASS`/`FAIL` line or one of the buckets below.
 bash scripts/oracle/all.sh "${oracle_args[@]+${oracle_args[@]}}" > "$oracle_log" 2>&1
-if command -v node >/dev/null 2>&1; then
-  passed="$(grep -c '^PASS' "$oracle_log")"
-  failed="$(grep -c '^FAIL' "$oracle_log")"
-  # A fixture whose golden is missing is rebuilt by hvigor before it is compared. That step can
-  # only run where `hvigorw` exists; anywhere else it prints `GOLDEN FAIL` and the fixture is
-  # never judged — counting only `^FAIL` reported those as green (`139 GOLDEN FAIL` next to
-  # `0 failed`).
-  unbuilt="$(grep -c '^GOLDEN FAIL' "$oracle_log")"
-  # `ACTUAL FAIL` is a fixture whose hvolt side produced nothing to compare. It was never
-  # counted, so a build failure in the compiler under test looked like a clean run.
-  noactual="$(grep -c '^ACTUAL FAIL' "$oracle_log")"
-  say "oracle" "$passed passed, $failed failed, $unbuilt not compared, $noactual without actual"
-  if [ "$failed" != "0" ] || [ "$unbuilt" != "0" ] || [ "$noactual" != "0" ]; then
-    grep -E '^(FAIL|GOLDEN FAIL|ACTUAL FAIL)' "$oracle_log" | head -8
-    fail=1
-  fi
-else
-  say "oracle" "unavailable (node not found)"
+passed="$(grep -c '^PASS' "$oracle_log")"
+failed="$(grep -c '^FAIL' "$oracle_log")"
+# A fixture whose golden is missing is rebuilt by hvigor before it is compared. That step can
+# only run where `hvigorw` exists; anywhere else it prints `GOLDEN FAIL` and the fixture is
+# never judged — counting only `^FAIL` reported those as green (`139 GOLDEN FAIL` next to
+# `0 failed`).
+unbuilt="$(grep -c '^GOLDEN FAIL' "$oracle_log")"
+# `ACTUAL FAIL` is a fixture whose hvolt side produced nothing to compare. It was never
+# counted, so a build failure in the compiler under test looked like a clean run.
+noactual="$(grep -c '^ACTUAL FAIL' "$oracle_log")"
+say "oracle" "$passed passed, $failed failed, $unbuilt not compared, $noactual without actual"
+if [ "$failed" != "0" ] || [ "$unbuilt" != "0" ] || [ "$noactual" != "0" ]; then
+  grep -E '^(FAIL|GOLDEN FAIL|ACTUAL FAIL)' "$oracle_log" | head -8
   fail=1
 fi
 rm -f "$oracle_log"
 
-# The artifact comparison is a separate judgement from the AST one: it looks at the packed
-# modules.abc records, so it can disagree while every `.ts` matches. It exits non-zero on any
+# The artifact comparison is the same judgement the oracle verdict uses (abc level since
+# D11-6c-2), run over every fixture that has a project rather than only the page-producing 171.
+# It exits non-zero on any
 # difference, which is what decides the count.
 #
 # One `python3` process per fixture dominated this stage, so the checks run concurrently and

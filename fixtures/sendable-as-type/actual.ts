@@ -2,7 +2,10 @@ if (!('finalizeConstruction' in ViewPU.prototype)) {
 	Reflect.set(ViewPU.prototype, 'finalizeConstruction', () => {});
 }
 interface BatchProbe43_Params {}
-class SharedBox { constructor() { "use sendable"; }
+class SharedBox {
+	constructor() {
+		'use sendable';
+	}
 	value: number = 0;
 }
 function take(box: Sendable): number {

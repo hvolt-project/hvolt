@@ -2,16 +2,16 @@ if (!('finalizeConstruction' in ViewPU.prototype)) {
 	Reflect.set(ViewPU.prototype, 'finalizeConstruction', () => {});
 }
 interface BatchProbe87_Params {}
-class Box<T> {
+class Box {
 	value: T | null = null;
 	set(next: T): void {
 		this.value = next;
 	}
 }
 function read(): number {
-    const box = new Box<number>();
-    box.set(1);
-    return 1;
+	const box = new Box<number>();
+	box.set(1);
+	return 1;
 }
 class BatchProbe87 extends ViewPU {
 	constructor(parent, params, __localStorage, elmtId = -1, paramsLambda = undefined, extraInfo) {

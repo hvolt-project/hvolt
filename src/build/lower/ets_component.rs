@@ -26,21 +26,33 @@
 //
 // A file may declare both; each struct picks its own base class.
 
+// The masking-pass reader's inputs: a `syntax` build reads components off the typed tree and
+// keeps this whole chain for the mask arm and the C4 gates only (see
+// `read_component_file_fallback`).
+#[cfg(any(not(feature = "syntax"), test))]
 use oxc_allocator::Allocator;
+#[cfg(any(not(feature = "syntax"), test))]
 use oxc_ast::ast::{ClassElement, PropertyKey, Statement};
+#[cfg(any(not(feature = "syntax"), test))]
 use oxc_parser::Parser;
+#[cfg(any(not(feature = "syntax"), test))]
 use oxc_span::{GetSpan, SourceType};
 
+#[cfg(any(not(feature = "syntax"), test))]
 use crate::build::compile::ets_source_map::SourcePosition;
+#[cfg(any(not(feature = "syntax"), test))]
 use crate::build::ets_compile::preprocess;
 use crate::build::stage::process_component_class::{
     context_stack_header, emit_class, emit_params, file_facts, reusable_v2_reflect_function,
 };
 use crate::build::stage::utils::protocol_for;
+#[cfg(any(not(feature = "syntax"), test))]
 use crate::build::stage::utils::{
     class_decorator_start, decorator_name, is_import_stmt, strip_leading_decorators,
-    struct_builder_names, struct_method_names, take_with_comments, ComponentFile, ComponentInfo,
-    FieldInfo, Protocol, StructBuilderMethod, V1_PROTOCOL, V2_DECORATORS,
+    struct_builder_names, struct_method_names, take_with_comments, FieldInfo, StructBuilderMethod,
+};
+use crate::build::stage::utils::{
+    ComponentFile, ComponentInfo, Protocol, V1_PROTOCOL, V2_DECORATORS,
 };
 
 pub(crate) fn parse_components(
@@ -54,6 +66,506 @@ pub(crate) fn read_component_file(
     source: &str,
     project_builders: &[String],
 ) -> Result<ComponentFile, String> {
+    // P7-A (2026-12-05): with `syntax` on (the default) the typed tree is the only production
+    // reading of a component file. The whole file comes off one typed parse (P4 batch 6): the six
+    // declaration tables, the member payloads as source ranges, the component facts and the
+    // positions. Batch 7 answers the two text rewrites on the tree as well, so neither
+    // `preprocess` nor `rewrite_builders_with_shifts` is called from this path.
+    //
+    // A build without the feature is the retired mask arm (kept for the oracle's comparison and
+    // X2's baseline), where `read_component_file_fallback` is the masking pass.
+    #[cfg(feature = "syntax")]
+    if let Some(file) = typed_file::read(source, project_builders) {
+        return Ok(file);
+    }
+    read_component_file_fallback(source, project_builders)
+}
+
+/// The masking pass's answer — the **mask arm's** production reading (a build without `syntax`)
+/// and, inside a `syntax` build, the oracle the C4 gates hold the typed reader against
+/// (`read_component_file_masked`). The corpus never reaches it from the typed path (measured:
+/// 1759 of 1759 `.ets` read, 0 refusals — `ets2aim::typed_gate`).
+#[cfg(any(not(feature = "syntax"), test))]
+fn read_component_file_fallback(
+    source: &str,
+    project_builders: &[String],
+) -> Result<ComponentFile, String> {
+    let masked = crate::build::ets::mask::mask_builder_decorators_with_locals(source);
+    read_component_file_inner(source, project_builders, masked, &[])
+}
+
+/// In a `syntax` build (the default) a file the typed reader refuses is an error, not a silent
+/// downgrade: answering it with the masking pass would put two readers on the production path
+/// without the gate that holds them equal.
+#[cfg(all(feature = "syntax", not(test)))]
+fn read_component_file_fallback(
+    source: &str,
+    _project_builders: &[String],
+) -> Result<ComponentFile, String> {
+    Err(format!(
+        "the typed reader refused this `.ets` file ({} bytes); the masked reading is the mask arm's, not the default build's",
+        source.len()
+    ))
+}
+
+/// `stateObjectCollection` (`process_component_member.js`): a Set of member names filled as
+/// structs are processed and never cleared, so a name that is object-typed in one struct is read
+/// through `ObservedObject.GetRawObject` wherever it appears afterwards — even in a struct that
+/// declares it `string` (measured: clashbox `entry/components/Common/Common.ets`, where
+/// `Nothing`'s `@State name: Resource` is what makes `skipRowList`'s `@State name: string` read
+/// wrap). The reference's set spans the whole compilation; hvolt lowers one file at a time, so
+/// the approximation is this file's structs in declaration order — a name registered by a later
+/// struct is not seen, and a name registered only in another file is not seen either (known gap).
+pub(crate) fn accumulate_object_members(
+    components: &[ComponentInfo],
+    local: &mut crate::build::stage::process_component_class::FileFacts,
+) {
+    let mut accumulated: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut ordered: Vec<&ComponentInfo> = components.iter().collect();
+    ordered.sort_by_key(|component| component.declaration_offset);
+    for component in ordered {
+        accumulated.extend(
+            crate::build::stage::process_component_build::own_object_members(component, local),
+        );
+        local
+            .object_members
+            .insert(component.declaration_offset, accumulated.clone());
+    }
+}
+
+/// Attach every struct's typed `build()` reading for `emit_initial_render` (P4 batch 4).
+///
+/// The reading runs once per file: `typed_ui::build_bodies_with` parses the source with the
+/// grammar and applies the two body rewrites on the tree, each struct under its own
+/// `stateObjectCollection` and `builderLikeCollection` ([`typed_ui::read_context`]).
+///
+/// A body is matched to its struct by **declaration offset**, not by name: an anonymous
+/// `struct` (`fixtures/struct-unnamed`) has no name to key a table by, and the two readers
+/// already identify a declaration by where it starts.
+#[cfg(feature = "syntax")]
+fn attach_typed_bodies(
+    source: &str,
+    mut file: ComponentFile,
+    local: &crate::build::stage::process_component_class::FileFacts,
+) -> ComponentFile {
+    use crate::build::stage::process_component_build::typed_ui;
+    let contexts: std::collections::BTreeMap<usize, typed_ui::ReadCtx> = file
+        .components
+        .iter()
+        .map(|component| {
+            (
+                component.declaration_offset,
+                typed_ui::read_context(component, local),
+            )
+        })
+        .collect();
+    let mut bodies = typed_ui::build_bodies_with(source, &contexts);
+    for component in &mut file.components {
+        let Some(index) = bodies
+            .iter()
+            .position(|build| build.offset == component.declaration_offset)
+        else {
+            continue;
+        };
+        let build = bodies.swap_remove(index);
+        component.typed_render = Some(crate::build::stage::utils::TypedRender {
+            items: build.items,
+            builders: build.builders,
+        });
+    }
+    file
+}
+
+/// Read a file the way the **masked** reader does, for the C4 gates that hold the typed reader
+/// against it. Test-only: the production entry [`read_component_file`] takes this path only with
+/// the `syntax` feature off (or when the grammar refuses the file).
+#[cfg(all(test, feature = "syntax"))]
+pub(crate) fn read_component_file_masked(source: &str) -> Result<ComponentFile, String> {
+    let masked = crate::build::ets::mask::mask_builder_decorators_with_locals(source);
+    read_component_file_inner(source, &[], masked, &[])
+}
+
+/// Read a file and attach each struct's typed `build()` reading — the `ComponentFile`
+/// `expand_component_file_with` emits from. Test-only convenience for the C4 gates.
+#[cfg(all(test, feature = "syntax"))]
+pub(crate) fn read_component_file_typed(source: &str) -> Result<ComponentFile, String> {
+    let Some(file) = typed_file::read(source, &[]) else {
+        return Err("the typed reader refused the file".to_string());
+    };
+    let mut local = file_facts(source);
+    accumulate_object_members(&file.components, &mut local);
+    Ok(attach_typed_bodies(source, file, &local))
+}
+
+/// One component declaration's identifying facts, as the typed tree answers them (P4 step 2).
+///
+/// A plain struct, not a type inside [`typed_tables`], because the reader below takes it with
+/// the `syntax` feature off as an empty slice: the default build keeps reading the five fields
+/// off the decorators its `oxc` parse reports.
+#[allow(dead_code)] // built only under `syntax`; read by both builds
+pub(crate) struct TypedComponentFacts {
+    name: String,
+    /// Where the declaration starts, in **source** coordinates, decorators included.
+    /// [`prepared_offset`] translates it into the masked text's coordinate where it is read.
+    declaration_offset: usize,
+    is_entry: bool,
+    is_dialog: bool,
+    is_v2: bool,
+    is_reusable: bool,
+}
+
+/// The typed-tree reading of the tables the masking pass answers (P4 step 3), and of the five
+/// fields a component declaration is identified by (P4 step 2).
+///
+/// `mask_builder_decorators_with_locals` answers two things at once: the text a TypeScript
+/// parser can read, and six tables describing what it blanked. Only the tables are read here,
+/// off the facade:
+///
+/// | table | facade answer |
+/// |---|---|
+/// | `builders` — top-level `@Builder` / `@LocalBuilder` function names | `Entry::decorators` |
+/// | `locals` — struct-level `@Builder` / `@LocalBuilder` method names | `Entry::members` + `Member::decorators` |
+/// | `extends` — `@Extend(Comp) function name(params) { .attr(…) }` | last decorator + `StatementShape::ExtendAttribute` |
+/// | `styles` — `@Styles` declarations, top-level and member | same |
+/// | `animatable_extends` — `@AnimatableExtend(Comp) function name(…)` | `Entry::decorators` |
+///
+/// A component declaration is answered too (`ItemKind::Component`): its decorator names decide
+/// `is_entry` / `is_dialog` / `is_v2` / `is_reusable`, and the first decorator's byte starts
+/// `declaration_offset`.
+///
+/// **What stays on the masking pass**: the text itself. The body strings this module does not
+/// answer (`build_body`, a method's text, a `@Builder` function body) are parsed downstream by
+/// `process_component_build::parse` with `oxc`, and that reader's contract is the masked text —
+/// a child block written as a trailing arrow callback, `@Concurrent` erased, `Context.animateTo`
+/// rewritten, `struct` spelled `class`. Replacing that reader is `process_component_build`'s
+/// rewrite, not this file's; here the mask's text is taken and its tables are not.
+///
+/// The masking pass reads a declaration decorator only when it is the **last** one in the run
+/// (`tokens.get(after).is_some_and(|t| t.is_punct('@'))` skips an `@Extend` that has another
+/// decorator after it), so this reader does the same; `fixtures/extend-animatable-conflict`
+/// (`@Extend(Text)` then `@AnimatableExtend(Text)`) is what pins which decorator wins.
+#[cfg(feature = "syntax")]
+pub(crate) mod typed_tables {
+    use crate::build::ets::{ExtendFn, StyleFn};
+    use crate::syntax::ast::{
+        BuilderAttribute, Decorator, ItemKind, Items, StatementShape, SyntaxTree,
+    };
+    use crate::syntax::query::decl::Declarations;
+
+    /// The six tables, in the shape `Masked` carries them, plus the component facts.
+    pub(crate) struct Tables {
+        pub(crate) builders: Vec<String>,
+        pub(crate) locals: Vec<String>,
+        pub(crate) extends: Vec<ExtendFn>,
+        pub(crate) styles: Vec<StyleFn>,
+        pub(crate) animatable_extends: Vec<(String, String)>,
+        pub(crate) components: Vec<super::TypedComponentFacts>,
+    }
+
+    /// Read every table (and the components' facts) off `source`.
+    ///
+    /// `None` for a file the grammar cannot read or had to recover: the caller then keeps the
+    /// masking pass's tables, the same way it already refuses a file the masked parse rejects.
+    pub(crate) fn read(source: &str) -> Option<Tables> {
+        let tree = SyntaxTree::parse(source).ok()?;
+        if !tree.errors().is_empty() {
+            return None;
+        }
+        let mut tables = Tables {
+            builders: Vec::new(),
+            locals: Vec::new(),
+            extends: Vec::new(),
+            styles: Vec::new(),
+            animatable_extends: Vec::new(),
+            components: Vec::new(),
+        };
+        for entry in Declarations::of(&tree).entries() {
+            let decorators: Vec<Decorator> = entry.decorators().collect();
+            let names: Vec<String> = decorators.iter().filter_map(Decorator::name).collect();
+            let kind = entry.kind();
+
+            // The masked reader walks the parsed program's **top-level** statements, so a
+            // declaration nested in a namespace or a block is not a component it reports.
+            if kind == ItemKind::Component && entry.depth() == 0 {
+                let start = decorators
+                    .first()
+                    .map_or_else(|| entry.item().start(), Decorator::start);
+                tables.components.push(super::TypedComponentFacts {
+                    name: entry.name().unwrap_or_default().to_string(),
+                    declaration_offset: start,
+                    is_entry: names.iter().any(|name| name == "Entry"),
+                    is_dialog: names.iter().any(|name| name == "CustomDialog"),
+                    is_v2: names
+                        .iter()
+                        .any(|name| super::V2_DECORATORS.contains(&name.as_str())),
+                    is_reusable: names.iter().any(|name| name == "Reusable"),
+                });
+            }
+
+            // A `@Builder` / `@LocalBuilder` **function** is a child-block-taking name. The
+            // masking pass names it from any decorator in the run (it never decides the
+            // declaration's shape), so this walks the whole run too.
+            if matches!(kind, ItemKind::Function | ItemKind::ArktsFunction) {
+                for name in &names {
+                    if name == "Builder" || name == "LocalBuilder" {
+                        if let Some(declared) = entry.name() {
+                            push_unique(&mut tables.builders, declared);
+                        }
+                    }
+                }
+            }
+
+            // The declaration decorator, only when it is the last one in the run.
+            if let Some(last) = decorators.last() {
+                let declared = last.name().unwrap_or_default();
+                let from = last.span().1;
+                let component = last
+                    .arguments()
+                    .first()
+                    .map(|argument| argument.text())
+                    .unwrap_or_default();
+                let callable = matches!(kind, ItemKind::Function | ItemKind::ArktsFunction);
+                match declared.as_str() {
+                    "Extend" | "Styles" if callable => {
+                        if let Some(name) = entry.name() {
+                            let body = chain(source, entry.declaration().block_items());
+                            let params = params_text(source, from, entry.item().span().1);
+                            if declared == "Extend" {
+                                tables.extends.push(ExtendFn {
+                                    name: name.to_string(),
+                                    comp: component,
+                                    params_text: params,
+                                    body,
+                                    order: last.start(),
+                                    source_order: last.start(),
+                                });
+                            } else {
+                                // A top-level `@Styles function` is visible to every component
+                                // in the file and is recorded with no parameter text even when
+                                // it writes one (the masking pass hard-codes the empty string).
+                                tables.styles.push(StyleFn {
+                                    comp: String::new(),
+                                    name: name.to_string(),
+                                    body,
+                                    params_text: String::new(),
+                                    order: last.start(),
+                                });
+                            }
+                        }
+                    }
+                    "AnimatableExtend" if callable && !component.is_empty() => {
+                        if let Some(name) = entry.name() {
+                            let declared = (component, name.to_string());
+                            if !tables
+                                .animatable_extends
+                                .iter()
+                                .any(|existing| existing == &declared)
+                            {
+                                tables.animatable_extends.push(declared);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // The struct-level `@Builder` / `@LocalBuilder` methods (the mask's `locals`), and
+            // the member `@Extend` / `@Styles` declarations. A member is not an entry of its
+            // own, so it is read off the owner's member table here.
+            if !matches!(
+                kind,
+                ItemKind::Class | ItemKind::Struct | ItemKind::Component
+            ) {
+                continue;
+            }
+            let owner = entry.name().unwrap_or_default().to_string();
+            for member in entry.members() {
+                let decorators: Vec<Decorator> = member.decorators().collect();
+                let Some(name) = member.name() else {
+                    continue;
+                };
+                for decorator in &decorators {
+                    let Some(declared) = decorator.name() else {
+                        continue;
+                    };
+                    if declared != "Builder" && declared != "LocalBuilder" {
+                        continue;
+                    }
+                    // `struct_member_name` walks from the decorator to the declaration and
+                    // answers the first token that is neither a decorator nor a modifier; a
+                    // comment line between the two is a token of its own, so the pass answers
+                    // nothing and the member never enters the table. Reproduced here: the
+                    // tables answer what today's path answers.
+                    if named_after_decorator(source, decorator.span().1, member.span().0) {
+                        push_unique(&mut tables.locals, &name);
+                    }
+                }
+                let Some(last) = decorators.last() else {
+                    continue;
+                };
+                let declared = last.name().unwrap_or_default();
+                if !matches!(declared.as_str(), "Extend" | "Styles") {
+                    continue;
+                }
+                // `read_member`'s guards, on the declaration's own source range: the pass
+                // requires the member's name to follow the decorator immediately and the
+                // body's `{` to follow the parameter list immediately (`content(): void {}`
+                // writes a return type, and the pass then reads no declaration at all).
+                let Some(body) = member.block_body() else {
+                    continue;
+                };
+                let Some((params, brace)) = masked_member(source, last.span().1, member.span().1)
+                else {
+                    continue;
+                };
+                if brace != body.span().0 {
+                    continue;
+                }
+                let links = chain(source, body.items());
+                if declared == "Extend" {
+                    tables.extends.push(ExtendFn {
+                        name: name.clone(),
+                        comp: last
+                            .arguments()
+                            .first()
+                            .map(|argument| argument.text())
+                            .unwrap_or_default(),
+                        params_text: params,
+                        body: links,
+                        order: last.start(),
+                        source_order: last.start(),
+                    });
+                } else {
+                    tables.styles.push(StyleFn {
+                        comp: owner.clone(),
+                        name,
+                        body: links,
+                        params_text: params,
+                        order: last.start(),
+                    });
+                }
+            }
+        }
+        Some(tables)
+    }
+
+    /// The masking pass's **text** with the typed six tables in their place (P4 batch 3).
+    ///
+    /// The attribute chain a block writes, link by link: `.fontSize(20)` → `("fontSize", ["20"])`.
+    fn chain(source: &str, items: Items) -> Vec<(String, Vec<String>)> {
+        let mut chain = Vec::new();
+        for item in items {
+            let Some(StatementShape::ExtendAttribute(statement)) = item.statement_shape() else {
+                continue;
+            };
+            for attribute in statement.attributes() {
+                chain.push((attribute.name().to_string(), arguments(source, &attribute)));
+            }
+        }
+        chain
+    }
+
+    /// One link's argument texts, split the way the masking pass's `parse_attribute_chain`
+    /// splits them (top-level commas, trimmed, empty pieces dropped).
+    fn arguments(source: &str, attribute: &BuilderAttribute) -> Vec<String> {
+        let (start, end) = attribute.span();
+        let Some(offset) = source.get(start..end).and_then(|text| text.find('(')) else {
+            return Vec::new();
+        };
+        let open = start + offset;
+        let Some(close) = crate::build::lex::matching_delimiter(source, open) else {
+            return Vec::new();
+        };
+        crate::build::lex::split_top_level_commas(&source[open + 1..close])
+            .into_iter()
+            .map(|argument| argument.trim().to_string())
+            .filter(|argument| !argument.is_empty())
+            .collect()
+    }
+
+    /// The raw text between a declaration's parentheses (`size: number`), trimmed.
+    ///
+    /// `from` is the byte after the declaration's last decorator, so the decorator's own
+    /// argument list (`@Extend(Text)`) is not the one that is read.
+    fn params_text(source: &str, from: usize, to: usize) -> String {
+        let to = to.min(source.len());
+        let Some(prefix) = source.get(from..to) else {
+            return String::new();
+        };
+        let Some(offset) = prefix.find('(') else {
+            return String::new();
+        };
+        let open = from + offset;
+        let Some(close) = crate::build::lex::matching_delimiter(source, open) else {
+            return String::new();
+        };
+        if close > to {
+            return String::new();
+        }
+        source[open + 1..close].trim().to_string()
+    }
+
+    /// Whether the masking pass's token scan would reach the member's name: `read_member`
+    /// takes the very next token as the declaration's name, so a **comment** between the
+    /// decorator and the declaration makes it answer nothing.
+    fn named_after_decorator(source: &str, from: usize, to: usize) -> bool {
+        let Some(gap) = source.get(from..to) else {
+            return false;
+        };
+        !crate::build::lex::tokenize(gap)
+            .iter()
+            .any(|token| token.kind == crate::build::lex::Kind::Comment)
+    }
+
+    /// `read_member`'s two guards, on the declaration's source range: the first token after
+    /// the decorator is an identifier (the pass's name), and the first token after the
+    /// parameter list is the body's `{`. `content(): void {}` writes a return type there, and
+    /// the pass reads no declaration for it.
+    ///
+    /// Returns the parameter text and the body's `{` offset when the pass would read it.
+    fn masked_member(source: &str, from: usize, to: usize) -> Option<(String, usize)> {
+        let to = to.min(source.len());
+        let slice = source.get(from..to)?;
+        let mut tokens = crate::build::lex::tokenize(slice).into_iter();
+        let name = tokens.next()?;
+        if name.kind != crate::build::lex::Kind::Ident {
+            return None;
+        }
+        let open = tokens.find(|token| token.is_punct('('))?;
+        let close = crate::build::lex::matching_delimiter(source, from + open.start)?;
+        let rest = source.get(close + 1..to)?;
+        let brace = crate::build::lex::tokenize(rest).into_iter().next()?;
+        if !brace.is_punct('{') {
+            return None;
+        }
+        Some((
+            source[from + open.end..close].trim().to_string(),
+            close + 1 + brace.start,
+        ))
+    }
+
+    fn push_unique(names: &mut Vec<String>, name: &str) {
+        if !names.iter().any(|existing| existing == name) {
+            names.push(name.to_string());
+        }
+    }
+}
+
+/// The reader behind both bases.
+///
+/// `masked_file` supplies the text — the `oxc` parse, the body strings and every span a
+/// `ComponentInfo` carries index into it — and, without the `syntax` feature, its six tables.
+/// Under `syntax` the wrapper above replaces those six tables with the typed ones and passes
+/// the typed component facts; the text stays because the emitters downstream
+/// (`process_component_build::parse`) read the masked form. `facts` is empty in the default
+/// build, and the five fields then come from the decorators this parse reports.
+#[cfg(any(not(feature = "syntax"), test))]
+fn read_component_file_inner(
+    source: &str,
+    project_builders: &[String],
+    masked_file: crate::build::stage::process_ui_syntax::Masked,
+    facts: &[TypedComponentFacts],
+) -> Result<ComponentFile, String> {
     // The full preprocessing chain: mask @Builder/@Extend/@Styles decorators,
     // struct → class, then `Foo(args) { … }` → `Foo(args, () => { … })`. Only
     // with all three does oxc see parseable TypeScript (measured: asr Index.ets
@@ -65,7 +577,7 @@ pub(crate) fn read_component_file(
         mut extends,
         styles,
         animatable_extends,
-    } = crate::build::ets::mask::mask_builder_decorators_with_locals(source);
+    } = masked_file;
     for name in project_builders {
         if !builder_names.contains(name) {
             builder_names.push(name.clone());
@@ -572,12 +1084,12 @@ pub(crate) fn read_component_file(
                 Some(oxc_ast::ast::Argument::StringLiteral(s)) => (
                     Some(s.span().source_text(&prepared).trim().to_string()),
                     Some(s.value.to_string()),
-                    Some(s.span()),
+                    Some((s.span().start as usize, s.span().end as usize)),
                 ),
                 Some(arg) => (
                     Some(arg.span().source_text(&prepared).trim().to_string()),
                     None,
-                    Some(arg.span()),
+                    Some((arg.span().start as usize, arg.span().end as usize)),
                 ),
                 None => (None, None, None),
             };
@@ -732,19 +1244,46 @@ pub(crate) fn read_component_file(
             &prepared,
             &component_name,
         );
+        // P4 step 2: the five identifying fields come off the typed tree when it answered this
+        // file. `declaration_offset` is translated into the coordinate this parse reports in:
+        // the masked text grows before a declaration (`@AnimatableExtend` is replaced by the
+        // function it generates, a `@Concurrent` function gains a directive, a worker URL loses
+        // `.ts`), `preprocess` spells `struct` `class` (one byte shorter) and
+        // `rewrite_builders` inserts the child-block callback, while the typed offset is a
+        // source offset. `builder_names` and `locals` are the final tables the rewrite above
+        // used, so the measured shift is the one this text actually has.
+        let (is_entry, is_dialog, is_v2, is_reusable, declaration_offset) =
+            match facts.iter().find(|facts| facts.name == component_name) {
+                Some(facts) => (
+                    facts.is_entry,
+                    facts.is_dialog,
+                    facts.is_v2,
+                    facts.is_reusable,
+                    // Source coordinates on both sides now (P4 batch 6): the typed reader
+                    // reports the declaration's own byte and this reader parses the source.
+                    facts.declaration_offset,
+                ),
+                None => (
+                    decorators.iter().any(|d| d == "Entry"),
+                    decorators.iter().any(|d| d == "CustomDialog"),
+                    // The protocol is chosen per struct, not per file: a file may declare an
+                    // `@Component` helper next to a `@ComponentV2` page.
+                    decorators
+                        .iter()
+                        .any(|d| V2_DECORATORS.contains(&d.as_str())),
+                    decorators.iter().any(|d| d == "Reusable"),
+                    declaration_offset,
+                ),
+            };
         components.push(ComponentInfo {
             name: component_name,
             declaration,
             declaration_offset,
             build_position,
-            is_entry: decorators.iter().any(|d| d == "Entry"),
-            is_dialog: decorators.iter().any(|d| d == "CustomDialog"),
-            // The protocol is chosen per struct, not per file: a file may declare an
-            // `@Component` helper next to a `@ComponentV2` page.
-            is_v2: decorators
-                .iter()
-                .any(|d| V2_DECORATORS.contains(&d.as_str())),
-            is_reusable: decorators.iter().any(|d| d == "Reusable"),
+            is_entry,
+            is_dialog,
+            is_v2,
+            is_reusable,
             freeze_when_inactive,
             mem_opt_strategy,
             is_exported: lex_exported || matches!(statement, Statement::ExportNamedDeclaration(_)),
@@ -774,6 +1313,8 @@ pub(crate) fn read_component_file(
             struct_builder_methods,
             extends: extends.clone(),
             styles: visible_styles,
+            #[cfg(feature = "syntax")]
+            typed_render: None,
         });
     }
     // Statements written after the final struct (typically `export { A, B }`) were never
@@ -787,7 +1328,8 @@ pub(crate) fn read_component_file(
     if let Some(last) = components.last_mut() {
         last.top_level = top_level.clone();
     }
-    let value_used = crate::build::stage::process_import::value_used_names(&ret.program);
+    let value_used =
+        crate::build::stage::process_import::value_used_names_of(&prepared, &ret.program);
     Ok(ComponentFile {
         value_used,
         imports,
@@ -840,6 +1382,10 @@ pub fn expand_component_file_with(
             .unwrap_or_default();
         return expand_helper_file(&file, source, &kits, page_coordinate(opts).as_deref());
     }
+    let mut local = file_facts(source);
+    accumulate_object_members(&file.components, &mut local);
+    #[cfg(feature = "syntax")]
+    let file = attach_typed_bodies(source, file, &local);
     let components = &file.components;
     let comp = &components[0];
 
@@ -866,29 +1412,6 @@ pub fn expand_component_file_with(
     // `setLocalBuilderInFile` sets `hasLocalBuilderInFile` from the file's decorators, and
     // `process_ui_syntax.js` `processUISyntax` then unshifts `checkContextStack()` ahead of the
     // `_Params` interfaces, i.e. right after `checkFinalizeConstruction()`.
-    let mut local = file_facts(source);
-    // `stateObjectCollection` (`process_component_member.js`) is a Set of member names filled as
-    // structs are processed and never cleared, so a name that is object-typed in one struct is
-    // read through `ObservedObject.GetRawObject` wherever it appears afterwards — even in a
-    // struct that declares it `string` (measured: clashbox `entry/components/Common/Common.ets`,
-    // where `Nothing`'s `@State name: Resource` is what makes `skipRowList`'s
-    // `@State name: string` read wrap). The reference's set spans the whole compilation; hvolt
-    // lowers one file at a time, so the approximation is this file's structs in declaration
-    // order — a name registered by a later struct is not seen, and a name registered only in
-    // another file is not seen either (known gap).
-    {
-        let mut accumulated: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        let mut ordered: Vec<&ComponentInfo> = components.iter().collect();
-        ordered.sort_by_key(|component| component.declaration_offset);
-        for component in ordered {
-            accumulated.extend(
-                crate::build::stage::process_component_build::own_object_members(component, &local),
-            );
-            local
-                .object_members
-                .insert(component.declaration_offset, accumulated.clone());
-        }
-    }
     if local.present {
         items.push(context_stack_header().to_string());
     }
@@ -1549,6 +2072,7 @@ fn is_extend_leftover(text: &str) -> bool {
 /// declaration. The comment belongs to the helper and is printed above it, so it must not be
 /// emitted here as well (measured: `fixtures/proxy-node-item`, where
 /// `//Item中type（节点类型）公用样式` otherwise comes out twice).
+#[cfg(any(not(feature = "syntax"), test))]
 fn without_masked_extend_comment(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut index = 0usize;
@@ -1595,6 +2119,7 @@ enum Piece<'a> {
 /// The decorator sits between the comment and the `function` keyword, so the scan starts at the
 /// decorator; `export` may stand between the two (`// BUILDER_DECL_COMMENT` / `@Builder` /
 /// `export function …`, measured: `fixtures/declaration-comments`).
+#[cfg(any(not(feature = "syntax"), test))]
 fn builder_comment_offset(source: &str, function_start: usize) -> usize {
     let prefix = &source[..function_start.min(source.len())];
     if let Some(found) = prefix.rfind("@Builder") {
@@ -1619,6 +2144,7 @@ fn builder_comment_offset(source: &str, function_start: usize) -> usize {
 /// A helper's declaration is what this is for: `mask` measures it on the source, the piece list
 /// merges it with offsets read off the rewritten text, and the two only line up once the
 /// widening between them is accounted for (`ExtendFn::order` / `ExtendFn::source_order`).
+#[cfg(any(not(feature = "syntax"), test))]
 fn widen_offset(widened: &[(usize, usize)], at: usize) -> usize {
     let mut added = 0usize;
     for (output_at, bytes) in widened {
@@ -1787,12 +2313,961 @@ fn the_route_sends_a_helper_only_file_here() {
         project_builders: &[],
         route: None,
     };
-    let out = crate::build::lower::ets_transpile::transpile(src, &opts).expect("transpile");
+    let out = crate::build::lower::ets_transpile::transpile(src, &opts)
+        .expect("transpile")
+        .text();
     assert!(
         out.contains("function pb(params: Params, parent = null)"),
         "{out}"
     );
     assert!(out.contains("const __params__ = params;"), "{out}");
+}
+
+/// **P4 batch 6 — the whole file read off the typed tree.**
+///
+/// [`read_component_file_inner`] answers a [`ComponentFile`] from the masking pass's text: it
+/// masks decorators, spells `struct` `class`, rewrites child blocks and parses the result with
+/// `oxc`, so every payload is a slice of that text and every coordinate is one of its offsets.
+/// This module answers the same struct from the **source** and the typed tree:
+///
+/// * payload text — `take_lowered` slices the source range and applies the lowering edits the
+///   masking pass would have applied ([`process_ui_syntax::lower_slice`]: an
+///   `@AnimatableExtend` declaration becomes the function it generates, a `@Concurrent`
+///   function takes its directive, `animateTo` takes `Context.`, a worker URL loses `.ts`, a
+///   `stateStyles` block becomes object literals), then `take_with_comments` trims and
+///   reindents it exactly as the masked reader did;
+/// * coordinates — source byte offsets, so a `{ page, line, col }` object names the line the
+///   file writes rather than the line the masking pass produced;
+/// * tables — the ones [`typed_tables`] already reads (P4 batch 2/3): the six declaration
+///   tables and the five component facts.
+///
+/// The two text rewrites the whole-file chain ran are answered here as **source edits**: the
+/// `struct` → `class` spelling and the child-block callback are facts of the tree
+/// ([`Lowering`]), so P4 batch 7 applies them with the masking edits in one pass instead of
+/// calling `preprocess` and `rewrite_builders_with_shifts` on each payload. The text is the one
+/// the whole-file chain left in the range; the gate
+/// [`super::tests::the_switched_reader_answers_the_masked_reader`] holds it against the masked
+/// reader field by field.
+#[cfg(feature = "syntax")]
+pub(crate) mod typed_file {
+    use super::typed_tables;
+    use crate::build::ets::children;
+    use crate::build::ets_compile::Builder;
+    use crate::build::stage::process_ui_syntax;
+    use crate::build::stage::utils::{
+        struct_builder_names, struct_method_names, take_with_comments, ComponentFile,
+        ComponentInfo, FieldInfo, StructBuilderMethod,
+    };
+    use crate::syntax::ast::{
+        Accessibility, ClassElementKind, Decorator, Item, ItemKind, LiteralValue, StatementShape,
+        SyntaxTree,
+    };
+    use crate::syntax::generated::SyntaxKind;
+
+    /// The decorators whose first argument names an AppStorage / LocalStorage key.
+    const KEY_DECORATORS: [&str; 6] = [
+        "Provide",
+        "Consume",
+        "StorageLink",
+        "StorageProp",
+        "LocalStorageLink",
+        "LocalStorageProp",
+    ];
+
+    /// Read one file. `None` when the grammar cannot read it without recovery: the caller then
+    /// takes the masking pass's answer, the same fallback it uses for a file `oxc` refuses.
+    pub(crate) fn read(source: &str, project_builders: &[String]) -> Option<ComponentFile> {
+        let tree = SyntaxTree::parse(source).ok()?;
+        if !tree.errors().is_empty() {
+            return None;
+        }
+        let tables = typed_tables::read(source)?;
+
+        // The same four additions the masked reader makes to its `builders` table: names the
+        // masking pass cannot see (another file's `@Builder`, a component of this file called
+        // bare) and the built-ins. A name in this table takes a child block.
+        let mut builder_names = tables.builders.clone();
+        for name in project_builders {
+            push_unique(&mut builder_names, name);
+        }
+        for name in children::imported_names(source) {
+            push_unique(&mut builder_names, &name);
+        }
+        for name in children::declared_struct_names(source) {
+            push_unique(&mut builder_names, &name);
+        }
+        for name in crate::build::ets_compile::builtin_component_names() {
+            push_unique(&mut builder_names, name);
+        }
+        let mut locals = tables.locals.clone();
+        for name in struct_method_names(source) {
+            push_unique(&mut locals, &name);
+        }
+        // The names a child block hangs off: the built-ins, the `@Builder` table and the
+        // struct's own builder methods, minus the keywords `(…) { … }` follows as a statement
+        // (`ets/children.rs:152`). The tree cannot spell one of those as a builder statement;
+        // the table is kept identical so the two readings cannot diverge on a name.
+        let mut takes_children = builder_names.clone();
+        for name in &locals {
+            push_unique(&mut takes_children, name);
+        }
+        for keyword in [
+            "if", "for", "while", "switch", "catch", "with", "function", "return", "else",
+        ] {
+            takes_children.retain(|name| name != keyword);
+        }
+        let lowering = Lowering::of(source, &tree, &takes_children);
+        // No text was widened: the typed render emits the body itself, so the column shifts the
+        // child-block rewrite publishes for `position_of` are empty for this file.
+        crate::build::ets_compile::set_column_shifts(&[]);
+
+        // A top-level `@Builder function` is emitted from this table, and the same table makes
+        // the component loop skip its declaration (a second copy would be a duplicate).
+        let mut top_builders: Vec<Builder> = Vec::new();
+        for item in tree.body() {
+            let declaration = item.declaration();
+            let function = declaration.as_ref().unwrap_or(&item);
+            if !matches!(
+                function.kind(),
+                ItemKind::Function | ItemKind::ArktsFunction
+            ) {
+                continue;
+            }
+            let Some(name) = item.name() else {
+                continue;
+            };
+            if !builder_names.iter().any(|existing| existing == &name) {
+                continue;
+            }
+            let start = function.start();
+            let body = function
+                .block_body()
+                .map(|block| {
+                    let (open, close) = block.span();
+                    let rewritten = lowering.text(source, open + 1, close.saturating_sub(1), false);
+                    let before = source
+                        .get(..open)
+                        .map(|prefix| prefix.bytes().filter(|&byte| byte == b'\n').count())
+                        .unwrap_or(0);
+                    format!("{}{rewritten}", "\n".repeat(before))
+                })
+                .unwrap_or_default();
+            top_builders.push(Builder {
+                name,
+                is_export: item.kind() == ItemKind::Export,
+                order: start,
+                comment: crate::build::ets::comments::leading_comments_before(
+                    source,
+                    builder_comment_offset(source, start),
+                ),
+                // Each parameter keeps its declared text; a rest element and a destructuring
+                // pattern name no single parameter and are dropped, exactly the two the masked
+                // reader drops (`BindingIdentifier` / `AssignmentPattern` are its only arms).
+                params: function
+                    .parameters()
+                    .filter(|parameter| !parameter.is_rest() && parameter.name().is_some())
+                    .map(|parameter| lower_slice(source, parameter.span().0, parameter.span().1))
+                    .collect(),
+                body,
+            });
+        }
+
+        let mut imports: Vec<String> = Vec::new();
+        let mut top_level: Vec<String> = Vec::new();
+        let mut top_level_ordered: Vec<(usize, String)> = Vec::new();
+        for directive in tree.directives() {
+            let (start, end) = directive.span();
+            let text = lower_slice(source, start, end);
+            top_level.push(text.clone());
+            top_level_ordered.push((0, text));
+        }
+        let mut components: Vec<ComponentInfo> = Vec::new();
+        for item in tree.body() {
+            let kind = item.kind();
+            if kind == ItemKind::Import {
+                let (start, end) = item.span();
+                let text = lower_slice(source, start, end);
+                // `import x = require(…)` is a `TSImportEqualsDeclaration` on the `oxc` side and
+                // the reader drops it from both lists; reproduced on the spelling.
+                if !is_import_equals(&text) {
+                    imports.push(text);
+                }
+                continue;
+            }
+            let declaration = item.declaration();
+            let inner = declaration.as_ref().unwrap_or(&item);
+            let decorators: Vec<Decorator> = item.decorators().collect();
+            let names: Vec<String> = decorators.iter().filter_map(Decorator::name).collect();
+            if is_declared_builder(&item, inner, &names, &builder_names) {
+                continue;
+            }
+            let callable = matches!(inner.kind(), ItemKind::Function | ItemKind::ArktsFunction);
+            let last = names.last().map(String::as_str).unwrap_or_default();
+            // What the masking pass replaces or blanks is not a top-level statement: an
+            // `@Extend` / `@Styles` declaration is emitted from the attribute tables, and an
+            // `@AnimatableExtend` declaration is emitted as the function it generates.
+            // An  declaration is **not** skipped: the masking pass replaces it
+            // with the function it generates, and that function is a top-level statement.
+            if callable && (last == "Extend" || last == "Styles") {
+                continue;
+            }
+            let component_kind = matches!(
+                inner.kind(),
+                ItemKind::Component | ItemKind::Struct | ItemKind::Class
+            );
+            let is_component = component_kind
+                && names.iter().any(|name| {
+                    name == "Component" || name == "ComponentV2" || name == "CustomDialog"
+                });
+            if is_component {
+                components.push(component_of(
+                    source,
+                    &item,
+                    inner,
+                    &decorators,
+                    &tables,
+                    &lowering,
+                    &top_level,
+                    &top_builders,
+                ));
+                continue;
+            }
+            let (start, text) = top_level_statement(
+                source,
+                &item,
+                &decorators,
+                last == "AnimatableExtend",
+                &lowering,
+            );
+            top_level.push(text.clone());
+            top_level_ordered.push((start, text));
+        }
+        // Statements written after the final struct belong to the file: the last component
+        // carries them, exactly as the masked reader gives them to its last component.
+        top_level.retain(|statement| {
+            super::function_name_of(statement)
+                .is_none_or(|name| !builder_names.iter().any(|existing| existing == &name))
+        });
+        if let Some(last) = components.last_mut() {
+            last.top_level = top_level.clone();
+        }
+        let value_used = crate::build::lower::ets2aim::build::value_used_names_typed(&tree);
+        Some(ComponentFile {
+            value_used,
+            imports,
+            components,
+            top_level_ordered,
+            builders: top_builders,
+            extends: tables.extends.clone(),
+            animatable_extends: {
+                process_ui_syntax::set_animatable_extends(&tables.animatable_extends);
+                tables.animatable_extends.clone()
+            },
+        })
+    }
+
+    /// One text edit on the source: replace the bytes `[from, to)` with `text`.
+    ///
+    /// An insertion is `from == to`; [`crate::build::ets_assemble::apply_replacements`] applies a
+    /// list sorted by `from`, and its sort is stable, so two edits pushed at one offset keep
+    /// their order (the callback's `)` before a moved chain).
+    type Edit = (usize, usize, String);
+
+    /// The two rewrites the whole-file chain ran, measured on the source once per file.
+    ///
+    /// `preprocess` (`ets/preprocess.rs:16`) spells `struct` `class`;
+    /// `rewrite_builders_with_shifts` (`ets/children.rs:142`, behind `ets/arkui.rs:11`'s chain
+    /// move) turns `Foo(…) { … }` into `Foo(…, () => { … })`. Both are facts the typed tree
+    /// already holds — the declaration keyword is a `STRUCT_KW` token, a child construction is a
+    /// `builder_statement` — so P4 batch 7 answers them as source ranges instead of running two
+    /// text scans over each payload.
+    struct Lowering {
+        /// `struct` → `class`, one edit per keyword. The replacement is one byte shorter.
+        spellings: Vec<Edit>,
+        /// The child-block callback, and the chain move in front of it where the source writes
+        /// one (`Row().width(1) { … }` is not TypeScript; the block moves behind the chain).
+        child_blocks: Vec<Edit>,
+    }
+
+    impl Lowering {
+        /// Measure every edit the file's payloads can need, in source coordinates.
+        ///
+        /// `takes_children` is the table the text rewrite consulted — the built-ins, the
+        /// `@Builder` names and the struct's own builder methods ([`read`] builds it) — and the
+        /// tree supplies the rest: which calls carry a child block, where the block starts and
+        /// ends, and where the argument list's `)` sits.
+        fn of(source: &str, tree: &SyntaxTree, takes_children: &[String]) -> Lowering {
+            let mut spellings: Vec<Edit> = Vec::new();
+            for element in tree.root_node().descendants_with_tokens() {
+                let Some(token) = element.into_token() else {
+                    continue;
+                };
+                if token.kind() != SyntaxKind::STRUCT_KW {
+                    continue;
+                }
+                let start = u32::from(token.text_range().start()) as usize;
+                let end = u32::from(token.text_range().end()) as usize;
+                spellings.push((start, end, "class".to_string()));
+            }
+            let mut child_blocks: Vec<Edit> = Vec::new();
+            for item in tree.statement_items() {
+                let Some(StatementShape::Builder(statement)) = item.statement_shape() else {
+                    continue;
+                };
+                let Some(block) = statement.block() else {
+                    continue;
+                };
+                let Some(arguments) =
+                    crate::syntax::ast::child_of_kind(item.raw_node(), &[SyntaxKind::ARGUMENTS])
+                else {
+                    continue;
+                };
+                let (open, close) = crate::syntax::ast::content_span(&arguments);
+                let (block_start, block_end) = block.span();
+                if close <= open || close > block_start || block_end > source.len() {
+                    continue;
+                }
+                let name = statement.name().unwrap_or_default();
+                // The chain move triggers on the capitalised spelling alone (`arkui.rs:19`), the
+                // callback needs the name in the table (`children.rs:145-151`).
+                let capitalised = name
+                    .chars()
+                    .next()
+                    .is_some_and(|first| first.is_ascii_uppercase());
+                let takes = takes_children.iter().any(|known| known == &name);
+                if !capitalised && !takes {
+                    continue;
+                }
+                let mut moved: Option<String> = None;
+                if capitalised {
+                    // `rewrite_chain_blocks_line` (`arkui.rs:60-92`) rewrites every capitalised
+                    // construction's gap whether or not a chain sits in it: the chain (if any)
+                    // moves behind the block, and an empty gap becomes one space, so `Scroll(){`
+                    // reaches the parser as `Scroll() {`. `raw` is the bytes between the
+                    // argument list's `)` and the block's `{` — a chain, whitespace, or nothing.
+                    let raw = &source[close..block_start];
+                    let chain = raw.trim_end();
+                    if chain.is_empty() {
+                        if raw.is_empty() {
+                            child_blocks.push((close, block_start, " ".to_string()));
+                        }
+                    } else {
+                        // `head + gap + block + chain`, with `gap` the chain's trailing
+                        // whitespace (one space when it writes none).
+                        let gap = &raw[chain.len()..];
+                        let gap = if gap.is_empty() { " " } else { gap };
+                        child_blocks.push((close, block_start, gap.to_string()));
+                        moved = Some(lower_slice(source, close, block_start));
+                    }
+                }
+                if !takes {
+                    continue;
+                }
+                // `Foo()` loses its empty argument list and gains the callback; `Foo(a, b)`
+                // keeps its arguments and gains one more (`children.rs:238-244`). Emptiness is
+                // the token test: a comment between the parens is a token, whitespace is not.
+                let empty = source
+                    .get(open + 1..close - 1)
+                    .is_some_and(|inside| inside.trim().is_empty());
+                if empty {
+                    child_blocks.push((open + 1, close, "() =>".to_string()));
+                } else {
+                    child_blocks.push((close - 1, close, ", () =>".to_string()));
+                }
+                child_blocks.push((block_end, block_end, ")".to_string()));
+                if let Some(chain) = moved {
+                    child_blocks.push((block_end, block_end, chain));
+                }
+            }
+            Lowering {
+                spellings,
+                child_blocks,
+            }
+        }
+
+        /// One payload's text: the masking pass' edits for the range, then every edit measured
+        /// above that lies wholly inside it.
+        ///
+        /// This is the text the whole-file chain left in `source[start..end]`. The masking edits
+        /// and these edits touch disjoint bytes, so one ordered application answers the same
+        /// bytes as running the three transforms one after the other and slicing. A chain-ending
+        /// block is the one replacement that subsumes masking edits (the chain's own call-site
+        /// rewrites), which is why its text is taken through
+        /// [`process_ui_syntax::lower_slice`] rather than from the source.
+        fn text(&self, source: &str, start: usize, end: usize, spell_struct: bool) -> String {
+            let start = start.min(source.len());
+            let end = end.min(source.len()).max(start);
+            let mut edits = process_ui_syntax::lower_slice_edits(source, start, end);
+            let inside = |from: &usize, to: &usize| *from >= start && *to <= end;
+            let mut typed: Vec<Edit> = self
+                .child_blocks
+                .iter()
+                .filter(|(from, to, _)| inside(from, to))
+                .map(|(from, to, text)| (from - start, to - start, text.clone()))
+                .collect();
+            if spell_struct {
+                typed.extend(
+                    self.spellings
+                        .iter()
+                        .filter(|(from, to, _)| inside(from, to))
+                        .map(|(from, to, text)| (from - start, to - start, text.clone())),
+                );
+            }
+            edits.extend(typed);
+            crate::build::ets_assemble::apply_replacements(&source[start..end], &edits)
+        }
+    }
+
+    /// One component declaration's [`ComponentInfo`], with every member read off the tree.
+    #[allow(clippy::too_many_arguments)]
+    fn component_of(
+        source: &str,
+        item: &Item,
+        declaration: &Item,
+        decorators: &[Decorator],
+        tables: &typed_tables::Tables,
+        lowering: &Lowering,
+        top_level: &[String],
+        top_builders: &[Builder],
+    ) -> ComponentInfo {
+        let names: Vec<String> = decorators.iter().filter_map(Decorator::name).collect();
+        let name = declaration.name().unwrap_or_default();
+        let name_start = declared_name_start(declaration).unwrap_or_else(|| item.start());
+        let declaration_offset = decorators
+            .first()
+            .map_or_else(|| item.start(), Decorator::start);
+        let mut fields: Vec<FieldInfo> = Vec::new();
+        let mut methods: Vec<String> = Vec::new();
+        let mut method_offsets: Vec<usize> = Vec::new();
+        let mut computed: Vec<String> = Vec::new();
+        let mut has_monitor = false;
+        let mut struct_builder_methods: Vec<StructBuilderMethod> = Vec::new();
+        let mut build_body: Option<String> = None;
+        let mut build_comment: Vec<String> = Vec::new();
+        let mut build_body_line: usize = 0;
+        let mut build_offset: usize = usize::MAX;
+        let mut build_position = None;
+        for element in declaration.members() {
+            let kind = element.class_element_kind();
+            if matches!(
+                kind,
+                ClassElementKind::Method
+                    | ClassElementKind::Getter
+                    | ClassElementKind::Setter
+                    | ClassElementKind::Constructor
+            ) {
+                let Some(member_name) = element.name() else {
+                    continue;
+                };
+                let member_decorators: Vec<Decorator> = element.decorators().collect();
+                let member_names: Vec<String> = member_decorators
+                    .iter()
+                    .filter_map(Decorator::name)
+                    .collect();
+                if member_name == "build" {
+                    let name_span = element.name_span().unwrap_or_else(|| element.span());
+                    build_offset = name_span.0;
+                    build_position = Some(crate::build::compile::ets_source_map::line_column(
+                        source,
+                        name_span.0,
+                    ));
+                    build_comment = crate::build::ets::comments::leading_comments_before(
+                        source,
+                        element.span_with_decorators().0,
+                    );
+                    if let Some(block) = element.block_body() {
+                        let (open, close) = block.span();
+                        let rewritten =
+                            lowering.text(source, open + 1, close.saturating_sub(1), false);
+                        build_body = Some(rewritten);
+                        build_body_line =
+                            source[..open.min(source.len())].matches('\n').count() + 1;
+                    }
+                    continue;
+                }
+                if member_names
+                    .iter()
+                    .any(|name| name == "Builder" || name == "LocalBuilder")
+                {
+                    let signature = element
+                        .block_body()
+                        .map(|block| {
+                            let from = member_decorators
+                                .last()
+                                .map_or_else(|| element.span().0, |decorator| decorator.span().1);
+                            source
+                                .get(from.min(source.len())..block.span().0.min(source.len()))
+                                .unwrap_or("")
+                                .trim()
+                                .trim_end_matches('{')
+                                .trim()
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    let body = element
+                        .block_body()
+                        .map(|block| {
+                            let (open, close) = block.span();
+                            lowering.text(source, open + 1, close.saturating_sub(1), false)
+                        })
+                        .unwrap_or_default();
+                    struct_builder_methods.push(StructBuilderMethod {
+                        signature,
+                        body,
+                        body_line: element.block_body().map_or(0, |block| {
+                            crate::build::stage::utils::body_start_line(source, block.span().0)
+                        }),
+                        offset: element.span_with_decorators().0,
+                        comment: crate::build::ets::comments::leading_comments_before(
+                            source,
+                            element.span_with_decorators().0,
+                        ),
+                    });
+                    continue;
+                }
+                // A member `@Extend` / `@Styles` declaration is emitted from the attribute
+                // tables; the masked reader never sees it in `methods` either.
+                if member_names
+                    .iter()
+                    .any(|name| name == "Extend" || name == "Styles")
+                {
+                    continue;
+                }
+                for name in &member_names {
+                    match name.as_str() {
+                        "Computed" => computed.push(member_name.clone()),
+                        "Monitor" | "SyncMonitor" => has_monitor = true,
+                        _ => {}
+                    }
+                }
+                method_offsets.push(element.span_with_decorators().0);
+                let (start, end) = element.aim_span_with_decorators();
+                methods.push(take_lowered_member(source, start, end, lowering));
+                continue;
+            }
+            if kind != ClassElementKind::Field || element.name().is_none() || element.is_computed()
+            {
+                continue;
+            }
+            fields.push(field_of(source, &element));
+        }
+        let visible_styles: Vec<crate::build::ets::StyleFn> = {
+            let mut styles: Vec<crate::build::ets::StyleFn> = tables
+                .styles
+                .iter()
+                .filter(|decl| decl.comp == name && decl.params_text.is_empty())
+                .cloned()
+                .collect();
+            styles.extend(
+                tables
+                    .styles
+                    .iter()
+                    .filter(|decl| decl.comp.is_empty() && decl.params_text.is_empty())
+                    .cloned(),
+            );
+            styles
+        };
+        let facts = tables.components.iter().find(|facts| facts.name == name);
+        let (is_entry, is_dialog, is_v2, is_reusable) = match facts {
+            Some(facts) => (
+                facts.is_entry,
+                facts.is_dialog,
+                facts.is_v2,
+                facts.is_reusable,
+            ),
+            None => (
+                names.iter().any(|name| name == "Entry"),
+                names.iter().any(|name| name == "CustomDialog"),
+                names
+                    .iter()
+                    .any(|name| crate::build::stage::utils::V2_DECORATORS.contains(&name.as_str())),
+                names.iter().any(|name| name == "Reusable"),
+            ),
+        };
+        ComponentInfo {
+            name: name.clone(),
+            declaration: crate::build::compile::ets_source_map::line_column(source, name_start),
+            declaration_offset,
+            build_position,
+            is_entry,
+            is_dialog,
+            is_v2,
+            is_reusable,
+            freeze_when_inactive:
+                crate::build::stage::process_component_class::freeze_when_inactive_option(
+                    source, &name,
+                ),
+            mem_opt_strategy: crate::build::stage::process_component_class::reuse_mem_opt_option(
+                source, &name,
+            ),
+            is_exported: is_exported(item, source),
+            struct_builders: {
+                let mut names = struct_builder_names(source);
+                for field in &fields {
+                    if field.has("BuilderParam") && !names.contains(&field.name) {
+                        names.push(field.name.clone());
+                    }
+                }
+                names
+            },
+            fields,
+            computed,
+            has_monitor,
+            top_level: top_level.to_vec(),
+            methods,
+            method_offsets,
+            build_offset,
+            build_body,
+            build_comment,
+            build_body_line,
+            builders: top_builders.to_vec(),
+            struct_builder_methods,
+            extends: tables.extends.clone(),
+            styles: visible_styles,
+            #[cfg(feature = "syntax")]
+            typed_render: None,
+        }
+    }
+
+    /// One field's [`FieldInfo`], with coordinates in **source** bytes and the key argument's
+    /// span kept for the printer's quote style.
+    fn field_of(source: &str, element: &crate::syntax::ast::Member) -> FieldInfo {
+        let decorators: Vec<Decorator> = element.decorators().collect();
+        let (name_start, _name_end) = element.name_span().unwrap_or_else(|| element.span());
+        let name = element.name().unwrap_or_default();
+        let decorator_name_list: Vec<String> =
+            decorators.iter().filter_map(Decorator::name).collect();
+        let decorator_texts: Vec<String> = decorators
+            .iter()
+            .filter(|decorator| decorator.name().as_deref() != Some("Require"))
+            .map(|decorator| {
+                let (start, end) = decorator.span();
+                source
+                    .get(start..end)
+                    .unwrap_or("")
+                    .trim()
+                    .replace('\n', " ")
+            })
+            .collect();
+        let key_argument = decorators
+            .iter()
+            .find(|decorator| {
+                decorator
+                    .name()
+                    .is_some_and(|name| KEY_DECORATORS.contains(&name.as_str()))
+            })
+            .and_then(|decorator| decorator.arguments().into_iter().next());
+        let (key_expr, key_value, key_span) = match key_argument {
+            Some(argument) => {
+                let (start, end) = argument.span();
+                (
+                    Some(argument.text().trim().to_string()),
+                    literal_string(&argument),
+                    Some((start, end)),
+                )
+            }
+            None => (None, None, None),
+        };
+        let watch_method = decorators
+            .iter()
+            .rev()
+            .find(|decorator| decorator.name().as_deref() == Some("Watch"))
+            .and_then(|decorator| decorator.arguments().into_iter().next())
+            .and_then(|argument| literal_string(&argument));
+        let comment_at = element
+            .decorators()
+            .next()
+            .map_or_else(|| element.span().0, |decorator| decorator.start());
+        let mut comment = crate::build::ets::comments::leading_comments_before(source, comment_at);
+        if let Some(last) = decorators.last() {
+            let start = last.span().1.min(source.len());
+            let end = element
+                .name_span()
+                .map_or_else(|| element.span().0, |span| span.0)
+                .min(source.len());
+            if start <= end {
+                let between = &source[start..end];
+                for token in crate::build::lex::tokenize(between) {
+                    if token.kind == crate::build::lex::Kind::Comment {
+                        comment.push(between[token.start..token.end].to_string());
+                    }
+                }
+            }
+        }
+        let trailing_comment = {
+            let start = element.aim_span().1.min(source.len());
+            let end = source[start..]
+                .find('\n')
+                .map_or(source.len(), |offset| start + offset);
+            let mut found = Vec::new();
+            for token in crate::build::lex::tokenize(&source[start..end]) {
+                if token.kind == crate::build::lex::Kind::Comment {
+                    found.push(source[start + token.start..start + token.end].to_string());
+                }
+            }
+            found
+        };
+        let comment_column = {
+            let at = comment_at.min(source.len());
+            let line = source[..at].rfind('\n').map_or(0, |previous| previous + 1);
+            at - line
+        };
+        FieldInfo {
+            comment_indent: comment_column,
+            name,
+            position: crate::build::compile::ets_source_map::line_column(source, name_start),
+            offset: name_start,
+            is_readonly: element.is_readonly(),
+            is_static: element.is_static(),
+            comment,
+            trailing_comment,
+            accessibility: element.accessibility().map(|value| {
+                match value {
+                    Accessibility::Private => "private",
+                    Accessibility::Protected => "protected",
+                    Accessibility::Public => "public",
+                }
+                .to_string()
+            }),
+            watch_method,
+            decorators: decorator_name_list,
+            decorator_texts,
+            key_expr,
+            key_value,
+            key_span,
+            type_text: element.type_annotation_span().map(|(start, end)| {
+                let text = source.get(start..end).unwrap_or("").trim();
+                text.strip_prefix(':')
+                    .map(|text| text.trim().to_string())
+                    .unwrap_or_else(|| text.to_string())
+            }),
+            initial: element.initializer().map(|value| value.text()),
+            is_optional: element.is_optional(),
+        }
+    }
+
+    /// A top-level statement the reader carries, as `(source offset, text)`.
+    fn top_level_statement(
+        source: &str,
+        item: &Item,
+        decorators: &[Decorator],
+        animatable: bool,
+        lowering: &Lowering,
+    ) -> (usize, String) {
+        let (start, end) = item.span();
+        let start = decorators
+            .first()
+            .map_or(start, |decorator| decorator.start().min(start));
+        // A re-export (`export { X } from '…'`) is printed bare: the reference drops a comment
+        // written above it while a declaration keeps its own.
+        let re_export = item.kind() == ItemKind::Export
+            && item.declaration().is_none()
+            && item.text().contains(" from ");
+        let text = if re_export {
+            lower_slice(source, start, end)
+        } else {
+            take_lowered_top(source, start, end, lowering)
+        };
+        // An `@AnimatableExtend` declaration becomes the function it generates, and the masked
+        // reader's statement starts at that function (`oxc`'s span). A blanked decorator written
+        // in front of it is whitespace the span does not reach, so the lowered text starts at
+        // its first token — unless a comment was written above, which the reader does carry.
+        let text = {
+            let with_comments =
+                crate::build::lower::ets_output::with_leading_comments(source, start, end);
+            let from = end.saturating_sub(with_comments.len());
+            if from < start {
+                text
+            } else if animatable {
+                lower_slice(source, start, end).trim_start().to_string()
+            } else {
+                text
+            }
+        };
+        (start, text.trim_end().to_string())
+    }
+
+    /// Whether this item is a top-level `@Builder` / `@LocalBuilder` function the table emits.
+    fn is_declared_builder(
+        item: &Item,
+        declaration: &Item,
+        names: &[String],
+        builder_names: &[String],
+    ) -> bool {
+        if !matches!(
+            declaration.kind(),
+            ItemKind::Function | ItemKind::ArktsFunction
+        ) {
+            return false;
+        }
+        let Some(name) = item.name() else {
+            return false;
+        };
+        // The masked reader's test is the **table**: a declaration whose name is in
+        // `builder_names` is emitted from the builder table and must not stay in `top_level`.
+        let _ = names;
+        builder_names.iter().any(|existing| existing == &name)
+    }
+
+    /// The lowering text of `source[start..end]` — the masking pass' edits for that range.
+    fn lower_slice(source: &str, start: usize, end: usize) -> String {
+        process_ui_syntax::lower_slice(source, start, end)
+    }
+
+    /// A literal string argument's cooked value, when the argument is one.
+    fn literal_string(expression: &crate::syntax::ast::Expr) -> Option<String> {
+        match expression.literal()? {
+            LiteralValue::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The byte offset of the name token a `struct` / `class` declaration writes.
+    fn declared_name_start(item: &Item) -> Option<usize> {
+        let mut after_keyword = false;
+        for element in item.raw_node().descendants_with_tokens() {
+            let rowan::NodeOrToken::Token(token) = element else {
+                continue;
+            };
+            if after_keyword {
+                if matches!(
+                    token.kind(),
+                    crate::syntax::generated::SyntaxKind::IDENTIFIER
+                        | crate::syntax::generated::SyntaxKind::TYPE_IDENTIFIER
+                ) {
+                    return Some(u32::from(token.text_range().start()) as usize);
+                }
+                continue;
+            }
+            if matches!(token.text(), "struct" | "class") {
+                after_keyword = true;
+            }
+        }
+        None
+    }
+
+    /// Whether the item sits behind an `export` wrapper (`Info::kind` already answers `Export`
+    /// when the wrapper is the item; a declaration carried by the wrapper has it as a parent).
+    fn is_exported(item: &Item, source: &str) -> bool {
+        if item.kind() == ItemKind::Export {
+            return true;
+        }
+        let Some(name_start) = declared_name_start(item) else {
+            return false;
+        };
+        // Walk back from the declaration's name over its `struct` / `class` keyword and its
+        // decorator run (`@Name`, `@Name(…)`): the grammar keeps `export` in front of that run
+        // (`@Component export struct Card`), so the keyword is the answer.
+        let tokens: Vec<_> = crate::build::lex::tokenize(&source[..name_start.min(source.len())])
+            .into_iter()
+            .filter(|token| token.kind != crate::build::lex::Kind::Comment)
+            .collect();
+        let mut index = tokens.len();
+        let mut depth = 0i32;
+        while index > 0 {
+            index -= 1;
+            let token = &tokens[index];
+            if depth > 0 {
+                if token.is_punct(')') {
+                    depth += 1;
+                } else if token.is_punct('(') {
+                    depth -= 1;
+                }
+                continue;
+            }
+            if token.is_punct(')') {
+                depth += 1;
+                continue;
+            }
+            if token.kind == crate::build::lex::Kind::Ident {
+                match token.text {
+                    "export" => return true,
+                    "default" | "struct" | "class" => continue,
+                    _ => {
+                        // A decorator's own name, written after `@`.
+                        if index > 0 && tokens[index - 1].is_punct('@') {
+                            index -= 1;
+                            continue;
+                        }
+                        return false;
+                    }
+                }
+            } else {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// `take_lowered` for a **member**: the lowered text carries the child-block callbacks
+    /// before the comments and the printer indentation are applied, the order the masked reader
+    /// ran them in.
+    ///
+    /// The masked reader had to wrap a member in a `class { … }` body before the text rewrite so
+    /// the member's own signature was not read as a child construction; the tree already says a
+    /// member is a member, so the wrapper is gone (P4 batch 7).
+    fn take_lowered_member(source: &str, start: usize, end: usize, lowering: &Lowering) -> String {
+        let end = end.min(source.len());
+        let start = start.min(end);
+        let lowered = lowering.text(source, start, end, false);
+        let with_comments =
+            crate::build::lower::ets_output::with_leading_comments(source, start, end);
+        let from = end.saturating_sub(with_comments.len());
+        let line_start = source[..from]
+            .rfind('\n')
+            .map_or(0, |previous| previous + 1);
+        let mut combined = String::with_capacity(start - line_start + lowered.len());
+        combined.push_str(&source[line_start..start]);
+        combined.push_str(&lowered);
+        take_with_comments(&combined, start - line_start, combined.len())
+    }
+
+    /// `take_lowered` for a **top-level statement**.
+    ///
+    /// The statement is emitted and re-parsed as TypeScript, so it carries the `class` spelling
+    /// and the child-block callbacks the whole-file chain left in it — both are edits
+    /// [`Lowering`] measured on the tree, and neither can be skipped on this path.
+    fn take_lowered_top(source: &str, start: usize, end: usize, lowering: &Lowering) -> String {
+        let end = end.min(source.len());
+        let start = start.min(end);
+        let rewritten = lowering.text(source, start, end, true);
+        let with_comments =
+            crate::build::lower::ets_output::with_leading_comments(source, start, end);
+        let from = end.saturating_sub(with_comments.len());
+        let line_start = source[..from]
+            .rfind('\n')
+            .map_or(0, |previous| previous + 1);
+        let mut combined = String::with_capacity(start - line_start + rewritten.len());
+        combined.push_str(&source[line_start..start]);
+        combined.push_str(&rewritten);
+        take_with_comments(&combined, start - line_start, combined.len())
+    }
+
+    /// `import x = require(…)` on its spelling — the one import the reader drops on both lists.
+    fn is_import_equals(text: &str) -> bool {
+        text.trim_start().starts_with("import") && text.contains("= require")
+    }
+
+    fn push_unique(names: &mut Vec<String>, name: &str) {
+        if !names.iter().any(|existing| existing == name) {
+            names.push(name.to_string());
+        }
+    }
+
+    /// Where the comment block above a builder declaration starts.
+    ///
+    /// The comment sits above the `@Builder` decorator, not above `function`, so the scan starts
+    /// at the decorator when one is written (`@Builder export function f`).
+    fn builder_comment_offset(source: &str, function_start: usize) -> usize {
+        let prefix = &source[..function_start.min(source.len())];
+        if let Some(found) = prefix.rfind("@Builder") {
+            let between = prefix[found + "@Builder".len()..].trim();
+            if between.is_empty() || between == "export" {
+                return found;
+            }
+        }
+        prefix.trim_end().len()
+    }
 }
 
 #[cfg(test)]
@@ -2392,5 +3867,1147 @@ mod named_route_tests {
         assert!(footer.contains("bundleName: __BUNDLE_NAME__"), "{footer}");
         assert!(footer.contains("moduleName: __MODULE_NAME__"), "{footer}");
         assert!(!footer.contains("\"__BUNDLE_NAME__\""), "{footer}");
+    }
+}
+
+/// The gate for P4 steps 2 and 3: the typed tree answers what the masking pass answers.
+///
+/// Two readings of the same 1759 `.ets` files, held against each other:
+///
+/// * the **six tables** `read_component_file` consumes — `builders`, `locals`, `extends`,
+///   `styles`, `animatable_extends` — read off the masked text (today's path, through
+///   `mask_builder_decorators_with_locals`) and off the typed tree (`typed_tables::read`);
+/// * the **five component fields** `aim::Component` copies — `protocol` (`is_v2`), `is_entry`,
+///   `is_dialog`, `is_reusable`, `declaration_offset` — read by the masked parse alone
+///   (`read_component_file_inner`) and by the production wrapper (typed facts applied).
+///
+/// Every count is a claim: a change moves it and the change comes with a new value *and* an
+/// explanation, the `ets2aim::typed_gate::recorded` convention.
+#[cfg(all(test, feature = "syntax"))]
+mod component_gate {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    /// The numbers this gate measures.
+    mod recorded {
+        /// `.ets` files under `fixtures/`, symlinks not followed (the same corpus
+        /// `ets2aim::typed_gate` measures).
+        pub(super) const FILES: usize = 1759;
+        /// Files the typed tree could not read (parse failure or a recovered region). The
+        /// typed path then keeps the masking pass's tables; every corpus file parses today.
+        pub(super) const TYPED_REFUSALS: usize = 0;
+        /// Files the component reader refuses (`struct parse failed: …`), the same 16 files
+        /// `ets2aim::typed_gate` records.
+        pub(super) const READER_REFUSALS: usize = 16;
+        /// `@Extend` declarations summed over the corpus (`ExtendFn` entries).
+        pub(super) const EXTENDS: usize = 35;
+        /// `@Styles` declarations summed over the corpus.
+        pub(super) const STYLES: usize = 26;
+        /// `@AnimatableExtend` declarations summed over the corpus.
+        pub(super) const ANIMATABLE_EXTENDS: usize = 16;
+        /// `@Builder` / `@LocalBuilder` function names summed over the corpus.
+        pub(super) const BUILDERS: usize = 64;
+        /// `@Builder` / `@LocalBuilder` member names summed over the corpus.
+        pub(super) const LOCALS: usize = 117;
+        /// Components the masked parse answered, summed over the files it read.
+        pub(super) const COMPONENTS: usize = 1336;
+    }
+
+    fn ets_files() -> Vec<PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                // `symlink_metadata`, not `is_dir()`: the latter follows a link, and
+                // `fixtures/configuration-page/project` holds one that points at itself.
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if metadata.is_dir() {
+                    walk(&path, out);
+                } else if metadata.is_file()
+                    && path.extension().and_then(|extension| extension.to_str()) == Some("ets")
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures"),
+            &mut out,
+        );
+        out.sort();
+        out
+    }
+
+    /// A table difference, keyed by the table it sits in, with one example per key.
+    #[derive(Default)]
+    struct Differences {
+        differences: BTreeMap<&'static str, (usize, String)>,
+    }
+
+    impl Differences {
+        fn record(&mut self, table: &'static str, example: String) {
+            let entry = self.differences.entry(table).or_insert((0, example));
+            entry.0 += 1;
+        }
+
+        fn len(&self) -> usize {
+            self.differences.values().map(|(count, _)| count).sum()
+        }
+    }
+
+    /// One attribute-chain link as the reader copies it: the name and its argument texts.
+    type Chain = Vec<(String, Vec<String>)>;
+
+    /// One `@Extend` declaration's fields: name, component, parameter text, chain, both
+    /// offsets.
+    type ExtendKey = (String, String, String, Chain, usize, usize);
+
+    /// One `@Styles` declaration's fields: owner, name, chain, parameter text, offset.
+    type StyleKey = (String, String, Chain, String, usize);
+
+    /// One `@Extend` declaration as the fields the reader copies.
+    fn extend_key(extend: &crate::build::ets::ExtendFn) -> ExtendKey {
+        (
+            extend.name.clone(),
+            extend.comp.clone(),
+            extend.params_text.clone(),
+            extend.body.clone(),
+            extend.order,
+            extend.source_order,
+        )
+    }
+
+    /// One `@Styles` declaration as the fields the reader copies.
+    fn style_key(style: &crate::build::ets::StyleFn) -> StyleKey {
+        (
+            style.comp.clone(),
+            style.name.clone(),
+            style.body.clone(),
+            style.params_text.clone(),
+            style.order,
+        )
+    }
+
+    /// A component declared after a sibling construction that widens the text reports its
+    /// declaration at the **source** decorator: the typed reader's coordinates are source
+    /// bytes, so a widened child block cannot move them (P4 batch 6; the masked reader needed
+    /// `prepared_offset` for this, which the switch deleted).
+    #[test]
+    fn a_component_after_a_widened_child_block_reports_its_source_declaration_offset() {
+        let source = "@Entry
+@Component
+struct First {
+  build() {
+    Column() {
+      Second() {
+        Text('x')
+      }
+    }
+  }
+}
+
+@Component
+struct Second {
+  build() {
+    Text('y')
+  }
+}
+";
+        let typed_file = super::read_component_file(source, &[]).expect("typed read");
+        assert_eq!(typed_file.components.len(), 2);
+        assert_eq!(
+            typed_file.components[0].declaration_offset,
+            source.find("@Entry").expect("@Entry")
+        );
+        assert_eq!(
+            typed_file.components[1].declaration_offset,
+            source.rfind("@Component").expect("@Component")
+        );
+        for component in &typed_file.components {
+            assert!(
+                source[component.declaration_offset..]
+                    .trim_start()
+                    .starts_with('@'),
+                "{} reports a decorator start",
+                component.name
+            );
+        }
+    }
+
+    #[test]
+    fn the_typed_tables_and_component_facts_answer_what_the_masking_pass_answers() {
+        let files = ets_files();
+        let mut typed_refusals = 0usize;
+        let mut reader_refusals = 0usize;
+        let mut components = 0usize;
+        let mut extends = 0usize;
+        let mut styles = 0usize;
+        let mut animatable_extends = 0usize;
+        let mut builders = 0usize;
+        let mut locals = 0usize;
+        let mut tables = Differences::default();
+        let mut fields = Differences::default();
+
+        for path in &files {
+            let Ok(source) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let masked = crate::build::ets::mask::mask_builder_decorators_with_locals(&source);
+            let Some(typed) = super::typed_tables::read(&source) else {
+                typed_refusals += 1;
+                continue;
+            };
+            let fixture = || path.display().to_string();
+
+            // ---- the six tables
+            builders += typed.builders.len();
+            locals += typed.locals.len();
+            extends += typed.extends.len();
+            styles += typed.styles.len();
+            animatable_extends += typed.animatable_extends.len();
+            if typed.builders != masked.builders {
+                tables.record(
+                    "builders",
+                    format!(
+                        "{}: typed {:?}, masked {:?}",
+                        fixture(),
+                        typed.builders,
+                        masked.builders
+                    ),
+                );
+            }
+            if typed.locals != masked.locals {
+                tables.record(
+                    "locals",
+                    format!(
+                        "{}: typed {:?}, masked {:?}",
+                        fixture(),
+                        typed.locals,
+                        masked.locals
+                    ),
+                );
+            }
+            let typed_extends: Vec<_> = typed.extends.iter().map(extend_key).collect();
+            let masked_extends: Vec<_> = masked.extends.iter().map(extend_key).collect();
+            if typed_extends != masked_extends {
+                tables.record(
+                    "extends",
+                    format!(
+                        "{}: typed {:?}, masked {:?}",
+                        fixture(),
+                        typed_extends,
+                        masked_extends
+                    ),
+                );
+            }
+            let typed_styles: Vec<_> = typed.styles.iter().map(style_key).collect();
+            let masked_styles: Vec<_> = masked.styles.iter().map(style_key).collect();
+            if typed_styles != masked_styles {
+                tables.record(
+                    "styles",
+                    format!(
+                        "{}: typed {:?}, masked {:?}",
+                        fixture(),
+                        typed_styles,
+                        masked_styles
+                    ),
+                );
+            }
+            if typed.animatable_extends != masked.animatable_extends {
+                tables.record(
+                    "animatable_extends",
+                    format!(
+                        "{}: typed {:?}, masked {:?}",
+                        fixture(),
+                        typed.animatable_extends,
+                        masked.animatable_extends
+                    ),
+                );
+            }
+
+            // ---- the five component fields
+            let masked_file = match super::read_component_file_inner(
+                &source,
+                &[],
+                crate::build::ets::mask::mask_builder_decorators_with_locals(&source),
+                &[],
+            ) {
+                Ok(file) => file,
+                Err(_) => {
+                    reader_refusals += 1;
+                    continue;
+                }
+            };
+            let typed_file = match super::read_component_file(&source, &[]) {
+                Ok(file) => file,
+                Err(_) => {
+                    reader_refusals += 1;
+                    continue;
+                }
+            };
+            components += masked_file.components.len();
+            if masked_file.components.len() != typed_file.components.len() {
+                fields.record(
+                    "component-count",
+                    format!(
+                        "{}: masked {}, typed {}",
+                        fixture(),
+                        masked_file.components.len(),
+                        typed_file.components.len()
+                    ),
+                );
+                continue;
+            }
+            for (left, right) in masked_file.components.iter().zip(&typed_file.components) {
+                let Some(facts) = typed
+                    .components
+                    .iter()
+                    .find(|facts| facts.name == left.name)
+                else {
+                    fields.record(
+                        "no-typed-facts",
+                        format!("{}: component {} has no typed facts", fixture(), left.name),
+                    );
+                    continue;
+                };
+                let left_key = (
+                    left.name.clone(),
+                    left.is_v2,
+                    left.is_entry,
+                    left.is_dialog,
+                    left.is_reusable,
+                );
+                let right_key = (
+                    right.name.clone(),
+                    right.is_v2,
+                    right.is_entry,
+                    right.is_dialog,
+                    right.is_reusable,
+                );
+                if left_key != right_key {
+                    fields.record(
+                        "five-fields",
+                        format!("{}: masked {left_key:?}, typed {right_key:?}", fixture()),
+                    );
+                }
+                // The production reader is the typed one; its declaration offset must be the
+                // byte the typed facts measured, both in source coordinates.
+                if facts.declaration_offset != right.declaration_offset {
+                    fields.record(
+                        "declaration-offset",
+                        format!(
+                            "{}: facts {}, reader {}",
+                            fixture(),
+                            facts.declaration_offset,
+                            right.declaration_offset
+                        ),
+                    );
+                }
+            }
+        }
+
+        println!(
+            "TYPED-COMPONENT files={} typed-refusals={} reader-refusals={} components={}",
+            files.len(),
+            typed_refusals,
+            reader_refusals,
+            components
+        );
+        println!(
+            "TYPED-TABLES builders={builders} locals={locals} extends={extends} styles={styles} animatable={animatable_extends} differences={}",
+            tables.len()
+        );
+        println!("TYPED-FIELDS file-differences={}", fields.len());
+        for (table, (count, example)) in &tables.differences {
+            println!("  TABLE-DIFF {table} x{count}: {example}");
+        }
+        for (field, (count, example)) in &fields.differences {
+            println!("  FIELD-DIFF {field} x{count}: {example}");
+        }
+
+        assert_eq!(files.len(), recorded::FILES, "corpus size");
+        assert_eq!(typed_refusals, recorded::TYPED_REFUSALS, "typed refusals");
+        assert_eq!(
+            reader_refusals,
+            recorded::READER_REFUSALS,
+            "reader refusals"
+        );
+        assert_eq!(builders, recorded::BUILDERS, "builder names");
+        assert_eq!(locals, recorded::LOCALS, "local names");
+        assert_eq!(extends, recorded::EXTENDS, "@Extend declarations");
+        assert_eq!(styles, recorded::STYLES, "@Styles declarations");
+        assert_eq!(
+            animatable_extends,
+            recorded::ANIMATABLE_EXTENDS,
+            "@AnimatableExtend declarations"
+        );
+        assert_eq!(components, recorded::COMPONENTS, "components");
+        assert_eq!(tables.len(), 0, "the two table readings differ");
+        assert_eq!(fields.len(), 0, "the two five-field readings differ");
+    }
+
+    /// **P4 batch 6 — the switched reader answers the masked reader.**
+    ///
+    /// The `syntax` production reader is [`super::typed_file::read`] now, and this gate reads
+    /// every fixture **both ways** — the typed reader, and the masked `oxc` reader it replaced
+    /// ([`super::read_component_file_inner`]) — then compares the two answers field by field.
+    ///
+    /// The five families batch 5 named as residual are re-measured here between the two
+    /// **readers**, so a family the switch did not actually close shows up:
+    ///
+    /// | family | this gate |
+    /// |---|---|
+    /// | `build-body-text` / `builder-method-body-text` | compare after the child-block rewrite, the form the reader stores |
+    /// | `top-level-animatable-generated` / `top-level-concurrent-*` | the typed reader emits the generated function / directive, so the top-level sequence compares directly |
+    /// | `method-text` | compare the lowered text |
+    /// | `component-name` | an anonymous `struct` answers `""` on both sides |
+    /// | `build-body-line` | the typed reader reports the **source** line; the masked reader a line of the widened text. Not compared as equal — the source line is the value the switch adopts (batch 4 §3 proved it is the reference's); the difference count is printed as `body-line-shifts` |
+    ///
+    /// Positions live in two coordinate spaces (the masked reader's spans index the widened
+    /// text, the typed reader's the source), so they are not compared by value; the gate
+    /// compares the **text** every field carries. Product equality is the oracle's job.
+    #[cfg(feature = "syntax")]
+    #[test]
+    fn the_switched_reader_answers_the_masked_reader() {
+        fn bump(
+            map: &mut std::collections::BTreeMap<&'static str, (usize, String)>,
+            key: &'static str,
+            example: String,
+        ) {
+            let entry = map.entry(key).or_insert((0, example));
+            entry.0 += 1;
+        }
+
+        let files = ets_files();
+        let mut counts: std::collections::BTreeMap<&'static str, (usize, String)> =
+            std::collections::BTreeMap::new();
+        let mut compared = 0usize;
+        let mut typed_refusals = 0usize;
+        let mut reader_refusals = 0usize;
+        let mut components = 0usize;
+        let mut fields = 0usize;
+        let mut methods = 0usize;
+        let mut body_line_shifts = 0usize;
+        let mut value_used_differences = 0usize;
+        let mut value_used_relevant = 0usize;
+
+        for path in &files {
+            let Ok(source) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let fixture = path.display().to_string();
+            let masked_source =
+                crate::build::ets::mask::mask_builder_decorators_with_locals(&source);
+            let Ok(masked) = super::read_component_file_inner(&source, &[], masked_source, &[])
+            else {
+                reader_refusals += 1;
+                continue;
+            };
+            let Some(typed) = super::typed_file::read(&source, &[]) else {
+                typed_refusals += 1;
+                continue;
+            };
+            compared += 1;
+
+            if typed.imports != masked.imports {
+                bump(
+                    &mut counts,
+                    "imports",
+                    format!(
+                        "{}: typed {:?}, masked {:?}",
+                        fixture, typed.imports, masked.imports
+                    ),
+                );
+            }
+            let typed_top: Vec<&String> = typed.top_level_ordered.iter().map(|(_, t)| t).collect();
+            let masked_top: Vec<&String> =
+                masked.top_level_ordered.iter().map(|(_, t)| t).collect();
+            if typed_top != masked_top {
+                bump(
+                    &mut counts,
+                    "top-level",
+                    format!(
+                        "{}: typed {:?}, masked {:?}",
+                        fixture, typed_top, masked_top
+                    ),
+                );
+            }
+            if typed.animatable_extends != masked.animatable_extends {
+                bump(
+                    &mut counts,
+                    "animatable-tables",
+                    format!(
+                        "{}: typed {:?}, masked {:?}",
+                        fixture, typed.animatable_extends, masked.animatable_extends
+                    ),
+                );
+            }
+            // ---- the `@Builder` function table
+            if typed.builders.len() != masked.builders.len() {
+                bump(
+                    &mut counts,
+                    "builder-count",
+                    format!(
+                        "{}: typed {}, masked {}",
+                        fixture,
+                        typed.builders.len(),
+                        masked.builders.len()
+                    ),
+                );
+            } else {
+                for (t, m) in typed.builders.iter().zip(&masked.builders) {
+                    // The leading blank lines replay the body's own line; the text after them is
+                    // what the emitter reads.
+                    if t.name != m.name
+                        || t.is_export != m.is_export
+                        || t.params != m.params
+                        || t.comment != m.comment
+                        || t.body.trim_start_matches('\n') != m.body.trim_start_matches('\n')
+                    {
+                        bump(
+                            &mut counts,
+                            "builder-fields",
+                            format!(
+                                "{} {}: params {:?}/{:?}, body {:?}/{:?}",
+                                fixture,
+                                m.name,
+                                t.params,
+                                m.params,
+                                t.body.trim_start_matches('\n'),
+                                m.body.trim_start_matches('\n')
+                            ),
+                        );
+                    }
+                }
+            }
+            // ---- components
+            if typed.components.len() != masked.components.len() {
+                bump(
+                    &mut counts,
+                    "component-count",
+                    format!(
+                        "{}: typed {}, masked {}",
+                        fixture,
+                        typed.components.len(),
+                        masked.components.len()
+                    ),
+                );
+                continue;
+            }
+            for (t, m) in typed.components.iter().zip(&masked.components) {
+                components += 1;
+                if t.name != m.name
+                    || t.is_entry != m.is_entry
+                    || t.is_dialog != m.is_dialog
+                    || t.is_v2 != m.is_v2
+                    || t.is_reusable != m.is_reusable
+                    || t.is_exported != m.is_exported
+                    || t.computed != m.computed
+                    || t.has_monitor != m.has_monitor
+                    || t.struct_builders != m.struct_builders
+                    || t.freeze_when_inactive != m.freeze_when_inactive
+                    || t.mem_opt_strategy != m.mem_opt_strategy
+                {
+                    bump(
+                        &mut counts,
+                        "component-fields",
+                        format!(
+                            "{} {}: typed entry {} v2 {} reusable {} exported {} computed {:?} monitor {} error {:?}/{:?}, masked entry {} v2 {} reusable {} exported {} computed {:?} monitor {} error {:?}/{:?}",
+                            fixture,
+                            m.name,
+                            t.is_entry,
+                            t.is_v2,
+                            t.is_reusable,
+                            t.is_exported,
+                            t.computed,
+                            t.has_monitor,
+                            t.freeze_when_inactive,
+                            t.mem_opt_strategy,
+                            m.is_entry,
+                            m.is_v2,
+                            m.is_reusable,
+                            m.is_exported,
+                            m.computed,
+                            m.has_monitor,
+                            m.freeze_when_inactive,
+                            m.mem_opt_strategy
+                        ),
+                    );
+                }
+                if t.build_comment != m.build_comment {
+                    bump(
+                        &mut counts,
+                        "build-comment",
+                        format!(
+                            "{} {}: typed {:?}, masked {:?}",
+                            fixture, m.name, t.build_comment, m.build_comment
+                        ),
+                    );
+                }
+                if t.build_body != m.build_body {
+                    bump(
+                        &mut counts,
+                        "build-body-text",
+                        format!(
+                            "{} {}: typed {:?}, masked {:?}",
+                            fixture, m.name, t.build_body, m.build_body
+                        ),
+                    );
+                }
+                if t.build_body_line != m.build_body_line {
+                    body_line_shifts += 1;
+                }
+                // ---- the attribute tables the component carries
+                if t.extends.len() != m.extends.len() {
+                    bump(
+                        &mut counts,
+                        "extend-count",
+                        format!(
+                            "{} {}: typed {}, masked {}",
+                            fixture,
+                            m.name,
+                            t.extends.len(),
+                            m.extends.len()
+                        ),
+                    );
+                } else {
+                    for (ta, ma) in t.extends.iter().zip(&m.extends) {
+                        if ta.name != ma.name
+                            || ta.comp != ma.comp
+                            || ta.params_text != ma.params_text
+                            || ta.body != ma.body
+                        {
+                            bump(
+                                &mut counts,
+                                "extend-fields",
+                                format!("{} {}: @Extend {}", fixture, m.name, ma.name),
+                            );
+                        }
+                    }
+                }
+                if t.styles.len() != m.styles.len() {
+                    bump(
+                        &mut counts,
+                        "style-count",
+                        format!(
+                            "{} {}: typed {}, masked {}",
+                            fixture,
+                            m.name,
+                            t.styles.len(),
+                            m.styles.len()
+                        ),
+                    );
+                } else {
+                    for (ta, ma) in t.styles.iter().zip(&m.styles) {
+                        if ta.name != ma.name
+                            || ta.comp != ma.comp
+                            || ta.params_text != ma.params_text
+                            || ta.body != ma.body
+                        {
+                            bump(
+                                &mut counts,
+                                "style-fields",
+                                format!("{} {}: @Styles {}", fixture, m.name, ma.name),
+                            );
+                        }
+                    }
+                }
+                // ---- fields
+                if t.fields.len() != m.fields.len() {
+                    bump(
+                        &mut counts,
+                        "field-count",
+                        format!(
+                            "{} {}: typed {}, masked {}",
+                            fixture,
+                            m.name,
+                            t.fields.len(),
+                            m.fields.len()
+                        ),
+                    );
+                } else {
+                    for (tf, mf) in t.fields.iter().zip(&m.fields) {
+                        fields += 1;
+                        if tf.name != mf.name
+                            || tf.decorators != mf.decorators
+                            || tf.decorator_texts != mf.decorator_texts
+                            || tf.is_readonly != mf.is_readonly
+                            || tf.is_static != mf.is_static
+                            || tf.is_optional != mf.is_optional
+                            || tf.accessibility != mf.accessibility
+                            || tf.watch_method != mf.watch_method
+                            || tf.key_expr != mf.key_expr
+                            || tf.key_value != mf.key_value
+                            || tf.type_text != mf.type_text
+                            || tf.initial != mf.initial
+                            || tf.comment != mf.comment
+                            || tf.trailing_comment != mf.trailing_comment
+                            || tf.comment_indent != mf.comment_indent
+                        {
+                            bump(
+                                &mut counts,
+                                "field-fields",
+                                format!(
+                                    "{} {}.{}: decorators {:?}/{:?} type {:?}/{:?} initial {:?}/{:?} comment {:?}/{:?}",
+                                    fixture,
+                                    m.name,
+                                    mf.name,
+                                    tf.decorator_texts,
+                                    mf.decorator_texts,
+                                    tf.type_text,
+                                    mf.type_text,
+                                    tf.initial,
+                                    mf.initial,
+                                    tf.comment,
+                                    mf.comment
+                                ),
+                            );
+                        }
+                    }
+                }
+                // ---- methods
+                if t.methods.len() != m.methods.len() {
+                    bump(
+                        &mut counts,
+                        "method-count",
+                        format!(
+                            "{} {}: typed {}, masked {}",
+                            fixture,
+                            m.name,
+                            t.methods.len(),
+                            m.methods.len()
+                        ),
+                    );
+                } else {
+                    for (tm, mm) in t.methods.iter().zip(&m.methods) {
+                        methods += 1;
+                        if tm != mm {
+                            bump(
+                                &mut counts,
+                                "method-text",
+                                format!("{} {}: typed {:?}, masked {:?}", fixture, m.name, tm, mm),
+                            );
+                        }
+                    }
+                }
+                // ---- struct-level `@Builder` methods
+                if t.struct_builder_methods.len() != m.struct_builder_methods.len() {
+                    bump(
+                        &mut counts,
+                        "builder-method-count",
+                        format!(
+                            "{} {}: typed {}, masked {}",
+                            fixture,
+                            m.name,
+                            t.struct_builder_methods.len(),
+                            m.struct_builder_methods.len()
+                        ),
+                    );
+                } else {
+                    for (tb, mb) in t
+                        .struct_builder_methods
+                        .iter()
+                        .zip(&m.struct_builder_methods)
+                    {
+                        if tb.signature != mb.signature || tb.body != mb.body {
+                            bump(
+                                &mut counts,
+                                "builder-method-body-text",
+                                format!(
+                                    "{} {}: signature {:?}/{:?} body {:?}/{:?}",
+                                    fixture, m.name, tb.signature, mb.signature, tb.body, mb.body
+                                ),
+                            );
+                        }
+                        if tb.comment != mb.comment {
+                            bump(
+                                &mut counts,
+                                "builder-method-comment",
+                                format!(
+                                    "{} {}: typed {:?}, masked {:?}",
+                                    fixture, m.name, tb.comment, mb.comment
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+
+            // ---- `value_used`: the set decides which import bindings stay value imports.
+            let mut relevant: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for import in &masked.imports {
+                for token in crate::build::lex::tokenize(import) {
+                    if token.kind == crate::build::lex::Kind::Ident
+                        && !matches!(token.text, "import" | "type" | "as" | "from" | "export")
+                    {
+                        relevant.insert(token.text.to_string());
+                    }
+                }
+            }
+            let typed_only: Vec<&String> = typed
+                .value_used
+                .difference(&masked.value_used)
+                .filter(|name| relevant.contains(*name))
+                .collect();
+            let masked_only: Vec<&String> = masked
+                .value_used
+                .difference(&typed.value_used)
+                .filter(|name| relevant.contains(*name))
+                .collect();
+            if !typed_only.is_empty() || !masked_only.is_empty() {
+                value_used_relevant += 1;
+                bump(
+                    &mut counts,
+                    "value-used",
+                    format!(
+                        "{}: typed-only {:?}, masked-only {:?}",
+                        fixture, typed_only, masked_only
+                    ),
+                );
+            }
+            value_used_differences += typed
+                .value_used
+                .symmetric_difference(&masked.value_used)
+                .count();
+        }
+
+        let total: usize = counts.values().map(|(count, _)| *count).sum();
+        println!(
+            "TYPED-FILE files={} compared={} typed-refusals={} reader-refusals={} components={} fields={} methods={} body-line-shifts={} value-used-symmetric={} value-used-relevant-files={} differences={}",
+            files.len(),
+            compared,
+            typed_refusals,
+            reader_refusals,
+            components,
+            fields,
+            methods,
+            body_line_shifts,
+            value_used_differences,
+            value_used_relevant,
+            total
+        );
+        for (key, (count, example)) in &counts {
+            println!("  FILE-DIFF {key} x{count}: {example}");
+        }
+        assert_eq!(typed_refusals, 0, "the typed reader refused a file");
+        assert_eq!(reader_refusals, 16, "the masked reader's own refusals");
+        assert_eq!(
+            value_used_relevant, 0,
+            "value_used differs on an import binding"
+        );
+        assert_eq!(total, 0, "the two readers' answers differ");
+    }
+
+    /// C4: the source map's anchors, read off the typed render.
+    ///
+    /// `ComponentInfo::source_positions` has two readings: the typed render's items (source
+    /// coordinates, [`super::ComponentInfo::typed_render`]) and the masked body through
+    /// `parse_build_at` (the widened text's coordinates with `column_shift` taken back off). The
+    /// two trees describe the same file in two coordinate spaces — the masked reader parses the
+    /// text the masking pass and `preprocess` produced, so its positions are that text's — which
+    /// is why this gate holds each arm to its own space instead of comparing raw numbers:
+    ///
+    /// * structure: every component, its field names, its `build()` presence and its call names
+    ///   in order are the same in both readings;
+    /// * anchors: every typed position resolves, in the **source**, to the token it names — the
+    ///   struct's name for `declaration`, `build` for `build`, the field's name for a field, and
+    ///   the component's name (the head of `Names.Card`) for a call.
+    #[test]
+    fn the_typed_render_answers_the_masked_source_positions() {
+        fn offset_at(text: &str, line: usize, column: usize) -> Option<usize> {
+            if line == 0 || column == 0 {
+                return None;
+            }
+            let mut start = 0usize;
+            for _ in 1..line {
+                start += text.get(start..)?.find('\n')? + 1;
+            }
+            let offset = start + column - 1;
+            (offset <= text.len()).then_some(offset)
+        }
+
+        let mut files = 0usize;
+        let mut compared = 0usize;
+        let mut typed_absent = 0usize;
+        let mut masked_refused = 0usize;
+        let mut calls = 0usize;
+        let mut anchors = 0usize;
+        let mut structural = 0usize;
+        let mut unanchored = 0usize;
+        let mut examples: Vec<String> = Vec::new();
+        for path in ets_files() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(masked) = super::read_component_file_masked(&source) else {
+                continue;
+            };
+            let masked_positions: Vec<_> = masked
+                .components
+                .iter()
+                .map(super::ComponentInfo::source_positions)
+                .collect();
+            let Ok(typed) = super::read_component_file_typed(&source) else {
+                continue;
+            };
+            files += 1;
+            assert_eq!(
+                typed.components.len(),
+                masked_positions.len(),
+                "{}: both readers report the same components",
+                path.display()
+            );
+            let pairs = typed
+                .components
+                .iter()
+                .zip(masked.components.iter())
+                .zip(masked_positions.iter());
+            for ((component, masked_component), masked) in pairs {
+                let Some(body) = &masked_component.build_body else {
+                    continue;
+                };
+                compared += 1;
+                if component.typed_render.is_none() {
+                    typed_absent += 1;
+                    continue;
+                }
+                // The masked arm answers no call when `oxc` refuses the body (`ui-build-return`,
+                // `ui-build-with-return`); that is the refusal the typed reader answers, counted
+                // here instead of being read as "a body without calls".
+                let refused = crate::build::stage::process_component_build::parse(
+                    body,
+                    &crate::build::stage::utils::collect_array_types(component),
+                    component.build_body_line,
+                )
+                .is_err();
+                if refused {
+                    masked_refused += 1;
+                    continue;
+                }
+                let typed = component.source_positions();
+                // 1. Structure: the same component, the same fields, the same calls in order.
+                let typed_fields: Vec<&String> =
+                    typed.fields.iter().map(|(name, _)| name).collect();
+                let masked_fields: Vec<&String> =
+                    masked.fields.iter().map(|(name, _)| name).collect();
+                let typed_calls: Vec<&String> = typed.calls.iter().map(|(name, _)| name).collect();
+                let masked_calls: Vec<&String> =
+                    masked.calls.iter().map(|(name, _)| name).collect();
+                if typed.name != masked.name
+                    || typed_fields != masked_fields
+                    || typed_calls != masked_calls
+                    || typed.build.is_some() != masked.build.is_some()
+                {
+                    structural += 1;
+                    if examples.len() < 20 {
+                        examples.push(format!(
+                            "{} / {}: fields {:?} vs {:?}, calls {:?} vs {:?}",
+                            path.display(),
+                            component.name,
+                            typed_fields,
+                            masked_fields,
+                            typed_calls,
+                            masked_calls
+                        ));
+                    }
+                    continue;
+                }
+                // 2. Each typed anchor is a source position naming its own token.
+                let declaration = component.name.is_empty()
+                    || offset_at(&source, typed.declaration.line, typed.declaration.column)
+                        .is_some_and(|at| source[at..].starts_with(&component.name));
+                let build = typed.build.is_none_or(|position| {
+                    offset_at(&source, position.line, position.column)
+                        .is_some_and(|at| source[at..].starts_with("build"))
+                });
+                let fields = typed.fields.iter().all(|(name, position)| {
+                    offset_at(&source, position.line, position.column)
+                        .is_some_and(|at| source[at..].starts_with(name.as_str()))
+                });
+                let positioned = typed.calls.iter().all(|(name, position)| {
+                    calls += 1;
+                    let head = name.split('.').next().unwrap_or(name);
+                    offset_at(&source, position.line, position.column)
+                        .is_some_and(|at| source[at..].starts_with(head))
+                });
+                anchors += 1;
+                let anchored = declaration && build && fields && positioned;
+                if !anchored {
+                    unanchored += 1;
+                    if examples.len() < 20 {
+                        examples.push(format!(
+                            "{} / {}: declaration {:?}, build {:?}, calls {:?}",
+                            path.display(),
+                            component.name,
+                            typed.declaration,
+                            typed.build,
+                            typed.calls
+                        ));
+                    }
+                }
+            }
+        }
+        println!(
+            "C4-POSITIONS files={files} compared={compared} typed-absent={typed_absent} \
+             masked-refused={masked_refused} calls={calls} anchored={anchors} \
+             structure-mismatches={structural} unanchored={unanchored}"
+        );
+        for example in &examples {
+            println!("  POSITION-DIFF {example}");
+        }
+        assert!(compared > 1300, "only {compared} components compared");
+        assert_eq!(typed_absent, 0, "a component without a typed render");
+        assert_eq!(
+            masked_refused, 4,
+            "the four bodies `oxc` refuses, which the typed render answers"
+        );
+        assert_eq!(
+            structural, 0,
+            "the two readings describe different structures"
+        );
+        assert_eq!(
+            unanchored, 0,
+            "a typed anchor does not name its token in the source"
+        );
+        assert!(calls > 3000, "only {calls} calls checked");
+    }
+
+    /// C5-KEYSPAN: both readers put the key argument's span on the same bytes.
+    ///
+    /// `FieldInfo::key_span` is a stage-own `(start, end)` pair since this batch. The typed
+    /// reader records **source** offsets; the masked reader records offsets of the text `oxc`
+    /// parsed (`preprocess` + the child-block rewrite), one byte shorter per `struct` ->
+    /// `class` and wider after every rewritten child block, so the two arms' raw pairs are not
+    /// comparable by value (the same reason the C4 source-position gate holds each arm to its
+    /// own space). The gate compares the facts that do not depend on the space:
+    ///
+    /// * both readers agree whether a field carries a key argument at all;
+    /// * they carry the same key text (`key_expr`);
+    /// * the typed pair slices the **source** to that text, so the pair is a source offset;
+    /// * the two pairs cover the same byte count: the argument is copied verbatim into the text
+    ///   `oxc` parses, so the space cannot change its length.
+    #[cfg(feature = "syntax")]
+    #[test]
+    fn the_two_readers_agree_on_the_key_argument_span() {
+        let mut files = 0usize;
+        let mut components = 0usize;
+        let mut fields = 0usize;
+        let mut keyed = 0usize;
+        let mut masked_refused = 0usize;
+        let mut presence_differences = 0usize;
+        let mut key_text_differences = 0usize;
+        let mut typed_anchor_differences = 0usize;
+        let mut length_differences = 0usize;
+        let mut examples: Vec<String> = Vec::new();
+        for path in ets_files() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(masked) = super::read_component_file_masked(&source) else {
+                masked_refused += 1;
+                continue;
+            };
+            let Ok(typed) = super::read_component_file_typed(&source) else {
+                continue;
+            };
+            files += 1;
+            if typed.components.len() != masked.components.len() {
+                continue;
+            }
+            for (t, m) in typed.components.iter().zip(&masked.components) {
+                components += 1;
+                if t.fields.len() != m.fields.len() {
+                    continue;
+                }
+                for (tf, mf) in t.fields.iter().zip(&m.fields) {
+                    fields += 1;
+                    match (tf.key_span, mf.key_span) {
+                        (None, None) => {}
+                        (Some((ts, te)), Some((ms, me))) => {
+                            keyed += 1;
+                            if tf.key_expr != mf.key_expr {
+                                key_text_differences += 1;
+                                if examples.len() < 20 {
+                                    examples.push(format!(
+                                        "{} {}.{}: key text {:?}/{:?}",
+                                        path.display(),
+                                        m.name,
+                                        mf.name,
+                                        tf.key_expr,
+                                        mf.key_expr
+                                    ));
+                                }
+                            }
+                            if source.get(ts..te).map(str::trim) != tf.key_expr.as_deref() {
+                                typed_anchor_differences += 1;
+                                if examples.len() < 20 {
+                                    examples.push(format!(
+                                        "{} {}.{}: source[{ts}..{te}] {:?} for key {:?}",
+                                        path.display(),
+                                        m.name,
+                                        mf.name,
+                                        source.get(ts..te).map(str::trim),
+                                        tf.key_expr
+                                    ));
+                                }
+                            }
+                            let same_length = te >= ts && me >= ms && te - ts == me - ms;
+                            if !same_length {
+                                length_differences += 1;
+                                if examples.len() < 20 {
+                                    examples.push(format!(
+                                        "{} {}.{}: typed {ts}..{te} ({} bytes), masked {ms}..{me} ({} bytes)",
+                                        path.display(),
+                                        m.name,
+                                        mf.name,
+                                        te.saturating_sub(ts),
+                                        me.saturating_sub(ms)
+                                    ));
+                                }
+                            }
+                        }
+                        (typed_span, masked_span) => {
+                            presence_differences += 1;
+                            if examples.len() < 20 {
+                                examples.push(format!(
+                                    "{} {}.{}: typed {typed_span:?}, masked {masked_span:?}",
+                                    path.display(),
+                                    m.name,
+                                    mf.name
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "C5-KEYSPAN files={files} components={components} fields={fields} keyed={keyed}              masked-refused={masked_refused} presence-differences={presence_differences}              key-text-differences={key_text_differences}              typed-anchor-differences={typed_anchor_differences}              length-differences={length_differences}"
+        );
+        for example in &examples {
+            println!("  KEYSPAN-DIFF {example}");
+        }
+        assert!(keyed > 0, "no keyed field was compared");
+        assert_eq!(
+            presence_differences, 0,
+            "one reader records a key argument where the other records none"
+        );
+        assert_eq!(
+            key_text_differences, 0,
+            "the two readers disagree on the key text"
+        );
+        assert_eq!(
+            typed_anchor_differences, 0,
+            "a typed key pair does not slice the source to the key text"
+        );
+        assert_eq!(
+            length_differences, 0,
+            "the two key pairs cover different byte counts"
+        );
     }
 }

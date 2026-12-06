@@ -5,7 +5,7 @@ interface BatchProbe87_Params {}
 interface Named {
 	name: string;
 }
-class Holder<T extends Named> {
+class Holder {
 	item: T | null = null;
 }
 function read(): number {

@@ -45,13 +45,21 @@
 
 use std::cell::RefCell;
 
+#[cfg(test)]
 use oxc_allocator::Allocator;
+#[cfg(test)]
 use oxc_ast::ast::{Expression, MemberExpression};
+#[cfg(test)]
 use oxc_ast_visit::{walk, Visit};
+#[cfg(test)]
 use oxc_parser::Parser;
+#[cfg(test)]
 use oxc_span::SourceType;
 
 use crate::build::lex::{tokenize, Kind};
+
+use crate::aim::node::{AimFile, ConstValue, Declaration, EnumMember};
+use crate::aim::pass::{visit_declarations, DeclarationPosition};
 
 /// One enum member's compile-time value.
 #[derive(Clone)]
@@ -101,7 +109,8 @@ pub(crate) fn set_const_enums(entries: &[ConstEnumTable]) {
     });
 }
 
-fn project_const_enums() -> Vec<ConstEnumTable> {
+/// The project tables published by [], for the passes and the text release.
+pub(crate) fn project_const_enums() -> Vec<ConstEnumTable> {
     PROJECT_CONST_ENUMS.with(|cell| cell.borrow().clone())
 }
 
@@ -109,6 +118,13 @@ fn project_const_enums() -> Vec<ConstEnumTable> {
 ///
 /// A name declared twice with different members is dropped: at a use site there is no way to
 /// tell which declaration is meant, and a wrong literal is worse than none.
+///
+/// The token scan is the **oracle** now: the project table is built from AIM
+/// (`aim::pass::const_enum::collect`), and this function is what that collection is held to over
+/// the corpus (`const_enum::tests::the_collected_tables_are_the_text_collected_tables`). It is
+/// kept because a table read off the text and a table read off the nodes are two independent
+/// readings of one fact, and the gate needs both.
+#[cfg(test)]
 pub(crate) fn collect_const_enums(sources: &[String]) -> Vec<ConstEnumTable> {
     let mut table: Vec<ConstEnumTable> = Vec::new();
     let mut ambiguous: Vec<String> = Vec::new();
@@ -130,7 +146,34 @@ pub(crate) fn collect_const_enums(sources: &[String]) -> Vec<ConstEnumTable> {
     table
 }
 
-/// Give every enum member the value TypeScript gives it, and inline a `const enum`'s uses.
+/// Write every enum member's TypeScript value into its declaration.
+///
+/// The value half of the retired text pass — **the oracle now** (D11-4).
+///
+/// P3 (`aim::pass::enum_members`) settles the same values on AIM and [`enum_member_edits`]
+/// releases them from the nodes, so no production path calls this any more. It had two: the
+/// JavaScript half, whose emit wrote a member initializer's text into the IIFE it built (P5 reads
+/// P3's settled value instead), and a plain module with no directive facts, which
+/// `ets_plain::lower_to_aim` kept as text (D11-4 deleted that gate: the reason it existed —
+/// a printer that normalised — went away when the printer did). The gate
+/// `the_renderer_writes_what_the_retired_text_pass_wrote` still holds [`enum_member_edits`] to it.
+#[cfg(test)]
+pub(crate) fn fill_enum_values(text: &str) -> String {
+    let tokens: Vec<crate::build::lex::Token<'_>> = tokenize(text)
+        .into_iter()
+        .filter(|token| token.kind != Kind::Comment)
+        .collect();
+    let (_local, edits, _erased) = scan_enums(&tokens);
+    apply_edits(text, edits)
+}
+
+/// The whole retired text pass: member values **and** `const enum` use inlining, in one edit list.
+///
+/// The oracle of the text half: the tests below and the renderer gate are written against it.
+/// Both halves are AIM passes now (P3's `value`, P4's substitution); [`fill_enum_values`] stays in
+/// production only on the text-only paths. The two halves are never applied in sequence, because
+/// the inlining offsets were measured on the text the value half would have rewritten.
+#[cfg(test)]
 pub(crate) fn fill_enum_initializers(text: &str) -> String {
     let tokens: Vec<crate::build::lex::Token<'_>> = tokenize(text)
         .into_iter()
@@ -153,6 +196,11 @@ pub(crate) fn fill_enum_initializers(text: &str) -> String {
 
 /// Erase the `const enum` declarations whose uses are already literals.
 ///
+/// **The oracle now.** P5 (`aim::pass::js_half_emit`) drops the declaration on AIM, which is what
+/// the back end reads; this text half is what the `ets_js_emit` oracle runs against, and the gate
+/// `js_half_emit::tests::the_settled_file_is_the_lowering_of_the_emitted_text` holds the pass to
+/// it (D11-4, `D11-DESIGN.md` §3.3 P5).
+///
 /// The reference sends a file carrying `@ts-nocheck`/`@ts-ignore` (and no `@keepTs`) through
 /// TypeScript's own JavaScript emit ([`crate::build::ets_transform::emits_js`]), where a
 /// `const enum` has no runtime value at all: the declaration is dropped and only the inlined
@@ -169,6 +217,7 @@ pub(crate) fn fill_enum_initializers(text: &str) -> String {
 /// (`visitConstEnum`), so `K.A.toString()` is `(7).toString()` by the time this pass runs, and the
 /// erase only ever removes a declaration nothing names any more. See [`value_uses`] for how the
 /// reference spells that literal and why parentheses are the equivalent here.
+#[cfg(test)]
 pub(crate) fn drop_const_enums(text: &str) -> String {
     let tokens: Vec<crate::build::lex::Token<'_>> = tokenize(text)
         .into_iter()
@@ -190,6 +239,101 @@ pub(crate) fn drop_const_enums(text: &str) -> String {
         })
         .collect();
     apply_edits(text, edits)
+}
+
+/// The edits that write the settled member values into `source`.
+///
+/// Enumeration comes from AIM — the declarations P3 settled — while positions come from the text
+/// (AIM keeps no spelling). Inside a member's own span the rule is the retired value half's: an
+/// implicit member takes ` = <literal>` right after its name token, an explicit initializer the
+/// source already spells as that literal is left alone (so a comment between the `=` and the
+/// value survives), and any other initializer is replaced by the canonical literal with the one
+/// leading space the old pass wrote. A string literal is spelled as the source wrote it (the old
+/// pass's canonical was the token's own text), so a single-token one is never rewritten.
+///
+/// Byte-identical to `fill_enum_values` (the oracle, `#[cfg(test)]`) over the corpus: the gate
+/// `the_renderer_writes_what_the_retired_text_pass_wrote` holds the renderer to that oracle, and
+/// the fixtures' staged text is compared before and after the batch.
+pub(crate) fn enum_member_edits(source: &str, file: &mut AimFile) -> Vec<(usize, usize, String)> {
+    let tokens: Vec<crate::build::lex::Token<'_>> = tokenize(source)
+        .into_iter()
+        .filter(|token| token.kind != Kind::Comment)
+        .collect();
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    visit_declarations(&mut file.statements, &mut |position| {
+        let DeclarationPosition::Declaration(Declaration::Enum(enumeration)) = position else {
+            return;
+        };
+        for member in &enumeration.members {
+            member_edits(&tokens, member, &mut edits);
+        }
+    });
+    edits
+}
+
+/// One member's edit, inside its own span.
+fn member_edits(
+    tokens: &[crate::build::lex::Token<'_>],
+    member: &EnumMember,
+    edits: &mut Vec<(usize, usize, String)>,
+) {
+    let Some(value) = &member.value else {
+        return;
+    };
+    let start = member.span.start as usize;
+    let end = member.span.end as usize;
+    // The name token is the member's first: the old scanner read the same token after the
+    // `{`/`,` (comments are not tokens), and a string name carries its quotes inside its span.
+    let Some(name) = tokens
+        .iter()
+        .find(|token| token.start >= start && token.start < end)
+    else {
+        return;
+    };
+    if member.init.is_none() {
+        // `Off,` -> `Off = 0`: the value is inserted right after the name.
+        let crate::aim::node::ConstValue::Number(value_number) = value else {
+            return;
+        };
+        edits.push((name.end, name.end, format!(" = {}", number(*value_number))));
+        return;
+    }
+    // The canonical spelling is the old pass's: a number as `number()` writes it, a string as the
+    // source spelled the literal (its token text, quotes included).
+    let canonical = match value {
+        crate::aim::node::ConstValue::Number(value_number) => number(*value_number),
+        crate::aim::node::ConstValue::String(_) => {
+            let Some(literal) = tokens.iter().find(|token| {
+                token.start >= name.end && token.start < end && token.kind == Kind::Str
+            }) else {
+                return;
+            };
+            literal.text.to_string()
+        }
+    };
+    // The assignment's `=`: the first one after the name, exactly the token the old scanner took.
+    let Some(equals) = tokens
+        .iter()
+        .find(|token| token.start >= name.end && token.start < end && token.is_punct('='))
+    else {
+        return;
+    };
+    // The member's span ends at its last initializer token, which is where the old scanner's
+    // replacement ended (the comma/close brace is not part of the span).
+    let init_end = end;
+    // `spells_the_literal`: the initializer is already the one token the canonical literal reads
+    // as, so the source as written (comments included) is kept.
+    let inside: Vec<&crate::build::lex::Token<'_>> = tokens
+        .iter()
+        .filter(|token| token.start >= equals.end && token.end <= init_end)
+        .collect();
+    if matches!(
+        inside.as_slice(),
+        [one] if (one.kind == Kind::Number || one.kind == Kind::Str) && one.text == canonical
+    ) {
+        return;
+    }
+    edits.push((equals.end, init_end, format!(" {canonical}")));
 }
 
 /// What one token stream declares: the `const enum` tables that can be inlined, the edits that
@@ -338,6 +482,10 @@ fn const_enums_in(source: &str) -> Vec<ConstEnumTable> {
 /// Only value positions are collected. TypeScript parses `K.A` in a type position as a
 /// qualified type name, never as a member expression, which is why the walk below can decide
 /// this without a type checker (`fixtures/const-enum-inline`).
+///
+/// The oxc walk is the **oracle** now: P4 reads the same fact off the AIM nodes
+/// (`aim::pass::const_enum::run`), and this is what its nodes are held to over the corpus.
+#[cfg(test)]
 fn value_uses(text: &str, tables: &[ConstEnum]) -> Vec<(usize, usize, String)> {
     struct Uses<'t> {
         tables: &'t [ConstEnum],
@@ -410,7 +558,133 @@ fn value_uses(text: &str, tables: &[ConstEnum]) -> Vec<(usize, usize, String)> {
     hits
 }
 
+/// The literal a member value is written as when nothing of the source is available.
+///
+/// A canonical number, or a string in double quotes with the two escapes a JavaScript literal
+/// needs. The AIM pass (`aim::pass::const_enum::run`) uses this for the table it builds from a
+/// file's **own** declarations — it carries no text to spell from — while the project table, built
+/// from `(AIM, source)` pairs, carries the declaration's own spelling ([`member_literal`]); that
+/// one is what reaches the emitted text.
+pub(crate) fn canonical_literal(value: &ConstValue) -> String {
+    match value {
+        ConstValue::Number(value) => number(*value),
+        ConstValue::String(text) => quote(text),
+    }
+}
+
+/// The literal a settled member's value is inlined as, spelled the way its declaration spelled it.
+///
+/// AIM keeps a string's **content**, not its quotes, and the reference re-emits the declaration's
+/// spelling at the use site (the retired pass kept `Value::Text` as the string token's own text),
+/// so the spelling is read back off the member's initializer span. A value that did not come from
+/// a string literal in this declaration falls back to [`canonical_literal`].
+pub(crate) fn member_literal(
+    value: &ConstValue,
+    init: Option<&crate::aim::node::Expression>,
+    source: &str,
+) -> String {
+    match value {
+        ConstValue::Number(_) => canonical_literal(value),
+        ConstValue::String(_) => init
+            .and_then(|init| string_spelling(init, source))
+            .unwrap_or_else(|| canonical_literal(value)),
+    }
+}
+
+/// The source text of the string literal inside `expression`, if it has one.
+///
+/// The value of a string member can only come from a string literal, optionally inside the
+/// parentheses and the unary `+` a member may be spelled through (`A = ('a')`, `A = +'a'`), so the
+/// search follows exactly those wrappers.
+fn string_spelling(expression: &crate::aim::node::Expression, source: &str) -> Option<String> {
+    use crate::aim::node::Expression as Aim;
+    match expression {
+        Aim::String(literal) => source
+            .get(literal.span.start as usize..literal.span.end as usize)
+            .map(str::to_string),
+        Aim::Parenthesized(parenthesized) => string_spelling(&parenthesized.expression, source),
+        Aim::Unary(unary) => string_spelling(&unary.argument, source),
+        _ => None,
+    }
+}
+
+/// `"…"` with the two escapes a JavaScript string literal needs.
+fn quote(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for character in text.chars() {
+        if character == '"' || character == '\\' {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// The edits that put the settled `const enum` literals back into `source`: P4's text release.
+///
+/// Enumeration comes from AIM — the pass has already replaced each value read with a literal
+/// carrying the span of the access it replaced — while the literal itself is the table's, spelled
+/// the way its declaration spelled it. The rule is the retired text pass's: the access is replaced
+/// whole, and a substituted literal immediately followed by `.` is parenthesised
+/// (`K.A.toString()` becomes `(7).toString()`, which is the reference's `visitConstEnum` plus the
+/// synthetic comment that suppresses its printer's second dot).
+///
+/// The node is a substituted use when the source at its span spells `Name.Member` for a table
+/// entry: an access the source wrote cannot be a literal there, and a literal the source wrote
+/// cannot spell one, so the two are told apart without keeping a second tree.
+pub(crate) fn const_enum_uses_edits(
+    source: &str,
+    file: &mut AimFile,
+) -> Vec<(usize, usize, String)> {
+    let mut tables = crate::aim::pass::const_enum::tables_of(file, &mut |member, value| {
+        member_literal(value, member.init.as_ref(), source)
+    });
+    // The file's own declarations win over the project entry of the same name: a use site
+    // resolves in module scope first.
+    for (name, members) in project_const_enums() {
+        if !tables.iter().any(|(known, _)| *known == name) {
+            tables.push((name, members));
+        }
+    }
+    if tables.is_empty() {
+        return Vec::new();
+    }
+    let mut edits = Vec::new();
+    crate::aim::pass::visit_expressions(file, &mut |expression| {
+        let span = match expression {
+            crate::aim::node::Expression::Numeric(literal) => literal.span,
+            crate::aim::node::Expression::String(literal) => literal.span,
+            _ => return,
+        };
+        let Some(spelled) = source.get(span.start as usize..span.end as usize) else {
+            return;
+        };
+        let Some((name, property)) = spelled.split_once('.') else {
+            return;
+        };
+        let Some((_, literal)) = tables
+            .iter()
+            .find(|(known, _)| known == name)
+            .and_then(|(_, members)| members.iter().find(|(member, _)| member == property))
+        else {
+            return;
+        };
+        let mut replacement = literal.clone();
+        if source[span.end as usize..].trim_start().starts_with('.') {
+            replacement = format!("({replacement})");
+        }
+        edits.push((span.start as usize, span.end as usize, replacement));
+    });
+    edits
+}
+
 /// Write the edits into the text, from the back, skipping any that overlap one already applied.
+///
+/// The caller of every `#[cfg(test)]` oracle above: the value and const-enum passes run on AIM
+/// now, and these text renderings exist only to hold them.
+#[cfg(test)]
 fn apply_edits(text: &str, mut edits: Vec<(usize, usize, String)>) -> String {
     if edits.is_empty() {
         return text.to_string();
@@ -678,6 +952,66 @@ fn number(value: f64) -> String {
     } else {
         format!("{value}")
     }
+}
+
+/// Every `.ts` file of the fixture corpus whose text mentions `enum`.
+///
+/// The corpus is what this build actually lowers: the fixtures' staged trees (`actual/`,
+/// `golden/`, the single-file `actual.ts`/`golden.ts`) and their project `.ts` sources. The `.ets`
+/// inputs are not here: their enums reach the pass through the staged `.ts` the lowering reads,
+/// and an `.ets` with component syntax is not valid input for the plain front end. Directory
+/// symlinks are not followed (a fixture carries self-referential `project/project` and
+/// `golden/golden` links).
+#[cfg(test)]
+pub(crate) fn enum_corpus_paths() -> Vec<std::path::PathBuf> {
+    fn collect(root: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_dir() {
+                collect(&path, out);
+            } else if file_type.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext == std::ffi::OsStr::new("ts"))
+            {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let mut paths = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return paths;
+    };
+    for entry in entries.flatten() {
+        let fixture = entry.path();
+        if !fixture.is_dir() {
+            continue;
+        }
+        for name in ["actual.ts", "golden.ts"] {
+            let path = fixture.join(name);
+            if path.is_file() {
+                paths.push(path);
+            }
+        }
+        for name in ["actual", "golden"] {
+            collect(&fixture.join(name), &mut paths);
+        }
+        collect(&fixture.join("project").join("src"), &mut paths);
+    }
+    paths.retain(|path| {
+        std::fs::read_to_string(path)
+            .map(|text| text.contains("enum"))
+            .unwrap_or(false)
+    });
+    paths.sort();
+    paths
 }
 
 #[cfg(test)]
@@ -948,5 +1282,202 @@ mod drop_const_enum_tests {
         let src = "const enum E {\n  A,\n  B\n}\nexport const v: number = E.B;\n";
         let inlined = fill_enum_initializers(src);
         assert_eq!(drop_const_enums(&inlined), "export const v: number = 1;\n");
+    }
+}
+
+#[cfg(test)]
+mod renderer_tests {
+    use super::*;
+
+    /// The pre-pass AIM of one source, lowered the way `aim_stage`'s `oxc` base lowers it.
+    fn try_lower(source: &str) -> Option<AimFile> {
+        let alloc = Allocator::default();
+        let parsed = Parser::new(&alloc, source, SourceType::ts()).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        let ctx = crate::build::lower::ets2aim::frontend::legacy::LowerCtx::new(source);
+        Some(crate::build::lower::ets2aim::frontend::legacy::lower_program(&ctx, &parsed.program))
+    }
+
+    /// The renderer writes exactly what the retired value pass wrote, shape for shape.
+    ///
+    /// The shapes are the edit paths the text pass distinguishes: an implicit run, a folded
+    /// explicit initializer, the bases/parentheses/unary forms, a string member, a member that
+    /// is not a constant, an already-canonical initializer, a `const enum`, an exported enum, a
+    /// nested one, and comments on both sides of the `spells-the-literal` rule.
+    #[test]
+    fn the_renderer_writes_what_the_retired_text_pass_wrote() {
+        let sources = [
+            "enum Mode {\n  Off,\n  On\n}\n",
+            "enum Level {\n  Low = 3,\n  Mid = Low * 2,\n  High\n}\n",
+            "enum E {\n  A = 0x10,\n  B = (1 + 2)\n}\n",
+            "enum E {\n  A = -1,\n  B = +4\n}\n",
+            "enum Named {\n  X = 'x',\n  Y = 'y',\n  Z\n}\n",
+            "enum E {\n  A = call(),\n  B\n}\n",
+            "enum Settled {\n  A = 1,\n  B = 2\n}\n",
+            "const enum K {\n  A,\n  B = 5\n}\nlet value = K.A;\n",
+            "export enum Outer {\n  A\n}\n",
+            "namespace N {\n  export enum Inner {\n    B = 2\n  }\n}\n",
+            "enum Commented {\n  A = /* keep */ 2,\n  B = /* drop */ 0x10\n}\n",
+        ];
+        let facts = crate::build::ets::sendable::SendableFacts::default();
+        for source in sources {
+            let mut file = try_lower(source).expect("the shape parses");
+            // Production order: the pass settles the nodes, then the renderer releases them.
+            crate::aim::pass::enum_members::run(
+                &mut file,
+                &crate::aim::pass::PassFacts::none(&facts),
+            )
+            .expect("P3 runs");
+            let rendered = apply_edits(source, enum_member_edits(source, &mut file));
+            assert_eq!(rendered, fill_enum_values(source), "{source}");
+        }
+    }
+
+    /// The corpus gate: every fixture `.ts` file whose text mentions `enum`. The staged trees are
+    /// already settled (the reading is that nothing is rewritten twice); the project `.ts`
+    /// sources carry pre-value declarations, so the edit path runs on real files too.
+    #[test]
+    fn the_renderer_matches_the_retired_text_pass_over_the_corpus() {
+        let mut files = 0usize;
+        let mut refused = 0usize;
+        let mut enums = 0usize;
+        let mut members = 0usize;
+        let mut differ = 0usize;
+        for path in enum_corpus_paths() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let lowered =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_lower(&source)));
+            let Some(Some(mut file)) = lowered.ok() else {
+                refused += 1;
+                continue;
+            };
+            let facts = crate::build::ets::sendable::SendableFacts::default();
+            crate::aim::pass::enum_members::run(
+                &mut file,
+                &crate::aim::pass::PassFacts::none(&facts),
+            )
+            .expect("P3 runs");
+            visit_declarations(&mut file.statements, &mut |position| {
+                if let DeclarationPosition::Declaration(Declaration::Enum(enumeration)) = position {
+                    enums += 1;
+                    members += enumeration.members.len();
+                }
+            });
+            let rendered = apply_edits(&source, enum_member_edits(&source, &mut file));
+            if rendered != fill_enum_values(&source) {
+                differ += 1;
+                println!("ENUM-RENDER-DIFF {}", path.display());
+            }
+            files += 1;
+        }
+        println!(
+            "ENUM-RENDER files={files} enums={enums} members={members} refused={refused} \
+             differ={differ}"
+        );
+        assert!(files > 0, "the corpus carries no `.ts` file with an enum");
+        assert_eq!(
+            differ, 0,
+            "the renderer must write what the retired pass wrote"
+        );
+    }
+
+    /// The pre-pass AIM of one source, settled by P3 and carrying the project's `const enum`
+    /// tables, so P4 can run on it.
+    fn settle_const_enum_uses(source: &str) -> AimFile {
+        let mut file = try_lower(source).expect("the shape parses");
+        let facts = crate::build::ets::sendable::SendableFacts::default();
+        crate::aim::pass::enum_members::run(&mut file, &crate::aim::pass::PassFacts::none(&facts))
+            .expect("P3 runs");
+        let tables = {
+            let mut pairs = [(&mut file, source)];
+            crate::aim::pass::const_enum::collect(
+                pairs
+                    .iter_mut()
+                    .map(|(file, source)| (&mut **file, *source)),
+            )
+        };
+        set_const_enums(&tables);
+        let pass_facts = crate::aim::pass::PassFacts {
+            const_enums: &tables,
+            emits_js: false,
+            sendable: &facts,
+            import_values: None,
+        };
+        crate::aim::pass::const_enum::run(&mut file, &pass_facts).expect("P4 runs");
+        file
+    }
+
+    /// P3's and P4's text releases, merged and applied once — the order `settled_text` uses.
+    fn released(source: &str, file: &mut AimFile) -> String {
+        let mut edits = enum_member_edits(source, file);
+        edits.extend(const_enum_uses_edits(source, file));
+        apply_edits(source, edits)
+    }
+
+    /// The `const enum` release writes exactly what the retired text pass wrote, shape for shape:
+    /// a number member, a folded one, a chained access (the parentheses), a string member in the
+    /// declaration's own spelling, a negative value, a member named in a type position (which
+    /// stays), a plain enum (which is not inlined), and an already-settled declaration.
+    #[test]
+    fn the_const_enum_renderer_writes_what_the_retired_text_pass_wrote() {
+        let sources = [
+            "const enum Kind {\n  A = 1,\n  B = A * 2\n}\nlet x = Kind.A;\nlet y = Kind.B;\n",
+            "const enum Kind {\n  A = 1\n}\nlet s = Kind.A.toString();\n",
+            "const enum Kind {\n  A = 1\n}\nfunction f(a: Kind.A): number {\n  return a;\n}\nlet v: Kind.A = Kind.A;\n",
+            "const enum Str {\n  X = 'x',\n  Y = \"y\"\n}\nlet a = Str.X;\nlet b = Str.Y;\n",
+            "const enum Neg {\n  N = -1\n}\nlet n = Neg.N;\n",
+            "enum Plain {\n  P = 1\n}\nlet p = Plain.P;\n",
+            "const enum Incomplete {\n  A = 1,\n  B = call()\n}\nlet x = Incomplete.A;\n",
+        ];
+        for source in sources {
+            let mut file = settle_const_enum_uses(source);
+            assert_eq!(
+                released(source, &mut file),
+                fill_enum_initializers(source),
+                "{source}"
+            );
+        }
+    }
+
+    /// The corpus gate for P4's release: every fixture `.ts` whose text mentions `enum`, the same
+    /// set the value half is judged over.
+    #[test]
+    fn the_const_enum_renderer_matches_the_retired_text_pass_over_the_corpus() {
+        let mut files = 0usize;
+        let mut enums = 0usize;
+        let mut refused = 0usize;
+        let mut differ = 0usize;
+        for path in enum_corpus_paths() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let lowered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                settle_const_enum_uses(&source)
+            }));
+            let Ok(mut file) = lowered else {
+                refused += 1;
+                continue;
+            };
+            visit_declarations(&mut file.statements, &mut |position| {
+                if let DeclarationPosition::Declaration(Declaration::Enum(_)) = position {
+                    enums += 1;
+                }
+            });
+            if released(&source, &mut file) != fill_enum_initializers(&source) {
+                differ += 1;
+                println!("CONST-ENUM-RENDER-DIFF {}", path.display());
+            }
+            files += 1;
+        }
+        println!("CONST-ENUM-RENDER files={files} enums={enums} refused={refused} differ={differ}");
+        assert!(files > 0, "the corpus carries no `.ts` file with an enum");
+        assert_eq!(
+            differ, 0,
+            "the release must write what the retired pass wrote"
+        );
     }
 }

@@ -3,6 +3,7 @@
 
 use super::super::{trace_rule, ArktsRule, CheckCtx};
 use crate::build::compile::ets_source_map::LineIndex;
+use crate::build::stage::trace;
 
 /// 带标签模板调用：第一个形参是 `string[]` 时，参考侧报
 /// `Argument of type 'TemplateStringsArray' is not assignable to parameter of type 'string[]'.`
@@ -941,7 +942,7 @@ impl ArktsRule for ReadonlyAssign {
                 {
                     continue;
                 }
-                if std::env::var("HVOLT_READONLY_TRACE").is_ok() {
+                if trace::Switch::ReadonlyTrace.on() {
                     eprintln!(
                         "[readonly] line={this_line} constructors={constructors:?} {trimmed}"
                     );

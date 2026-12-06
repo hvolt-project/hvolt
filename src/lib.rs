@@ -12,6 +12,10 @@ pub mod project;
 pub mod sdk;
 pub mod sign;
 pub mod support;
+// hvolt's own grammar-driven parser front end; off unless the `syntax`
+// feature is on, so the default build does not compile it at all.
+#[cfg(feature = "syntax")]
+pub mod syntax;
 pub mod translator;
 
 /// The CLI entry point: signal conventions plus one dispatch call.

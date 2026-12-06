@@ -20,6 +20,7 @@ use super::super::super::*;
 ///
 /// 所以锚点取类型参数的结束位置，没有类型参数时取名字的结束位置。实测
 /// `fixtures/struct-inherit` 7:21（`StructInherit` 结束处）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn struct_heritage_violations(
     program: &Program<'_>,
     source: &str,
@@ -67,6 +68,7 @@ pub(in crate::build::stage::ets_checker) fn struct_heritage_violations(
 /// 原来逐行扫 `export =` 前缀：注释里的 `// export = x`、字符串里的同样字样都会命中。
 /// 树里这条语句是自己的节点（`Statement::TSExportAssignment`），`span.start` 就是 `export`
 /// 的起始，与原来「行首跳过缩进」的位置逐字相同。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn export_assignment_violations(
     program: &Program<'_>,
 ) -> Vec<(usize, &'static str, &'static str)> {
@@ -213,6 +215,7 @@ pub(crate) fn check_with_imports(
 
 /// Offsets of declared type names that collide with an ArkUI component name
 /// (`arkts-unique-names`, 10605004).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn component_name_collisions(
     program: &Program<'_>,
     known: &std::collections::HashSet<String>,
@@ -264,7 +267,7 @@ pub(in crate::build::stage::ets_checker) fn component_name_collisions(
 /// * 自由函数上的 `@Builder` / `@LocalBuilder` 只留下函数体，**装饰器本身**被抹掉
 ///   （TypeScript 不接受函数声明上的装饰器，留着整份文件就解析不了），所以 10905115 与
 ///   10905117 也拿不到「函数带了哪些装饰器」；
-/// * 它还要在**解析失败**的早退路上跑（`early_text_diagnostics`）—— 那条路上连树都没有。
+/// * 它还要在**解析失败**的早退路上跑（`early_diagnostics`）—— 那条路上连树都没有。
 ///
 /// 锚点倒是与参考侧一致：`validate_ui_syntax.js` 用 `e.getStart()`（函数节点的第一个记号，
 /// 即第一个装饰器的 `@`），这里的 `function_decorator_blocks` 正好也返回第一个 `@` 的位置。
@@ -459,6 +462,7 @@ pub(in crate::build::stage::ets_checker) fn builder_type_violations(
 /// 实参个数。锚点：太少时是方法名（`this.` 之后那一列，等价旧的 `start + "this.".len()`），
 /// 太多时是第一个多出来的实参。声明侧个数仍由 [`builder_arities`] 从文本读（`@Builder` 被
 /// `mask` 抹掉）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn builder_arity_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -513,6 +517,7 @@ pub(in crate::build::stage::ets_checker) fn builder_arity_violations(
 /// `addLog(…, e.getStart(), …)`，`e` 是**装饰器节点**，所以锚点就是那个 `@`
 /// （实测 `fixtures/v2-decorator-on-method` 3:3：`@Local` 独占一行、方法在下一行）。
 /// 树里「挂在哪」是现成的：`PropertyDefinition` 合法，其余成员（方法/getter/setter）都报。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn v2_decorator_on_method_violations(
     program: &Program<'_>,
 ) -> Vec<(usize, String)> {
@@ -561,6 +566,7 @@ pub(in crate::build::stage::ets_checker) fn v2_decorator_on_method_violations(
 ///
 /// 类型只 **按名字** 在本文件里查：参考侧走类型检查器（`getSymbolIfAliased`）能跨文件，
 /// 这里看不到别的模块，跨文件类型一律不判 —— 与迁移前同一个边界。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn v1_property_of_v2_violations(
     program: &Program<'_>,
 ) -> Vec<(usize, String)> {
@@ -742,6 +748,7 @@ pub(in crate::build::stage::ets_checker) fn extend_scope_violations(
 /// `fixtures/struct-unnamed` 的 1:1、1:1、1:2、2:2。
 /// **试试按 AST 定位**：没有名字的 class/struct 在树里就是 `Class` 且 `id.is_none()`，
 /// 锚点取第一个装饰器的 `@`（参考侧 `getStart()`），`10905337` 取装饰器名第一个字母。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn anonymous_struct_violations(
     program: &Program<'_>,
     source: &str,
@@ -825,6 +832,42 @@ pub(in crate::build::stage::ets_checker) fn has_anonymous_struct(source: &str) -
     false
 }
 
+/// 规则 #34 的「本文件有匿名 `struct { … }`」半边。
+///
+/// 两个拼写，同一个判据：
+///
+/// * 默认构建（`syntax` feature 关）—— [`has_anonymous_struct`]，文本扫描；
+/// * `--features syntax` —— `decl::Declarations::anonymous()`，立面走一遍声明表。
+///
+/// **为什么不是一条路。** `src/syntax` 是 `#[cfg(feature = "syntax")]`（`src/lib.rs:16-18`），
+/// 默认构建里根本不编译，而门禁用的就是默认构建（`cargo tree | rg -c rowan` 必须仍为 0）。
+/// 这与 `semantic_types::TypedLiteTypes` 是同一个形态：树这一侧作为**第二个底座**落地，判据的
+/// 语义一字不改，两个讲法的一致性由 `#[cfg(feature = "syntax")]` 的语料门禁钉住
+/// （`tests::the_tree_and_the_text_agree_on_which_files_have_an_anonymous_struct`）。
+///
+/// **解析失败时退回文本**。`.ets` 的 ArkUI 块不是 TypeScript，树这边若在某个文件上解析不出来，
+/// 它就没有答案可言；这时用文本那一侧，而不是把「树没答」当成「没有」——否则一个解析不出来的
+/// 页面会静默丢掉一条 10905402。
+// Reviewed and not adopted (REFACTOR-STAGE.md:249, X4-READINESS §5.2 G): dropping this
+// `return` makes the `Ok` arm of the `match` a `()` expression and changes the block's type.
+#[allow(clippy::needless_return)]
+pub(in crate::build::stage::ets_checker) fn anonymous_struct_of(source: &str) -> bool {
+    #[cfg(feature = "typed-checker")]
+    {
+        match crate::syntax::ast::SyntaxTree::parse(source) {
+            Ok(tree) => {
+                let declarations = crate::syntax::query::decl::Declarations::of(&tree);
+                return declarations.anonymous().next().is_some();
+            }
+            Err(_) => return has_anonymous_struct(source),
+        }
+    }
+    #[cfg(not(feature = "typed-checker"))]
+    {
+        has_anonymous_struct(source)
+    }
+}
+
 /// `@Observed` 与 `@ObservedV2` 两个方向都不能互相继承（10905224 / 10905225）。
 ///
 /// 参考侧两条，锚都在子类自己的装饰器上（实测 `fixtures/observed-inherit-v2` 6:1）。
@@ -834,6 +877,7 @@ pub(in crate::build::stage::ets_checker) fn has_anonymous_struct(source: &str) -
 /// → `getClassNode` → `validateInheritClassDecorator`，父类是通过类型检查器的符号解析找到的
 /// （`getSymbolIfAliased`），可以跨文件；这里只看本文件，跨文件父类一律不判 —— 与迁移前
 /// 同一个边界。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn observed_heritage_violations(
     program: &Program<'_>,
 ) -> Vec<(usize, &'static str, String)> {
@@ -1058,6 +1102,7 @@ pub(in crate::build::stage::ets_checker) fn duplicate_extends(source: &str) -> V
 /// **按 AST 定位**：被调函数集合来自 AST（[`functions_with_rest`]），展开实参就是
 /// `Argument::SpreadElement`，锚点 = `...` 的起点。整套调用点都从 [`UiView`] 取（`build()` 体
 /// 与普通函数体都在里面）；原来的 `source.find("name(")` 会把注释与字符串里的同样字样也算上。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn spread_argument_violations(
     programox: &Program<'_>,
     view: &UiView,

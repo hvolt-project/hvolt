@@ -60,8 +60,6 @@
 // This is the reader half only: it validates an existing index and gives the
 // id allocator / qualifier index / writer something to compare against.
 
-#![allow(dead_code)] // the writer that consumes this reader is not wired in yet
-
 use std::collections::{BTreeSet, HashMap};
 
 /// The fixed version block at the start of every index.
@@ -129,6 +127,7 @@ impl ResourceType {
 
     /// Whether the value is a single NUL-terminated string. Theme, plural and the
     /// array types carry a nested length-prefixed table instead.
+    #[allow(dead_code)] // read back through `IndexEntry::text_value`, which only the parse gates call
     pub(crate) fn is_text(self) -> bool {
         matches!(
             self,
@@ -155,6 +154,7 @@ pub(crate) struct Qualifier {
 
 impl Qualifier {
     /// The packed characters, e.g. `en` for 0x0000656e.
+    #[allow(dead_code)] // the parse gates spell a qualifier back out; production compares the packed id
     pub(crate) fn text(self) -> String {
         unpack_chars(self.value)
     }
@@ -174,6 +174,7 @@ pub(crate) struct IndexEntry {
 
 impl IndexEntry {
     /// The value of a text-typed entry, without the trailing NUL.
+    #[allow(dead_code)] // the parse gates read a record back; production takes `value` verbatim
     pub(crate) fn text_value(&self) -> Option<&str> {
         if !self.kind.is_text() {
             return None;
@@ -201,11 +202,13 @@ impl ResourceIndex {
     /// Every id slot in the file, qualifier configs included. A localized entry
     /// repeats the base id, so this exceeds [`Self::unique_id_count`] when the
     /// module has qualifier-specific resources.
+    #[allow(dead_code)] // the round-trip gates count the parsed index; production does not
     pub(crate) fn entry_count(&self) -> usize {
         self.configs.iter().map(|config| config.entries.len()).sum()
     }
 
     /// Distinct resource ids.
+    #[allow(dead_code)] // the round-trip gates count the parsed index; production does not
     pub(crate) fn unique_id_count(&self) -> usize {
         self.configs
             .iter()
@@ -215,6 +218,7 @@ impl ResourceIndex {
     }
 
     /// The entry for `id` in the config with no qualifiers.
+    #[allow(dead_code)] // the parse gates read a record back by id; production indexes its own table
     pub(crate) fn base_entry(&self, id: u32) -> Option<&IndexEntry> {
         self.configs
             .iter()
@@ -595,6 +599,7 @@ fn read_record(data: &[u8], offset: usize, id: u32) -> Result<IndexEntry, String
 }
 
 /// Unpack the right-aligned ASCII characters of a qualifier value.
+#[allow(dead_code)] // reachable only from `Qualifier::text` and the character gate (both gate-side)
 fn unpack_chars(value: u32) -> String {
     let bytes = [
         ((value >> 24) & 0xff) as u8,

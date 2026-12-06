@@ -29,10 +29,18 @@ const SOURCE_EXTS: [&str; 2] = ["ets", "ts"];
 use crate::build::compile::abc_compile::MODULE_SOURCE_ROOT;
 use crate::build::deps::npm;
 use crate::build::layout::normalize;
+// The `oxc` reading of a `.ets` source (the masking base). Only the `syntax`-off build and the
+// parity gate compile it (X2 / task-247), so its parser imports follow it — see
+// `value_bindings_oxc`.
+#[cfg(any(not(feature = "syntax"), test))]
 use oxc_allocator::Allocator;
+#[cfg(any(not(feature = "syntax"), test))]
 use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+#[cfg(any(not(feature = "syntax"), test))]
 use oxc_parser::Parser;
+#[cfg(any(not(feature = "syntax"), test))]
 use oxc_semantic::SemanticBuilder;
+#[cfg(any(not(feature = "syntax"), test))]
 use oxc_span::SourceType;
 
 fn is_source(path: &Path) -> bool {
@@ -607,7 +615,7 @@ fn layout_ignore_file(module: &str, source_root: &Path, path: &Path) -> String {
     format!("hvigor_ignore__<LAYOUT>_layout_{}", tail.replace('/', "_"))
 }
 
-/// 本文件里**以值使用**的导入绑定名，`None` 表示这份源文件解析不了。
+/// 掩码臂：本文件里**以值使用**的导入绑定名，`None` 表示这份源文件解析不了。
 ///
 /// 参考侧只在「这个请求要有运行时 OhmUrl」时才解析失败：`import type` 和只出现在类型位置
 /// 的名字擦除后没有任何运行时依赖（`fixtures/import-missing-module` 的 `Holder`）。所以
@@ -619,7 +627,13 @@ fn layout_ignore_file(module: &str, source_root: &Path, path: &Path) -> String {
 /// `class` 的等长替换，加上把每个组件调用的子块改写成尾随回调
 /// （`Column() { … }` → `Column(() => { … })`）——只做前一步时子块被读成两条语句，解析器直接
 /// 报错。这一串与 `component_index::prepare` 同源，所以能在这里解析的源文件就是索引侧能解析的。
-fn value_bindings(text: &str) -> Option<HashSet<String>> {
+///
+/// 双基座（X2 / task-247，与 `ets2aim::lower_file` 同形）：`syntax` 开（默认构建）不编这一臂，
+/// 生产读法只有 [`value_bindings_typed`]；`syntax` 关（`--no-default-features --features usb`）
+/// 编这一臂，它就是 run-hvolt 的 `mask` 身份臂（`nm = 0`）与 X2 对拍基线；`test` 构建两臂都编，
+/// 供 `typed_parity_gate` 逐文件对拍。R4 删原语之前不要删这段代码。
+#[cfg(any(not(feature = "syntax"), test))]
+fn value_bindings_oxc(text: &str) -> Option<HashSet<String>> {
     let (masked, mut builders, _extends, _styles, locals) =
         crate::build::ets_compile::mask_builder_decorators_with_locals(text);
     builders.extend(crate::build::ets_assemble::struct_names(text));
@@ -661,6 +675,67 @@ fn value_bindings(text: &str) -> Option<HashSet<String>> {
         }
     }
     Some(out)
+}
+
+/// `value_bindings_oxc` 的 typed 臂（R3b-1）：同一个 per-binding 问题，问 typed 立面。
+///
+/// 对应关系（`VUN-TYPED-DESIGN` §3.1 第 1–5 步）：解析 = `SyntaxTree::parse`，`Err` 或有
+/// 恢复错误时 `None`（与掩码臂 `parsed.panicked || !parsed.errors.is_empty()` 同答，调用者
+/// 因此保留 `None ⇒ mentions_outside_imports` 的字面回落）；绑定枚举 + 值位置引用 =
+/// `names::import_bindings_as_values`——每个值位置 span 用 `Symbols::resolve` 问「谁答掉了
+/// 这个引用」，答到 `DeclKind::Import` 才算，shadow 规则与 `:654-657`
+/// `get_resolved_references(symbol).any(|r| r.flags().is_value())` 同口径；`import type`
+/// 绑定按 `SymbolFlags::TypeImport` 同答（`names.rs:129-192`）。
+#[cfg(feature = "syntax")]
+fn value_bindings_typed(text: &str) -> Option<HashSet<String>> {
+    let tree = crate::syntax::ast::SyntaxTree::parse(text).ok()?;
+    if !tree.errors().is_empty() {
+        return None;
+    }
+    Some(crate::syntax::query::names::import_bindings_as_values(
+        &tree,
+    ))
+}
+
+/// 回答「这个 import 绑定是值读」的那一臂。
+///
+/// 双基座（X2 / task-247，与 `ets2aim::lower_file` 同形）：生产路由由构建决定——`syntax` 开
+/// （默认构建）只编 `Typed`（`names.rs` 的 per-binding 查询），掩码臂 `Oxc` 不编进默认二进制；
+/// `syntax` 关只编 `Oxc`（掩码链 + `oxc_semantic` per-symbol `is_value`，run-hvolt 的 `mask`
+/// 身份臂 / X2 对拍基线）。两臂在逐文件集合与 `10311002` 发射集合上的等价由 `typed_parity_gate`
+/// 钉住，所以 `test` 构建两臂都编。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValueArm {
+    /// 掩码 + `oxc_semantic`（`syntax` 关的对照臂 / 测试对拍臂）。
+    #[cfg(any(not(feature = "syntax"), test))]
+    Oxc,
+    /// `names::import_bindings_as_values`（`syntax` 臂）。
+    #[cfg(feature = "syntax")]
+    Typed,
+}
+
+impl ValueArm {
+    /// 这个构建读哪一臂。
+    fn of_build() -> ValueArm {
+        #[cfg(feature = "syntax")]
+        {
+            ValueArm::Typed
+        }
+        #[cfg(not(feature = "syntax"))]
+        {
+            ValueArm::Oxc
+        }
+    }
+
+    /// 用这一臂回答一份源文件里的值导入绑定集。
+    fn bindings(self, text: &str) -> Option<HashSet<String>> {
+        match self {
+            #[cfg(any(not(feature = "syntax"), test))]
+            ValueArm::Oxc => value_bindings_oxc(text),
+            #[cfg(feature = "syntax")]
+            ValueArm::Typed => value_bindings_typed(text),
+        }
+    }
 }
 
 /// 解析不了时退到字面判据：`name` 在导入/再导出语句之外还出现过吗。
@@ -774,6 +849,15 @@ pub(crate) fn check(source_root: &Path) -> Result<usize, String> {
 /// pipeline —— 类型检查在 `ets_assemble::assemble_packages` 里跑，所以这里只把诊断算出来，
 /// 由 `native_build` 在那一步之后才交给 `ImportReport::publish`。
 pub(crate) fn check_report(source_root: &Path) -> Result<ImportReport, String> {
+    check_report_arm(source_root, ValueArm::of_build())
+}
+
+/// `check_report` 的两臂入口：`arm` 决定值导入判据由哪一臂回答。
+///
+/// 生产只从 `check_report` 进来（`arm = ValueArm::of_build()`，`syntax` 开时恒为 `Typed`，
+/// 掩码臂不编进生产构建）；`typed_parity_gate` 在 `test` 构建里用同一份判据分别跑两臂，
+/// 比较 `10311002` 的发射集合。
+fn check_report_arm(source_root: &Path, arm: ValueArm) -> Result<ImportReport, String> {
     let mut files = Vec::new();
     collect(source_root, &mut files);
     if files.is_empty() {
@@ -1104,7 +1188,7 @@ pub(crate) fn check_report(source_root: &Path) -> Result<ImportReport, String> {
                 // 解析，两个 token 都是绝对路径派生的，不折就跨机不可比。
                 if declaration_only(&target) && !type_only_statement {
                     let semantic =
-                        value_bindings_of_file.get_or_insert_with(|| value_bindings(&text));
+                        value_bindings_of_file.get_or_insert_with(|| arm.bindings(&text));
                     let values: Vec<&str> = names
                         .iter()
                         .map(String::as_str)
@@ -1483,5 +1567,211 @@ mod tests {
         assert!(report.deferred.is_empty(), "有实现时不是只有声明的模块");
         report.publish().expect("有声明的实现照旧成功");
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// R3b-1 的两臂对拍门禁（只在 `syntax` 构建编译）：掩码 + `oxc_semantic` 臂
+/// （`ValueArm::Oxc`）与 typed 臂（`ValueArm::Typed`）问同一个问题。
+///
+/// 判据（`VUN-TYPED-DESIGN` §4.1 R3b-1）：
+///
+/// 1. **逐文件集合相同**：`fixtures/**/*.ets` 与 `fixtures/**/*.ts` 上
+///    `value_bindings_oxc` 与 `value_bindings_typed` 的整集合逐文件相同；
+/// 2. **`10311002` 发射集合相同**：每个 fixture 的 `project/src` 上分别跑
+///    `check_report_arm(.., Oxc)` 与 `check_report_arm(.., Typed)`，比 `deferred` 行
+///    （全部是 `10311002`）的集合；`Err` 情形也比错误正文（两臂的 import 图问题相同）。
+///
+/// `IMPORTS_ORACLE_DUMP=<path>` 写完整报告；`IMPORTS_ORACLE_ONLY=<substr>` 单文件跑。
+#[cfg(all(test, feature = "syntax"))]
+mod typed_parity_gate {
+    use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn fixtures_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
+    }
+
+    /// Every `.<extension>` file under `fixtures/`, walked exactly as
+    /// `ets_component.rs:3844` / `names.rs:803` walk it: `symlink_metadata`, so a
+    /// fixture's self-referential `project` link does not recurse.
+    fn corpus(extension: &str) -> Vec<PathBuf> {
+        fn walk(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(metadata) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if metadata.is_dir() {
+                    walk(&path, extension, out);
+                } else if metadata.is_file()
+                    && path.extension().and_then(|found| found.to_str()) == Some(extension)
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&fixtures_root(), extension, &mut out);
+        out.sort();
+        out
+    }
+
+    /// The fixture source roots (`fixtures/<name>/project/src`), sorted.
+    fn fixture_roots() -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(fixtures_root()) else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            let src = entry.path().join("project").join("src");
+            if src.is_dir() {
+                out.push(src);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn the_typed_arm_answers_the_masked_arm() {
+        let only = std::env::var("IMPORTS_ORACLE_ONLY").ok();
+        let mut report = String::new();
+        let mut failures: Vec<String> = Vec::new();
+
+        // Group 1: the whole `value_bindings` set, file by file, on both corpora.
+        for extension in ["ets", "ts"] {
+            let mut files = 0usize;
+            let mut unreadable = 0usize;
+            let mut compared = 0usize;
+            let mut differing = 0usize;
+            let mut both_refused = 0usize;
+            let mut typed_only_refusal = 0usize;
+            let mut oxc_only_refusal = 0usize;
+            for path in corpus(extension) {
+                if let Some(only) = &only {
+                    if !path.to_string_lossy().contains(only.as_str()) {
+                        continue;
+                    }
+                }
+                files += 1;
+                let Ok(text) = fs::read_to_string(&path) else {
+                    unreadable += 1;
+                    continue;
+                };
+                match (value_bindings_oxc(&text), value_bindings_typed(&text)) {
+                    (Some(oxc), Some(typed)) => {
+                        compared += 1;
+                        if oxc != typed {
+                            differing += 1;
+                            let mut typed_only: Vec<&String> =
+                                typed.iter().filter(|name| !oxc.contains(*name)).collect();
+                            let mut oxc_only: Vec<&String> =
+                                oxc.iter().filter(|name| !typed.contains(*name)).collect();
+                            typed_only.sort();
+                            oxc_only.sort();
+                            failures.push(format!(
+                                "file-set {}: typed-only={typed_only:?} oxc-only={oxc_only:?}",
+                                path.display()
+                            ));
+                        }
+                    }
+                    (None, None) => both_refused += 1,
+                    (Some(_), None) => {
+                        typed_only_refusal += 1;
+                        failures.push(format!("typed-refusal {}", path.display()));
+                    }
+                    (None, Some(_)) => {
+                        oxc_only_refusal += 1;
+                        report.push_str(&format!("oxc-only-refusal {}\n", path.display()));
+                    }
+                }
+            }
+            report.push_str(&format!(
+                "[{extension}] files={files} compared={compared} unreadable={unreadable} \
+                 both-refused={both_refused} typed-only-refusal={typed_only_refusal} \
+                 oxc-only-refusal={oxc_only_refusal} differing-files={differing}\n"
+            ));
+        }
+
+        // Group 2: the `10311002` emission set, fixture by fixture.
+        let mut fixtures = 0usize;
+        let mut ok_compared = 0usize;
+        let mut err_compared = 0usize;
+        let mut deferred_lines = 0usize;
+        let mut differing = 0usize;
+        for root in fixture_roots() {
+            if let Some(only) = &only {
+                if !root.to_string_lossy().contains(only.as_str()) {
+                    continue;
+                }
+            }
+            fixtures += 1;
+            let oxc = check_report_arm(&root, ValueArm::Oxc);
+            let typed = check_report_arm(&root, ValueArm::Typed);
+            match (oxc, typed) {
+                (Ok(a), Ok(b)) => {
+                    ok_compared += 1;
+                    let mut left: Vec<&str> =
+                        a.deferred.iter().map(|line| line.line.as_str()).collect();
+                    let mut right: Vec<&str> =
+                        b.deferred.iter().map(|line| line.line.as_str()).collect();
+                    left.sort();
+                    right.sort();
+                    deferred_lines += left.len();
+                    if left != right {
+                        differing += 1;
+                        failures.push(format!(
+                            "10311002 {}: typed-only={:?} oxc-only={:?}",
+                            root.display(),
+                            right
+                                .iter()
+                                .filter(|line| !left.contains(line))
+                                .collect::<Vec<_>>(),
+                            left.iter()
+                                .filter(|line| !right.contains(line))
+                                .collect::<Vec<_>>()
+                        ));
+                    }
+                }
+                (Err(a), Err(b)) => {
+                    err_compared += 1;
+                    if a != b {
+                        differing += 1;
+                        failures.push(format!(
+                            "import-graph {}: verdict body differs",
+                            root.display()
+                        ));
+                    }
+                }
+                (a, b) => {
+                    differing += 1;
+                    failures.push(format!(
+                        "verdict {}: oxc-ok={} typed-ok={}",
+                        root.display(),
+                        a.is_ok(),
+                        b.is_ok()
+                    ));
+                }
+            }
+        }
+        report.push_str(&format!(
+            "[10311002] fixtures={fixtures} ok-compared={ok_compared} \
+             err-compared={err_compared} deferred-lines={deferred_lines} \
+             differing-fixtures={differing}\n"
+        ));
+
+        if let Ok(path) = std::env::var("IMPORTS_ORACLE_DUMP") {
+            let _ = fs::write(path, &report);
+        }
+        eprintln!("{report}");
+        assert!(
+            failures.is_empty(),
+            "arm differences:\n{}",
+            failures.join("\n")
+        );
     }
 }

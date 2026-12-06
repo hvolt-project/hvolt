@@ -20,16 +20,8 @@ pub(crate) fn mask_sendable(source: &str) -> (String, Vec<String>, Vec<String>) 
     crate::build::ets::sendable::mask_sendable(source)
 }
 
-pub(crate) fn inject_sendable(source: &str, classes: &[String], functions: &[String]) -> String {
-    crate::build::ets::sendable::inject_sendable(source, classes, functions)
-}
-
 pub(crate) fn mask_concurrent(source: &str) -> (String, Vec<String>) {
     crate::build::ets::sendable::mask_concurrent(source)
-}
-
-pub(crate) fn inject_concurrent(source: &str, functions: &[String]) -> String {
-    crate::build::ets::sendable::inject_concurrent(source, functions)
 }
 
 pub(crate) fn rewrite_api_available(source: &str) -> String {

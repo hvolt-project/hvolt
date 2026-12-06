@@ -18,7 +18,16 @@ class VisualPage extends ViewPU {
 		SubscriberManager.Get().delete(this.id__());
 		this.aboutToBeDeletedInternal();
 	}
-	initialRender() {}
+	initialRender() {
+		this.observeComponentCreation2((elmtId, isInitialRender) => {
+			Column.create();
+		}, Column);
+		this.observeComponentCreation2((elmtId, isInitialRender) => {
+			Text.create('from visual');
+		}, Text);
+		Text.pop();
+		Column.pop();
+	}
 	rerender() {
 		this.updateDirtyElements();
 	}

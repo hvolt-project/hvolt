@@ -1212,9 +1212,9 @@ fn module_dependencies(member: &str, module_dir: &Path) -> BTreeMap<String, Depe
     let Ok(v) = read_json5(&pkg) else {
         return deps;
     };
-    let Some(map) = v.get("dependencies").and_then(|d| d.as_object()) else {
+    if v.get("dependencies").and_then(|d| d.as_object()).is_none() {
         return deps;
-    };
+    }
     for (name, spec) in module_dependency_entries(module_dir) {
         match spec {
             // A `.so` is a native binding the native chain builds in place, not a package with a

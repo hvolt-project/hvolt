@@ -3,6 +3,7 @@
 // scans over `ctx.source`.
 
 use super::super::{trace_rule, ArktsRule, CheckCtx};
+use crate::build::stage::trace;
 
 /// `@CustomDialog` 的结构体里没有 `CustomDialogController` 属性：参考侧报
 /// `The '@CustomDialog' decorated custom component must contain a property of the
@@ -141,7 +142,7 @@ impl ArktsRule for BuildBodySyntax {
                 .iter()
                 .find_map(|needle| trimmed.strip_prefix(needle).map(|_| *needle))
             {
-                if std::env::var("HVOLT_UI_BODY_TRACE").is_ok() {
+                if trace::Switch::UiBodyTrace.on() {
                     eprintln!(
                         "[ui-body] depth={depth} arrow={arrow_depth:?} line={this_line} {trimmed}"
                     );

@@ -25,12 +25,425 @@
 // — is the one `Diagnostic` implements.
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Argument, ArrowFunctionExpression, CallExpression, Expression, Statement};
+#[cfg(any(not(feature = "syntax"), test))]
+use oxc_ast::ast::Statement;
+use oxc_ast::ast::{Argument, ArrowFunctionExpression, CallExpression, Expression};
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
-use oxc_span::{GetSpan, SourceType};
+#[cfg(any(not(feature = "syntax"), test))]
+use oxc_span::GetSpan;
+use oxc_span::SourceType;
 
 use crate::build::compile::ets_source_map::{ComponentPositions, SourcePosition};
+
+// ---------------------------------------------------------------------------
+// C5: which arm answers a residual expression read, and the typed primitives
+// the arms share
+// ---------------------------------------------------------------------------
+
+/// Which arm answers one of the residual expression reads C5 covers (`BuilderCallCollector`,
+/// `with_expression` / `with_statements`, `xcomponent_container`, the arrow bodies
+/// `prepare_build_body` reads).
+///
+/// The `syntax` build answers from the typed tree; the `oxc` body of each read stays in the
+/// file and is what the default build runs and what a typed refusal falls back to. Nothing is
+/// deleted by the switch — the two arms are the same question asked of two trees.
+#[allow(dead_code)] // `Typed` is constructed only under `syntax`; the enum is shared by both builds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ExprArm {
+    Oxc,
+    Typed,
+}
+
+impl ExprArm {
+    /// The arm this build answers with.
+    pub(crate) fn of_build() -> ExprArm {
+        #[cfg(feature = "syntax")]
+        {
+            ExprArm::Typed
+        }
+        #[cfg(not(feature = "syntax"))]
+        {
+            ExprArm::Oxc
+        }
+    }
+}
+
+#[cfg(all(test, feature = "syntax"))]
+thread_local! {
+    /// The arm a gate forces, overriding [`ExprArm::of_build`] for the current thread.
+    static FORCED_ARM: std::cell::Cell<Option<ExprArm>> = const { std::cell::Cell::new(None) };
+}
+
+/// The arm the residual expression reads answer with.
+#[cfg_attr(not(feature = "syntax"), allow(dead_code))] // the default build has one arm only
+pub(crate) fn expr_arm() -> ExprArm {
+    #[cfg(all(test, feature = "syntax"))]
+    if let Some(arm) = FORCED_ARM.with(|cell| cell.get()) {
+        return arm;
+    }
+    ExprArm::of_build()
+}
+
+/// Force one arm, for the C5 gate's same-text comparison of the two readings.
+#[cfg(all(test, feature = "syntax"))]
+pub(crate) fn force_expr_arm(arm: Option<ExprArm>) {
+    FORCED_ARM.with(|cell| cell.set(arm));
+}
+
+/// What the typed arm refused to read, counted apart — a refusal is never an empty answer.
+///
+/// `parse_failures` and `recovery_regions` are the two ways a text has no typed reading at all
+/// (`SyntaxTree::parse`'s `Err`, and a tree whose `errors()` is non-empty); `fallbacks` counts
+/// the reads the `oxc` arm had to answer for. The three are separate because the second is a
+/// recovered tree, not a failed one, and collapsing them would hide which happened.
+#[cfg(feature = "syntax")]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct Refusals {
+    pub(crate) parse_failures: usize,
+    pub(crate) recovery_regions: usize,
+    pub(crate) fallbacks: usize,
+}
+
+#[cfg(feature = "syntax")]
+thread_local! {
+    static REFUSALS: std::cell::Cell<Refusals> = const {
+        std::cell::Cell::new(Refusals {
+            parse_failures: 0,
+            recovery_regions: 0,
+            fallbacks: 0,
+        })
+    };
+}
+
+/// Read the refusal counts and clear them, the way the stage's other counters are read.
+#[cfg(feature = "syntax")]
+#[cfg_attr(not(test), allow(dead_code))] // read by the C5 gate, not by a production pass
+pub(crate) fn take_refusals() -> Refusals {
+    REFUSALS.with(|cell| cell.replace(Refusals::default()))
+}
+
+#[cfg(feature = "syntax")]
+fn record_refusal(parse_failure: bool) {
+    REFUSALS.with(|cell| {
+        let mut refusals = cell.get();
+        if parse_failure {
+            refusals.parse_failures += 1;
+        } else {
+            refusals.recovery_regions += 1;
+        }
+        cell.set(refusals);
+    });
+}
+
+/// Parse one text with the typed grammar.
+///
+/// `None` means the text has no typed reading — a parse failure or a recovered tree — and the
+/// caller must fall back to the `oxc` arm; it never means "read and found nothing". Both
+/// refusals are counted apart.
+#[cfg(feature = "syntax")]
+pub(crate) fn typed_parse(source: &str) -> Option<crate::syntax::ast::SyntaxTree> {
+    match crate::syntax::ast::SyntaxTree::parse(source) {
+        Err(_) => {
+            record_refusal(true);
+            None
+        }
+        Ok(tree) if !tree.errors().is_empty() => {
+            record_refusal(false);
+            None
+        }
+        Ok(tree) => Some(tree),
+    }
+}
+
+/// Run the `oxc` body after a typed refusal, counting the fallback.
+#[cfg(feature = "syntax")]
+pub(crate) fn fall_back<T>(oxc: impl FnOnce() -> T) -> T {
+    REFUSALS.with(|cell| {
+        let mut refusals = cell.get();
+        refusals.fallbacks += 1;
+        cell.set(refusals);
+    });
+    oxc()
+}
+
+/// The typed primitives both arms of C5 read the same facts with.
+///
+/// Each function is one question the `oxc` bodies ask of an `oxc` node (`this_member_name` is
+/// `this.<name>`, `whole_call` is `Expression::CallExpression`, `arguments_text` is
+/// `first.span .. last.span`); they live here so the expression reads in
+/// `process_component_build` and the arrow-body read in this file cannot answer the same
+/// question two ways.
+#[cfg(feature = "syntax")]
+pub(crate) mod typed_core {
+    use crate::syntax::ast::{
+        Argument, ArrowBody, ArrowParts, AtomKind, ExprTree, SuffixExpression, SuffixOp,
+    };
+
+    /// One written range of `source`, cut out and trimmed — `node_text` on the typed tree.
+    pub(crate) fn text_at(source: &str, span: (usize, usize), shift: usize) -> String {
+        let (Some(start), Some(end)) = (span.0.checked_sub(shift), span.1.checked_sub(shift))
+        else {
+            return String::new();
+        };
+        source
+            .get(start..end)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+
+    /// The written span of one argument (`Expression` or `...spread`).
+    pub(crate) fn argument_span(argument: &Argument) -> (usize, usize) {
+        match argument {
+            Argument::Expression(expression) => expression.span(),
+            Argument::Spread(spread) => spread.span(),
+        }
+    }
+
+    /// The first through the last written argument — `arguments_text` on the typed tree.
+    pub(crate) fn arguments_text(call: &SuffixExpression, source: &str, shift: usize) -> String {
+        let arguments = call.arguments();
+        let (Some(first), Some(last)) = (arguments.first(), arguments.last()) else {
+            return String::new();
+        };
+        let (start, _) = argument_span(first);
+        let (_, end) = argument_span(last);
+        text_at(source, (start, end), shift)
+    }
+
+    /// `this.<name>`, when the callee is exactly that property access — `this_builder_name` on
+    /// the typed tree (`member_builder_name`'s two facts: the receiver is `this`, the property
+    /// is the name).
+    pub(crate) fn this_member_name(callee: &ExprTree) -> Option<String> {
+        let ExprTree::Suffix(member) = callee else {
+            return None;
+        };
+        if member.operator() != SuffixOp::Member {
+            return None;
+        }
+        let this = member.base().atom()?;
+        if this.kind() != Some(AtomKind::This) {
+            return None;
+        }
+        member.member_name()
+    }
+
+    /// The whole expression as one call step, when it is one (`Expression::CallExpression`).
+    pub(crate) fn whole_call(tree: &ExprTree) -> Option<&SuffixExpression> {
+        match tree {
+            ExprTree::Suffix(call) if call.operator() == SuffixOp::Call => Some(call),
+            _ => None,
+        }
+    }
+
+    /// The block-bodied arrow one argument writes, when the argument is one — `block_arrow`.
+    pub(crate) fn block_arrow(argument: &Argument) -> Option<ArrowParts> {
+        let Argument::Expression(expression) = argument else {
+            return None;
+        };
+        let atom = expression.tree().atom()?;
+        if atom.kind() != Some(AtomKind::ArrowFunction) {
+            return None;
+        }
+        let parts = atom.arrow_parts()?;
+        match parts.body()? {
+            ArrowBody::Block(_) => Some(parts),
+            ArrowBody::Expression(_) => None,
+        }
+    }
+
+    /// Every suffix of one expression, **outermost first**, with the written span of the
+    /// subtree that ends at it.
+    ///
+    /// The base of a suffix is the tree up to that step, so descending the bases is the chain
+    /// the `oxc` visitor reaches node by node. A prefix / cast operator's operand holds the
+    /// chain it was applied to (`!f(x)` visits `f(x)`), so it is descended too.
+    pub(crate) fn chain_suffixes(tree: &ExprTree) -> Vec<(&SuffixExpression, (usize, usize))> {
+        let mut out = Vec::new();
+        let mut current = tree;
+        loop {
+            match current {
+                ExprTree::Suffix(suffix) => {
+                    out.push((suffix, current.span()));
+                    current = suffix.base();
+                }
+                ExprTree::Prefix(prefix) => current = prefix.operand(),
+                ExprTree::Cast(cast) => current = cast.operand(),
+                _ => return out,
+            }
+        }
+    }
+
+    /// The member name a call's callee access names (`x.each(…)` → `each`).
+    pub(crate) fn callee_member_name(call: &SuffixExpression) -> Option<String> {
+        let ExprTree::Suffix(member) = call.base() else {
+            return None;
+        };
+        if member.operator() != SuffixOp::Member {
+            return None;
+        }
+        member.member_name()
+    }
+
+    /// The bare-identifier name a call's callee writes (`ForEach(…)` → `ForEach`).
+    pub(crate) fn callee_identifier(call: &SuffixExpression) -> Option<String> {
+        call.base().atom()?.identifier()
+    }
+
+    /// The call's argument list, in written order (spreads kept apart, as `oxc` keeps them).
+    pub(crate) fn call_arguments(call: &SuffixExpression) -> Vec<Argument> {
+        call.arguments()
+    }
+}
+
+/// The arrow bodies `prepare_build_body` has to skip, read off the typed tree.
+///
+/// Same three rules as [`super::user_arrow_body_ranges`] (a component's child block, a loop's
+/// item generator, a `Repeat` chain's `.each` / `.template` callback), asked of the typed
+/// facade instead of the `oxc` visitor: every block-bodied arrow's body is collected, and the
+/// ones the reference expands are removed from it.
+#[cfg(feature = "syntax")]
+mod typed_arrow_bodies {
+    use super::typed_core::{
+        argument_span, block_arrow, call_arguments, callee_identifier, callee_member_name,
+        chain_suffixes,
+    };
+    use crate::syntax::ast::{ArrowBody, AtomKind, ExprTree, SuffixExpression, SuffixOp};
+    use crate::syntax::query::walk::{walk, WalkNode, WalkStack, WalkVisitor};
+
+    /// The byte ranges of the arrow bodies whose statements the reference copies instead of
+    /// expanding; `None` when the body has no typed reading.
+    pub(super) fn user_arrow_body_ranges(body: &str) -> Option<Vec<(usize, usize)>> {
+        let tree = super::typed_parse(body)?;
+        let mut collector = Arrows::default();
+        walk(&tree, &mut collector);
+        let mut bodies = collector.all;
+        bodies.retain(|span| !collector.expanded.contains(span));
+        Some(bodies)
+    }
+
+    #[derive(Default)]
+    struct Arrows {
+        all: Vec<(usize, usize)>,
+        expanded: Vec<(usize, usize)>,
+    }
+
+    impl WalkVisitor for Arrows {
+        fn enter(&mut self, node: &WalkNode, stack: &WalkStack<'_>) {
+            // Every block-bodied arrow is a candidate: `() => expr` has no statement list, and
+            // the `oxc` visitor records the same two facts (body span, block-or-expression).
+            let Some(atom) = node.atom() else {
+                return;
+            };
+            if atom.kind() != Some(AtomKind::ArrowFunction) {
+                return;
+            }
+            let Some(parts) = atom.arrow_parts() else {
+                return;
+            };
+            let Some(ArrowBody::Block(block)) = parts.body() else {
+                return;
+            };
+            let span = block.span();
+            self.all.push(span);
+            if expanded_in(stack, atom.span()) {
+                self.expanded.push(span);
+            }
+        }
+    }
+
+    /// Whether the arrow is one of the three UI-body arrows, read off the nearest enclosing
+    /// expression that takes it as a call argument.
+    fn expanded_in(stack: &WalkStack<'_>, arrow: (usize, usize)) -> bool {
+        for frame in stack.frames().iter().rev() {
+            let Some(expression) = frame.node().expr() else {
+                continue;
+            };
+            if let Some(expanded) = expanded_call(&expression.tree(), arrow) {
+                return expanded;
+            }
+        }
+        false
+    }
+
+    /// The three rules, asked of one expression's call chain: `Some(answer)` when the arrow is
+    /// an argument of one of its calls, `None` when this expression does not take it.
+    fn expanded_call(tree: &ExprTree, arrow: (usize, usize)) -> Option<bool> {
+        for (call, _) in chain_suffixes(tree) {
+            if call.operator() != SuffixOp::Call {
+                continue;
+            }
+            let generator = is_loop_call(call) || is_repeat_generator(call);
+            let child_block = is_component_construction(call);
+            let arguments = call_arguments(call);
+            for (index, argument) in arguments.iter().enumerate() {
+                let (start, end) = argument_span(argument);
+                if arrow.0 < start || arrow.1 > end {
+                    continue;
+                }
+                let Some(parts) = block_arrow(argument) else {
+                    return Some(false);
+                };
+                return Some(if generator {
+                    // `ForEach(source, (item) => { … }, key)`: only the generator is expanded.
+                    index == 1
+                } else if child_block {
+                    // A component's child block is written without parameters; the trailing
+                    // arrow of a construction that carries a callback keeps it.
+                    index + 1 == arguments.len() && parts.params().is_empty()
+                } else {
+                    false
+                });
+            }
+        }
+        None
+    }
+
+    /// `ForEach(source, item => …)` / `LazyForEach(…)`.
+    fn is_loop_call(call: &SuffixExpression) -> bool {
+        matches!(
+            callee_identifier(call).as_deref(),
+            Some("ForEach" | "LazyForEach")
+        )
+    }
+
+    /// `Repeat(source).each(source, (item) => …)` / `.template(…)`.
+    fn is_repeat_generator(call: &SuffixExpression) -> bool {
+        let Some(name) = callee_member_name(call) else {
+            return false;
+        };
+        if name != "each" && name != "template" {
+            return false;
+        }
+        let base = call.base();
+        let ExprTree::Suffix(member) = base else {
+            return false;
+        };
+        let mut object = member.base();
+        loop {
+            match object {
+                ExprTree::Suffix(inner) if inner.operator() == SuffixOp::Call => {
+                    if callee_identifier(inner).as_deref() == Some("Repeat") {
+                        return true;
+                    }
+                    object = inner.base();
+                }
+                ExprTree::Suffix(inner) if inner.operator() == SuffixOp::Member => {
+                    object = inner.base();
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether the call constructs a component: its callee is a bare name written with a
+    /// capital (`Column(…)`, `ListItemGroup(…)`).
+    fn is_component_construction(call: &SuffixExpression) -> bool {
+        callee_identifier(call)
+            .is_some_and(|name| name.starts_with(|first: char| first.is_ascii_uppercase()))
+    }
+}
 /// One class field of a component struct, with every decorator it carries.
 pub(crate) struct FieldInfo {
     pub(crate) name: String,
@@ -81,13 +494,15 @@ pub(crate) struct FieldInfo {
     /// First argument of `@Provide` / `@Consume` / `@StorageLink` / `@StorageProp` /
     /// `@LocalStorageLink` / `@LocalStorageProp`, verbatim (`'theme'` or `KEY`).
     pub(crate) key_expr: Option<String>,
-    /// Where the key argument sits in the prepared source.
+    /// Where the key argument sits in the prepared source, as a stage-own `(start, end)` pair.
     ///
     /// A printed string literal needs its original position for `print_program`'s source-text
     /// pass to keep the quote style the file wrote (`'key'` stays single-quoted, `"key"` stays
     /// double). Without it the printer falls back to its own default and every key changes
-    /// quotes.
-    pub(crate) key_span: Option<oxc_span::Span>,
+    /// quotes. The pair carries the parser span's two byte offsets, nothing else: the AIM
+    /// boundary (`ets2aim/members.rs`) converts it to `AimSpan`, so `stage` does not import
+    /// `oxc_span::Span` (nor `aim`) for this field.
+    pub(crate) key_span: Option<(usize, usize)>,
     /// That argument's text when it is a string literal.
     pub(crate) key_value: Option<String>,
     /// Declared type text, verbatim (e.g. "number", "string", "audio.AudioCapturer | undefined").
@@ -164,6 +579,7 @@ impl FieldInfo {
 /// The method's span opens at its first decorator, and the node records every decorator's own
 /// span, so the declaration begins where the last one ends. The old version re-tokenized the
 /// text to find that boundary; the node already carries it.
+#[cfg(any(not(feature = "syntax"), test))]
 pub(crate) fn strip_leading_decorators<'a>(
     prepared: &'a str,
     method: &oxc_ast::ast::MethodDefinition<'_>,
@@ -293,22 +709,64 @@ pub(crate) struct ComponentInfo {
     pub(crate) extends: Vec<crate::build::ets_compile::ExtendFn>,
     /// `@Styles` functions: inlined at each call site.
     pub(crate) styles: Vec<crate::build::ets_compile::StyleFn>,
+    /// The typed tree's reading of this struct's `build()` body (P4 batch 4, read by C4's two
+    /// position consumers as well).
+    ///
+    /// `None` when the file was not read by the typed tree or the struct declares no `build()`:
+    /// `emit_initial_render` then takes the text path, and the callers count that fallback
+    /// instead of reading it as "no statements".
+    #[cfg(feature = "syntax")]
+    pub(crate) typed_render: Option<TypedRender>,
+}
+
+/// One struct's `build()` body as the typed tree spells it.
+///
+/// Attached per file by `ets_component::attach_typed_bodies`; the three consumers that read
+/// positions off it are `process_component_build::emit_initial_render` (the render),
+/// [`ComponentInfo::source_positions`] (the source map's call anchors) and
+/// `ets2aim::build::frame_of` (the AIM frame), all in **source** coordinates.
+#[cfg(feature = "syntax")]
+pub(crate) struct TypedRender {
+    /// The body, statement by statement, with the two body rewrites
+    /// (`wrap_raw_object_reads`'s `GetRawObject` and the statement-level builder binding)
+    /// applied on the tree (`process_component_build::typed_ui`).
+    pub(crate) items: Vec<crate::build::stage::process_component_build::UiItem>,
+    /// The builder table this reading was made under.
+    pub(crate) builders: Vec<crate::build::ets_compile::Builder>,
+}
+
+/// The component calls of one `build()` body, read the way the masked text spells it: the body
+/// `prepare_build_body` hands `parse_build_at`, whose positions take the child-block widening
+/// back off (`column_shift`). This is the default build's reading and the typed one's fallback.
+fn body_calls(body: &str, info: &ComponentInfo, calls: &mut Vec<(String, SourcePosition)>) {
+    let (prepared_body, _builders) = prepare_build_body(body, info);
+    let types = collect_array_types(info);
+    if let Ok(items) =
+        crate::build::ets_compile::parse_build_at(&prepared_body, &types, info.build_body_line)
+    {
+        crate::build::compile::ets_source_map::collect_calls(&items, calls);
+    }
 }
 
 impl ComponentInfo {
     /// The source positions the emitted source map needs for this struct.
+    ///
+    /// The calls come from the typed render when the file was read by the typed tree (C4): those
+    /// nodes carry **source** coordinates, the same ones the reference writes, so no widening
+    /// has to be taken back off. A struct without a typed reading (a file the grammar refused, or
+    /// one with no `build()`) keeps the masked reading, which the C4 gate counts per component
+    /// rather than treating as an empty list.
     pub(crate) fn source_positions(&self) -> ComponentPositions {
         let mut calls = Vec::new();
+        #[cfg(feature = "syntax")]
+        if let Some(render) = &self.typed_render {
+            crate::build::compile::ets_source_map::collect_calls(&render.items, &mut calls);
+        } else if let Some(body) = &self.build_body {
+            body_calls(body, self, &mut calls);
+        }
+        #[cfg(not(feature = "syntax"))]
         if let Some(body) = &self.build_body {
-            let (prepared_body, _builders) = prepare_build_body(body, self);
-            let types = collect_array_types(self);
-            if let Ok(items) = crate::build::ets_compile::parse_build_at(
-                &prepared_body,
-                &types,
-                self.build_body_line,
-            ) {
-                crate::build::compile::ets_source_map::collect_calls(&items, &mut calls);
-            }
+            body_calls(body, self, &mut calls);
         }
         ComponentPositions {
             name: self.name.clone(),
@@ -342,6 +800,7 @@ pub(crate) fn decorator_name(expr: &oxc_ast::ast::Expression<'_>) -> Option<Stri
 ///
 /// The statement node decides it, so a leading comment that spells `import` is not mistaken for
 /// one and a re-export stays an ordinary top-level statement.
+#[cfg(any(not(feature = "syntax"), test))]
 pub(crate) fn is_import_stmt(statement: &Statement<'_>) -> bool {
     matches!(
         statement,
@@ -821,7 +1280,23 @@ fn matching_paren(text: &str) -> Option<usize> {
 /// Everything else — a `builder:` property value, an `onClick` callback, a `bindSheet` argument
 /// — is returned here, so `prepare_build_body` leaves the statements inside it as written
 /// (`fixtures/builder-arrow-call`: the call inside `builder: () => { … }` keeps its plain form).
+#[cfg(feature = "syntax")]
 fn user_arrow_body_ranges(body: &str) -> Vec<(usize, usize)> {
+    match typed_arrow_bodies::user_arrow_body_ranges(body) {
+        Some(ranges) => ranges,
+        None => fall_back(|| user_arrow_body_ranges_oxc(body)),
+    }
+}
+
+/// [`user_arrow_body_ranges`] on the default build: the `oxc` visitor's reading only.
+#[cfg(not(feature = "syntax"))]
+fn user_arrow_body_ranges(body: &str) -> Vec<(usize, usize)> {
+    user_arrow_body_ranges_oxc(body)
+}
+
+/// The `oxc` body of [`user_arrow_body_ranges`] — the default build's reading and the typed
+/// arm's refusal fallback (function body 0 行改动).
+fn user_arrow_body_ranges_oxc(body: &str) -> Vec<(usize, usize)> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, body, SourceType::ts()).parse();
     if parsed.panicked || !parsed.errors.is_empty() {
@@ -1113,7 +1588,7 @@ mod tests {
             project_builders: &[],
             route: None,
         };
-        transpile(source, &opts).expect("the fixture lowers")
+        transpile(source, &opts).expect("the fixture lowers").text()
     }
 
     /// A `@Builder` call written inside a `ForEach` item generator takes the bound form.

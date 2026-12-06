@@ -1,13 +1,12 @@
 // Class and interface declaration shape: what may `extend` / `implements` what, which
 // members a declaration has to spell out, and which member accesses are allowed from
-// outside. Text scans over `ctx.source`, plus the two tree walks over `ctx.program`.
+// outside. Six rules are text scans over `ctx.source`; the three member-access rules read
+// the declaration/member tables `CheckCtx` carries (`class_names` / `instances` /
+// `private_members` / `protected_members`), which C9 derives from the parsed program — the
+// `oxc` base in the default build, the typed tree in the `syntax` arm. No rule here reads
+// `ctx.program` any more.
 
-use oxc_ast::ast::{Class, ClassElement, Program};
-use oxc_ast_visit::Visit;
-
-use super::super::{
-    class_names, instance_bindings, strip_declaration_modifiers, trace_rule, ArktsRule, CheckCtx,
-};
+use super::super::{strip_declaration_modifiers, trace_rule, ArktsRule, CheckCtx};
 use crate::build::compile::ets_source_map::LineIndex;
 
 /// `interface B extends A` 且 B 把 A 的同名属性改成不同类型：参考侧报
@@ -456,9 +455,9 @@ impl ArktsRule for InterfaceExtendsClass {
 /// `Property '<m>' does not exist on type '<C>'. Did you mean to access the static member
 /// '<C>.<m>' instead?`，锚在成员名（`fixtures/ts-static-member-access` 的 7:16）。
 ///
-/// 原块读 `checker.class_names` 与 `checker.instances`，两者都是解析树的纯函数
-/// （`class_names(&program)` / `instance_bindings(&program)`），这里按
-/// `ctx.program` 重算，取值与搬过来之前相同。
+/// 原块读 `checker.class_names` 与 `checker.instances`；C9 之后这两张表由
+/// `Checker` 的派生表提供（`CheckCtx::class_names` / `CheckCtx::instances`），默认臂由
+/// `oxc` 程序算、syntax 臂由 typed 树算，取值与搬过来之前相同。
 pub(in crate::build::stage::ets_checker) struct StaticMemberViaInstance;
 
 impl ArktsRule for StaticMemberViaInstance {
@@ -468,8 +467,8 @@ impl ArktsRule for StaticMemberViaInstance {
 
     fn check(&self, ctx: &CheckCtx<'_>) -> Vec<(usize, &'static str, &'static str, String)> {
         let mut found = Vec::new();
-        let known_classes = class_names(ctx.program);
-        let instances = instance_bindings(ctx.program);
+        let known_classes = ctx.class_names;
+        let instances = ctx.instances;
         // 类名 → static 成员集合
         let mut statics: std::collections::HashMap<String, Vec<String>> = Default::default();
         let mut current: Option<String> = None;
@@ -575,10 +574,10 @@ impl ArktsRule for PrivateMemberAccess {
 
     fn check(&self, ctx: &CheckCtx<'_>) -> Vec<(usize, &'static str, &'static str, String)> {
         let mut found = Vec::new();
-        let (privates, _) = private_members(ctx.program);
+        let privates = ctx.private_members;
         if !privates.is_empty() {
             for (this_line, line) in ctx.line_index.lines() {
-                for (class, members) in &privates {
+                for (class, members) in privates {
                     for member in members {
                         let needle = format!(".{member}");
                         let Some(position) = line.find(&needle) else {
@@ -640,10 +639,10 @@ impl ArktsRule for ProtectedMemberAccess {
 
     fn check(&self, ctx: &CheckCtx<'_>) -> Vec<(usize, &'static str, &'static str, String)> {
         let mut found = Vec::new();
-        let (_, protecteds) = private_members(ctx.program);
+        let protecteds = ctx.protected_members;
         if !protecteds.is_empty() {
             for (this_line, line) in ctx.line_index.lines() {
-                for (class, members) in &protecteds {
+                for (class, members) in protecteds {
                     for member in members {
                         let needle = format!(".{member}");
                         let Some(position) = line.find(&needle) else {
@@ -1052,55 +1051,6 @@ fn class_property_names(index: &LineIndex<'_>, name: &str) -> Vec<String> {
         }
     }
     out
-}
-
-fn private_members(
-    program: &Program<'_>,
-) -> (
-    std::collections::HashMap<String, std::collections::HashSet<String>>,
-    std::collections::HashMap<String, std::collections::HashSet<String>>,
-) {
-    struct Collect(
-        std::collections::HashMap<String, std::collections::HashSet<String>>,
-        std::collections::HashMap<String, std::collections::HashSet<String>>,
-    );
-    impl<'a> Visit<'a> for Collect {
-        fn visit_class(&mut self, it: &Class<'a>) {
-            if let Some(id) = &it.id {
-                let set = self.0.entry(id.name.to_string()).or_default();
-                for element in &it.body.body {
-                    let (key, accessibility) = match element {
-                        ClassElement::PropertyDefinition(property) => {
-                            (&property.key, property.accessibility)
-                        }
-                        ClassElement::MethodDefinition(method) => {
-                            (&method.key, method.accessibility)
-                        }
-                        _ => continue,
-                    };
-                    if accessibility == Some(oxc_ast::ast::TSAccessibility::Protected) {
-                        if let Some(name) = key.static_name() {
-                            self.1
-                                .entry(id.name.to_string())
-                                .or_default()
-                                .insert(name.to_string());
-                        }
-                        continue;
-                    }
-                    if accessibility != Some(oxc_ast::ast::TSAccessibility::Private) {
-                        continue;
-                    }
-                    if let Some(name) = key.static_name() {
-                        set.insert(name.to_string());
-                    }
-                }
-            }
-            oxc_ast_visit::walk::walk_class(self, it);
-        }
-    }
-    let mut collect = Collect(Default::default(), Default::default());
-    collect.visit_program(program);
-    (collect.0, collect.1)
 }
 
 /// 去掉成员前的修饰符（`public` / `private` / `protected` / `static` / `readonly` /

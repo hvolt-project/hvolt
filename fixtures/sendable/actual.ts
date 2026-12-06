@@ -2,11 +2,15 @@ if (!('finalizeConstruction' in ViewPU.prototype)) {
 	Reflect.set(ViewPU.prototype, 'finalizeConstruction', () => {});
 }
 interface Index_Params {}
-class Point { constructor() { "use sendable"; }
+class Point {
+	constructor() {
+		'use sendable';
+	}
 	x: number = 0;
 	y: number = 0;
 }
-function origin(): Point { "use sendable";
+function origin(): Point {
+	'use sendable';
 	return new Point();
 }
 class Index extends ViewPU {

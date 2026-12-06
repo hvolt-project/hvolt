@@ -1,0 +1,3 @@
+ERROR 10905244 ets/pages/Index.ets:25:7 A custom component decorated with '@Component' cannot contain child components decorated with '@ReusableV2'.
+ERROR 10905248 ets/pages/Index.ets:26:7 The reuse attribute is only applicable to custom components decorated with both '@ComponentV2' and '@ReusableV2'.
+ERROR 10905249 ets/pages/Index.ets:25:7 The reuseId attribute is not applicable to custom components decorated with both '@ComponentV2' and '@ReusableV2'.

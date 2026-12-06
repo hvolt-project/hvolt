@@ -89,7 +89,7 @@ import { LengthMetrics } from '@ohos:arkui.node';
 import { SymbolGlyphModifier } from '@ohos:arkui.modifier';
 import hilog from '@ohos:hilog';
 import type { Callback } from '@ohos:base';
-import harmonyShare from '@hms:collaboration.harmonyShare';
+import type harmonyShare from '@hms:collaboration.harmonyShare';
 import utd from '@ohos:data.uniformTypeDescriptor';
 import type common from '@ohos:app.ability.common';
 import type { Context } from '@ohos:abilityAccessCtrl';

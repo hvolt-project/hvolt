@@ -6,11 +6,11 @@ interface ObservedHost_Params {
 	local?: LocalItem;
 }
 /**
- * Counts what the list holds.
- */
+* Counts what the list holds.
+*/
 @Observed
 export class ItemCount {
-  total: number = 0
+	total: number = 0;
 }
 @Observed class LocalItem {
 	title: string = '';

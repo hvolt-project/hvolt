@@ -1,7 +1,7 @@
 // `arkts-no-*` syntax rules: constructs the ArkTS subset does not allow at all. Text
 // scans over `ctx.source`; the anchor arithmetic is what the fixtures pin.
 
-use super::super::{function_return_types, ArktsRule, CheckCtx};
+use super::super::{ArktsRule, CheckCtx};
 use crate::build::compile::ets_source_map::LineIndex;
 
 /// `import x = require("…")`（import assignment）：参考侧在同一点报两条
@@ -1172,7 +1172,7 @@ impl ArktsRule for ExtendsFunction {
 
     fn check(&self, ctx: &CheckCtx<'_>) -> Vec<(usize, &'static str, &'static str, String)> {
         let mut found = Vec::new();
-        let returns = function_return_types(ctx.program);
+        let returns = ctx.fn_returns;
         for (this_line, line) in ctx.line_index.lines() {
             let trimmed = line.trim_start();
             if !trimmed.starts_with("class ") {
@@ -1246,8 +1246,7 @@ impl ArktsRule for ClassDecoratorNotCallable {
             "LocalBuilder",
             "Preview",
         ];
-        let declared: std::collections::HashSet<String> =
-            function_return_types(ctx.program).keys().cloned().collect();
+        let declared: std::collections::HashSet<String> = ctx.fn_returns.keys().cloned().collect();
         for (this_line, line) in ctx.line_index.lines() {
             let trimmed = line.trim_start();
             let Some(rest) = trimmed.strip_prefix('@') else {

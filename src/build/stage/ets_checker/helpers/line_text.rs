@@ -5,6 +5,7 @@
 //! the text something is; whether it is wrong is the caller's question.
 
 use super::super::*;
+use crate::build::lex::{Kind, Token};
 
 /// The source as a TypeScript parser reads it, at the source's own offsets.
 ///
@@ -43,11 +44,13 @@ fn rewritten(source: &str) -> Vec<u8> {
     bytes
 }
 
-/// [`UiView`]，解析不了时 `None`（调用方退回原来的文本扫描，输出不变）。
+/// [`UiView`]，解析不了时 `None`（调用方就不产那些依赖视图的规则诊断 —— 文本兜底已拆除，
+/// 2026-11-30）。
 ///
 /// 名字表与 lowering 用的是同一组（`lower/ets_component.rs`）：一个名字跟着子块，当它是内建
 /// 组件、`@Builder`、本文件或导入的 struct、或者当前 struct 的方法。少一个名字，它的子块就
 /// 留在原地，整份文件解析不了。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn ui_view(source: &str) -> Option<UiView> {
     let masked = crate::build::stage::process_ui_syntax::mask_builder_decorators(source);
     let mut builders = masked.builders;
@@ -100,6 +103,7 @@ pub(in crate::build::stage::ets_checker) fn ui_view(source: &str) -> Option<UiVi
 /// [`UiView::text`] 交给 oxc；有解析错误就是 `None`。
 ///
 /// `allocator` 必须比返回的树活得久，所以由调用方持有 —— 这里只借用。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn parse_ui<'a>(
     text: &'a str,
     allocator: &'a Allocator,
@@ -113,37 +117,194 @@ pub(in crate::build::stage::ets_checker) fn parse_ui<'a>(
     Some(parsed.program)
 }
 
+/// The code token at or after `index`, skipping comments.
+fn code_token_at(tokens: &[Token<'_>], mut index: usize) -> usize {
+    while index < tokens.len() && tokens[index].kind == Kind::Comment {
+        index += 1;
+    }
+    index
+}
+
+/// The code token before `index`, skipping comments.
+fn code_token_before(tokens: &[Token<'_>], index: usize) -> Option<usize> {
+    let mut index = index;
+    while index > 0 {
+        index -= 1;
+        if tokens[index].kind != Kind::Comment {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// The index just past a `(…)`, `[…]` or `{…}` group whose opener is at `open`.
+fn after_group(tokens: &[Token<'_>], source: &str, open: usize) -> Option<usize> {
+    let close = crate::build::lex::matching_delimiter(source, tokens[open].start)?;
+    Some(tokens.partition_point(|token| token.start <= close))
+}
+
+/// The index just past a `…>` group whose `<` is at `open`.
+///
+/// `<` opens type arguments in a type (`Array<number>`). The `>` of a `=>` is not a closing
+/// angle bracket: a function type (`(): () => void`) carries one, and counting it would end the
+/// walk inside the type.
+fn after_angle(tokens: &[Token<'_>], source: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut index = open;
+    while let Some(token) = tokens.get(index) {
+        if token.kind == Kind::Comment {
+            index += 1;
+            continue;
+        }
+        if token.kind == Kind::Punct {
+            match token.text {
+                "<" => depth += 1,
+                ">" => {
+                    let arrow = code_token_before(tokens, index)
+                        .is_some_and(|previous| tokens[previous].is_punct('='));
+                    if !arrow {
+                        depth = depth.checked_sub(1)?;
+                        if depth == 0 {
+                            return Some(index + 1);
+                        }
+                    }
+                }
+                "(" | "[" | "{" => {
+                    index = after_group(tokens, source, index)?;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The `{` that opens the body after a parameter list, skipping a return type on the way.
+///
+/// `blank_all_bodies` and `blank_build_bodies` both ask "what block follows this `)`", and the
+/// two spellings differ only by the annotation: `build() { … }` and `build(): T { … }`. Before
+/// this, both answers were "the token after `)` must be `{`" — the first spelling only. A typed
+/// method (`build(): number`) kept its body, its `Column() { … }` reached the TypeScript parser,
+/// and the whole file came back unparseable (`fixtures/ui-build-with-return`, measured 6:13,
+/// byte 77, `Expected a semicolon…`).
+///
+/// The type is walked, not guessed at: a `{` where a type may start is an object type literal
+/// (`(): { a: number } { … }`) and is skipped as a group, so the next `{` is the body. `T |
+/// undefined` and `Array<T>` need no special case — `|` and `<` are tokens of the type, not of a
+/// block.
+///
+/// `None` — nothing is blanked, so the text keeps the parse it had — for a token that is not part
+/// of a type (`;` in `build(): void;` from a `.d.ets`, `=`, `,`, a stray `)`), and for an
+/// unbalanced source.
+fn body_brace(tokens: &[Token<'_>], source: &str, params_close: usize) -> Option<usize> {
+    let mut index = code_token_at(tokens, params_close + 1);
+    let token = tokens.get(index)?;
+    if token.is_punct('{') {
+        return Some(index);
+    }
+    if !token.is_punct(':') {
+        return None;
+    }
+    index = code_token_at(tokens, index + 1);
+    // `true` exactly where a type may start: a `{` there opens an object type literal, not the
+    // body. The corpus's shapes are `void`, `number`, `object`, `number[]`, `int`, `Promise<void>`,
+    // `ArkBody | null` and `Intl.DisplayNamesOptions` (fixtures + the ArkTS projects under
+    // `~/work`), plus the object type literal no fixture carries yet.
+    let mut expects_type = true;
+    let mut steps = 0usize;
+    while let Some(token) = tokens.get(index) {
+        steps += 1;
+        if steps > 4096 {
+            return None;
+        }
+        if token.kind == Kind::Comment {
+            index += 1;
+            continue;
+        }
+        if token.kind != Kind::Punct {
+            // A name, a literal: part of the type, so the next `{` is the body.
+            expects_type = false;
+            index += 1;
+            continue;
+        }
+        match token.text {
+            "{" if expects_type => {
+                index = after_group(tokens, source, index)?;
+                expects_type = false;
+            }
+            "{" => return Some(index),
+            "(" | "[" => {
+                index = after_group(tokens, source, index)?;
+                expects_type = false;
+            }
+            "<" => {
+                index = after_angle(tokens, source, index)?;
+                expects_type = false;
+            }
+            "|" | "&" => {
+                expects_type = true;
+                index += 1;
+            }
+            "." => {
+                expects_type = false;
+                index += 1;
+            }
+            "=" => {
+                // `=>`: a function type, and the type goes on after it.
+                let arrow = code_token_at(tokens, index + 1);
+                if !tokens.get(arrow).is_some_and(|next| next.is_punct('>')) {
+                    return None;
+                }
+                expects_type = true;
+                index = arrow + 1;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Whether the `build` at `index` belongs to a free `function build(…)` rather than to a
+/// component.
+///
+/// A UI body is a method of the `struct`; a free function that happens to be called `build` is
+/// ordinary TypeScript, and blanking its body would drop the diagnostics written inside it —
+/// `fixtures/ts-array-element` reports 3:30 from inside one (`function build(): number[]`).
+fn free_function_named_build(tokens: &[Token<'_>], index: usize) -> bool {
+    let Some(previous) = code_token_before(tokens, index) else {
+        return false;
+    };
+    if tokens[previous].kind == Kind::Ident && tokens[previous].text == "function" {
+        return true;
+    }
+    // `function* build()`
+    tokens[previous].is_punct('*')
+        && code_token_before(tokens, previous)
+            .is_some_and(|before| tokens[before].text == "function")
+}
+
 /// Blanks the inside of every block that follows a parameter list — a function, a method, a
-/// constructor, and the `if`/`for` bodies inside them.
+/// constructor, and the `if`/`for` bodies inside them — leaving a return type alone.
 fn blank_all_bodies(source: &str, bytes: &mut [u8]) {
     use crate::build::lex::{matching_delimiter, tokenize};
     let tokens = tokenize(source);
-    let mut index = 0usize;
-    while index + 1 < tokens.len() {
-        let token = tokens[index];
-        if !token.is_punct('{') {
-            index += 1;
+    for (index, token) in tokens.iter().enumerate() {
+        if !token.is_punct(')') {
             continue;
         }
-        if index == 0 {
-            index += 1;
-            continue;
-        }
-        let previous = tokens[index - 1];
-        if !previous.is_punct(')') {
-            index += 1;
-            continue;
-        }
-        let Some(close) = matching_delimiter(source, token.start) else {
-            index += 1;
+        let Some(brace) = body_brace(&tokens, source, index) else {
             continue;
         };
-        for byte in bytes.iter_mut().take(close).skip(token.start + 1) {
+        let Some(close) = matching_delimiter(source, tokens[brace].start) else {
+            continue;
+        };
+        for byte in bytes.iter_mut().take(close).skip(tokens[brace].start + 1) {
             if *byte != b'\n' {
                 *byte = b' ';
             }
         }
-        index += 1;
     }
 }
 
@@ -154,14 +315,21 @@ fn blank_all_bodies(source: &str, bytes: &mut [u8]) {
 /// outside the body keeps its meaning, so a diagnostic elsewhere in the file still lands on the
 /// line the reader sees. Type annotations written *inside* a UI body are therefore not judged
 /// yet; that is a false negative, and it is the price of parsing `.ets` with a TypeScript parser.
+///
+/// The body may be spelled `build(): T { … }` (the return type is skipped by [`body_brace`]), and
+/// a free `function build(): T { … }` keeps its body ([`free_function_named_build`]).
 fn blank_build_bodies(source: &str, bytes: &mut [u8]) {
-    use crate::build::lex::{matching_delimiter, tokenize, Kind};
+    use crate::build::lex::{matching_delimiter, tokenize};
     let tokens = tokenize(source);
     for (index, token) in tokens.iter().enumerate() {
         if token.kind != Kind::Ident || source.get(token.start..token.end) != Some("build") {
             continue;
         }
-        let Some(paren) = tokens.get(index + 1) else {
+        if free_function_named_build(&tokens, index) {
+            continue;
+        }
+        let paren = code_token_at(&tokens, index + 1);
+        let Some(paren) = tokens.get(paren) else {
             continue;
         };
         if !paren.is_punct('(') {
@@ -170,22 +338,16 @@ fn blank_build_bodies(source: &str, bytes: &mut [u8]) {
         let Some(after_params) = matching_delimiter(source, paren.start) else {
             continue;
         };
-        // The `{` after `)` may be separated from it by whitespace, so it is found by position
-        // rather than by adjacency.
-        let Some(brace) = tokens
-            .iter()
-            .skip(index + 2)
-            .find(|candidate| candidate.start > after_params)
-        else {
+        // The `)` may be followed by a return type before the body's `{`, so the brace is found
+        // by walking the type rather than by adjacency.
+        let close_paren = tokens.partition_point(|candidate| candidate.start < after_params);
+        let Some(brace) = body_brace(&tokens, source, close_paren) else {
             continue;
         };
-        if !brace.is_punct('{') {
-            continue;
-        }
-        let Some(close) = matching_delimiter(source, brace.start) else {
+        let Some(close) = matching_delimiter(source, tokens[brace].start) else {
             continue;
         };
-        for byte in bytes.iter_mut().take(close).skip(brace.start + 1) {
+        for byte in bytes.iter_mut().take(close).skip(tokens[brace].start + 1) {
             if *byte != b'\n' {
                 *byte = b' ';
             }
@@ -205,6 +367,7 @@ pub(in crate::build::stage::ets_checker) fn line_starts(source: &str) -> Vec<usi
 
 /// `arkts-no-aliases-by-index` (10605028): an indexed access type, at the type it indexes
 /// (measured 11:16 of `fixtures/arkts-indexed-and-apply`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn indexed_access_violation(
     it: &oxc_ast::ast::TSIndexedAccessType<'_>,
 ) -> usize {
@@ -212,6 +375,7 @@ pub(in crate::build::stage::ets_checker) fn indexed_access_violation(
 }
 
 /// Offset of a destructured parameter's pattern (`arkts-no-destruct-params`, 10605091).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn destructuring_parameter(
     it: &FormalParameter<'_>,
 ) -> Option<usize> {
@@ -221,75 +385,6 @@ pub(in crate::build::stage::ets_checker) fn destructuring_parameter(
             | oxc_ast::ast::BindingPatternKind::ArrayPattern(_)
     )
     .then(|| it.pattern.span().start as usize)
-}
-
-/// `10905201`: a component nested where only some parents are allowed.
-///
-/// The restriction comes from the SDK (`components/*.json` has `parents` for 18 components, `Span`
-/// among them), and the reference reports the child at its own identifier with the allowed parents
-/// listed (`fixtures/ui-nested-parent`: `Span` in a `Column`, 8:7).
-/// Every `Name(…) { … }` block in a body: `(name, block_start, block_end)`, offsets absolute.
-pub(in crate::build::stage::ets_checker) fn component_blocks(
-    source: &str,
-    body: (usize, usize),
-) -> Vec<(String, usize, usize)> {
-    let (start, end) = body;
-    let text = &source[start..end];
-    let bytes = text.as_bytes();
-    let mut blocks: Vec<(String, usize, usize)> = Vec::new();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if !(bytes[index].is_ascii_alphabetic() || bytes[index] == b'_') {
-            index += 1;
-            continue;
-        }
-        let name_start = index;
-        let mut cursor = index;
-        while cursor < bytes.len()
-            && (bytes[cursor].is_ascii_alphanumeric()
-                || bytes[cursor] == b'_'
-                || bytes[cursor] == b'$')
-        {
-            cursor += 1;
-        }
-        let name = &text[name_start..cursor];
-        if bytes.get(cursor) != Some(&b'(') {
-            index = cursor;
-            continue;
-        }
-        let mut depth = 1usize;
-        let mut scan = cursor + 1;
-        while scan < bytes.len() && depth > 0 {
-            match bytes[scan] {
-                b'(' => depth += 1,
-                b')' => depth -= 1,
-                _ => {}
-            }
-            scan += 1;
-        }
-        let after = text[scan.min(text.len())..].trim_start();
-        if after.starts_with('{') {
-            let block_start = scan + (text[scan.min(text.len())..].len() - after.len());
-            let mut depth = 0usize;
-            let mut close = block_start;
-            while close < bytes.len() {
-                match bytes[close] {
-                    b'{' => depth += 1,
-                    b'}' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-                close += 1;
-            }
-            blocks.push((name.to_string(), block_start, close));
-        }
-        index = cursor;
-    }
-    blocks
 }
 
 /// Reads one `build()` body from the source text.
@@ -659,6 +754,7 @@ pub(in crate::build::stage::ets_checker) fn is_dollar_name(name: &str) -> bool {
 /// `struct` 在视图里被改写成 `class`（六个字节换六个），所以两个词落在同一个位置；这里读的是
 /// **源文本**，因此能说出这个名字本来的写法 —— 10905228 / 10905229 只判 `struct`，10905226
 /// 只判 `class`。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn declaration_keyword(
     source: &str,
     at: usize,

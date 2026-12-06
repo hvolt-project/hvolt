@@ -291,8 +291,18 @@ pub(crate) fn rewrite_tokens(text: &str, binding: Binding) -> String {
 /// template literal, an unbalanced object — so the caller keeps the argument as written.
 ///
 pub(crate) fn builder_param_proxy(builder: &str, arguments: &str) -> Option<String> {
+    builder_param_proxy_with(ObjectSpansArm::of_build(), builder, arguments)
+}
+
+/// [`builder_param_proxy`] with the reading arm named.
+///
+/// The two arms coexist for the length of the migration (`FRONTEND-OXC-SURVEY` §4.1 C2): the
+/// default build passes [`ObjectSpansArm::Oxc`]; the `syntax` build passes
+/// [`ObjectSpansArm::Typed`]. The C2 parity gate passes both over one text and compares the
+/// proxy they report.
+fn builder_param_proxy_with(arm: ObjectSpansArm, builder: &str, arguments: &str) -> Option<String> {
     let text = arguments.trim();
-    let (spans, object_start, object_end) = object_member_spans(text)?;
+    let (spans, object_start, object_end) = arm.spans(text)?;
     if object_start != 0 || object_end != text.len() {
         return None;
     }
@@ -355,6 +365,156 @@ fn object_member_spans(text: &str) -> Option<ObjectMemberSpans> {
         spans,
         (object.span.start as usize).checked_sub(shift)?,
         (object.span.end as usize).checked_sub(shift)?,
+    ))
+}
+
+/// Which tree [`object_member_spans`] reads the wrapped call's shape off.
+///
+/// The two arms coexist for the length of the migration (`FRONTEND-OXC-SURVEY` §4.1 C2): the
+/// default build reads the `oxc` parse of the `f(` wrapper; the `syntax` build reads the typed
+/// tree's [`Atom::object_entries`](crate::syntax::ast::Atom::object_entries). Both are handed
+/// the same text, so the C2 parity gate runs both on one snapshot and compares what they report.
+#[cfg_attr(feature = "syntax", allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObjectSpansArm {
+    /// The `oxc` parse of the `f(` wrapper (default build, and the gate's reference).
+    Oxc,
+    /// `Atom::object_entries` on the typed tree (`syntax` build).
+    #[cfg(feature = "syntax")]
+    Typed,
+}
+
+impl ObjectSpansArm {
+    /// The arm this build reads.
+    pub(crate) fn of_build() -> ObjectSpansArm {
+        #[cfg(feature = "syntax")]
+        {
+            ObjectSpansArm::Typed
+        }
+        #[cfg(not(feature = "syntax"))]
+        {
+            ObjectSpansArm::Oxc
+        }
+    }
+
+    /// [`object_member_spans`] answered by this arm.
+    ///
+    /// The typed arm falls back to the `oxc` answer for a text the grammar refuses; the
+    /// refusal stays visible through [`take_typed_refusals`], so a gate cannot count it as an
+    /// agreement.
+    pub(crate) fn spans(self, text: &str) -> Option<ObjectMemberSpans> {
+        match self {
+            ObjectSpansArm::Oxc => object_member_spans(text),
+            #[cfg(feature = "syntax")]
+            ObjectSpansArm::Typed => {
+                object_member_spans_typed(text).or_else(|| object_member_spans(text))
+            }
+        }
+    }
+}
+
+// How many texts the typed arm refused since the last `take_typed_refusals`:
+// `(parse failures, texts with recovery regions)`.
+//
+// A refusal is **not** "no difference": `object_member_spans_typed` answers `None` and
+// `ObjectSpansArm::spans` keeps the `oxc` answer, so the C2 parity gate counts the refusals on
+// their own and does not let `None` read as "no violation" (`FRONTEND-OXC-SURVEY` §4.1 common
+// guardrail: parse failures and non-empty recovery regions are counted explicitly). The count is
+// per thread, which is where a test runs.
+#[cfg(feature = "syntax")]
+thread_local! {
+    static TYPED_REFUSALS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Read and clear the typed arm's refusal count: `(parse failures, recovery regions)`.
+#[cfg(feature = "syntax")]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn take_typed_refusals() -> (usize, usize) {
+    TYPED_REFUSALS.with(|cells| {
+        let counts = cells.get();
+        cells.set((0, 0));
+        counts
+    })
+}
+
+/// Record one typed refusal: a parse failure, or a tree with a non-empty recovery region.
+#[cfg(feature = "syntax")]
+fn record_typed_refusal(recovered: bool) {
+    TYPED_REFUSALS.with(|cells| {
+        let (failed, recovered_so_far) = cells.get();
+        cells.set(if recovered {
+            (failed, recovered_so_far + 1)
+        } else {
+            (failed + 1, recovered_so_far)
+        });
+    });
+}
+
+/// The typed arm of [`object_member_spans`]: the same `f(` wrapper, parsed by the typed grammar
+/// instead of `oxc`, with the shape read off [`Atom::object_entries`]
+/// (`syntax/ast/expr.rs:1026`) and [`ObjectEntry`]'s `kind` / `span` (`:1729-1847`).
+///
+/// The rejection boundary is the `oxc` arm's: `None` when the wrapped text does not parse, is not
+/// one statement whose whole expression is a call, does not write exactly one argument, that
+/// argument is not a lone object literal, or an entry is not a plain `key: value` pair
+/// (`ObjectEntryKind::Pair`). The coordinate algorithm is unchanged: the entries and the object
+/// are read on the wrapped text and shifted back by `WRAPPER.len()`.
+#[cfg(feature = "syntax")]
+fn object_member_spans_typed(text: &str) -> Option<ObjectMemberSpans> {
+    use crate::syntax::ast::{
+        Argument, AtomKind, ExprTailKind, ObjectEntryKind, StatementShape, SyntaxTree,
+    };
+
+    const WRAPPER: &str = "f(";
+    let wrapped = format!("{WRAPPER}{text})");
+    let tree = match SyntaxTree::parse(&wrapped) {
+        Ok(tree) => tree,
+        Err(_) => {
+            record_typed_refusal(false);
+            return None;
+        }
+    };
+    if !tree.errors().is_empty() {
+        record_typed_refusal(true);
+        return None;
+    }
+    let item = tree.items().next()?;
+    let StatementShape::Expression(statement) = item.statement_shape()? else {
+        return None;
+    };
+    let expression = statement.expression()?;
+    // The same question `oxc` asks: the statement's whole expression is a `CallExpression`.
+    let tails = expression.tails();
+    let [tail] = tails.as_slice() else {
+        return None;
+    };
+    if tail.kind() != ExprTailKind::Call {
+        return None;
+    }
+    // `oxc` refuses a second argument and a spread argument alike; both show up here as a
+    // written list that is not exactly one expression.
+    let arguments = tail.arguments();
+    let [Argument::Expression(argument)] = arguments.as_slice() else {
+        return None;
+    };
+    let atom = argument.tree().atom()?;
+    if atom.kind() != Some(AtomKind::Object) {
+        return None;
+    }
+    let shift = WRAPPER.len();
+    let mut spans = Vec::new();
+    for entry in atom.object_entries() {
+        if entry.kind() != ObjectEntryKind::Pair {
+            return None;
+        }
+        let (start, end) = entry.span();
+        spans.push((start.checked_sub(shift)?, end.checked_sub(shift)?));
+    }
+    let (object_start, object_end) = atom.span();
+    Some((
+        spans,
+        object_start.checked_sub(shift)?,
+        object_end.checked_sub(shift)?,
     ))
 }
 
@@ -621,5 +781,199 @@ mod tests {
         assert_eq!(builder_param_proxy("b", "{ a }"), None);
         assert_eq!(builder_param_proxy("b", "{ ...rest }"), None);
         assert_eq!(builder_param_proxy("b", "{ a: `t` }"), None);
+    }
+
+    /// C2 双臂对拍：`syntax` 构建的 typed 臂（`Atom::object_entries`）与默认臂（`oxc` 解析的
+    /// `f(` 包装）在同一文本上给出相同的 `makeBuilderParameterProxy` 结果。
+    ///
+    /// 语料三层：(1) `fixtures/builder-param-proxy/input.ets` 自己的 9 个调用实参拼写，逐字
+    /// 转写；(2) 本模块单元测试覆盖的拒绝形状（shorthand / spread / 模板字面量 / 非对象 /
+    /// 零实参与多实参 / 括号包对象 / 方法体）；(3) `fixtures/**` 里每个调用表达式的实参文本，
+    /// 由 `oxc` 解析收割，两臂读同一份文本。typed 臂拒读（`SyntaxTree::parse` 失败或恢复区
+    /// 非空）单独记数；拒读且 `oxc` 臂报出 proxy 的样本记 `masked` 并判失败，因为回落会把
+    /// 它掩盖成“同”。
+    #[cfg(feature = "syntax")]
+    #[test]
+    fn the_typed_object_spans_report_the_same_proxy_as_the_oxc_arm() {
+        use super::{builder_param_proxy_with, take_typed_refusals, ObjectSpansArm};
+
+        // 实参拼写逐字取自 fixtures/builder-param-proxy/input.ets 的 9 个调用点。
+        let fixture_arguments = [
+            "{ a: 1, b: null, run: () => {\n      } }",
+            "{ a: 1, b: { a: 2, b: null, run: () => {\n      } }, run: () => {\n      } }",
+            "SHARED_CFG",
+            "this.shared",
+            "{ a: 4, b: null, run: () => {\n      } }",
+            "2",
+            "this.pageTitle",
+            "{ title: this.pageTitle }",
+            "{ title: this.sheetTitle }",
+        ];
+        // 单元测试里的拒绝形状，另加方法体与括号包对象两个“近似对象”。
+        let rejection_arguments = [
+            "{ a }",
+            "{ ...rest }",
+            "{ a: `t` }",
+            "[1, 2]",
+            "",
+            "a, b",
+            "{ a: 1, ...rest }",
+            "{ m() {} }",
+            "({ a: 1 })",
+        ];
+
+        fn corpus(extension: &str) -> Vec<std::path::PathBuf> {
+            fn walk(dir: &std::path::Path, extension: &str, out: &mut Vec<std::path::PathBuf>) {
+                let Ok(entries) = std::fs::read_dir(dir) else {
+                    return;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    // `symlink_metadata`, not `is_dir()`: `fixtures/configuration-page/project`
+                    // holds a link that points at itself.
+                    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                        continue;
+                    };
+                    if metadata.is_dir() {
+                        walk(&path, extension, out);
+                    } else if metadata.is_file()
+                        && path.extension().and_then(|found| found.to_str()) == Some(extension)
+                    {
+                        out.push(path);
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures"),
+                extension,
+                &mut out,
+            );
+            out.sort();
+            out
+        }
+
+        /// Every call expression's written argument text, harvested with `oxc` — the parser the
+        /// default arm reads, so the corpus is not chosen by the arm under test. `false` when the
+        /// file itself does not parse (ArkTS builder blocks; those files contribute nothing).
+        fn harvest(source: &str, out: &mut Vec<String>) -> bool {
+            use oxc_ast_visit::{walk, Visit};
+            use oxc_span::GetSpan;
+
+            struct Harvester<'a> {
+                source: &'a str,
+                texts: Vec<String>,
+            }
+
+            impl<'a> Visit<'a> for Harvester<'a> {
+                fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+                    let (Some(first), Some(last)) = (call.arguments.first(), call.arguments.last())
+                    else {
+                        return;
+                    };
+                    let start = first.span().start as usize;
+                    let end = last.span().end as usize;
+                    if let Some(text) = self.source.get(start..end) {
+                        self.texts.push(text.to_string());
+                    }
+                    walk::walk_call_expression(self, call);
+                }
+            }
+
+            let allocator = oxc_allocator::Allocator::default();
+            let parsed =
+                oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::ts()).parse();
+            if parsed.panicked || !parsed.errors.is_empty() {
+                return false;
+            }
+            let mut harvester = Harvester {
+                source,
+                texts: Vec::new(),
+            };
+            harvester.visit_program(&parsed.program);
+            out.extend(harvester.texts);
+            true
+        }
+
+        let mut files = corpus("ts");
+        files.extend(corpus("ets"));
+        let mut read_files = 0usize;
+        let mut skipped_files = 0usize;
+        let mut harvested: Vec<String> = Vec::new();
+        for path in &files {
+            let Ok(source) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            read_files += 1;
+            if !harvest(&source, &mut harvested) {
+                skipped_files += 1;
+            }
+        }
+        harvested.sort();
+        harvested.dedup();
+        let harvested_count = harvested.len();
+
+        let mut texts: Vec<String> = fixture_arguments
+            .iter()
+            .chain(rejection_arguments.iter())
+            .map(|text| text.to_string())
+            .collect();
+        texts.extend(harvested);
+        let text_count = texts.len();
+
+        let mut compared = 0usize;
+        let mut positives = 0usize;
+        let mut negatives = 0usize;
+        let mut typed_failures = 0usize;
+        let mut typed_recovered = 0usize;
+        let mut differences: Vec<String> = Vec::new();
+        let mut masked: Vec<String> = Vec::new();
+        take_typed_refusals();
+        for text in &texts {
+            let oxc = builder_param_proxy_with(ObjectSpansArm::Oxc, "b", text);
+            let typed = builder_param_proxy_with(ObjectSpansArm::Typed, "b", text);
+            let (failed, recovered) = take_typed_refusals();
+            typed_failures += failed;
+            typed_recovered += recovered;
+            if failed + recovered > 0 && oxc.is_some() {
+                masked.push(text.clone());
+                continue;
+            }
+            compared += 1;
+            if oxc.is_some() {
+                positives += 1;
+            } else {
+                negatives += 1;
+            }
+            if typed != oxc {
+                differences.push(text.clone());
+            }
+        }
+        println!(
+            "C2-OBJECT files={read_files} skipped={skipped_files} harvested={harvested_count} \
+             texts={text_count} compared={compared} positives={positives} \
+             negatives={negatives} typed-parse-failures={typed_failures} \
+             typed-recovered={typed_recovered} masked={} differing={}",
+            masked.len(),
+            differences.len()
+        );
+        for text in &differences {
+            println!("  C2-OBJECT-DIFF {text:?}");
+        }
+        for text in &masked {
+            println!("  C2-OBJECT-MASKED {text:?}");
+        }
+        assert!(compared > 0, "对拍语料为空");
+        assert!(positives > 0, "对拍语料里没有 proxy 命中");
+        assert!(
+            differences.is_empty(),
+            "typed/oxc 的 proxy 结果不同：{} 个",
+            differences.len()
+        );
+        assert!(
+            masked.is_empty(),
+            "typed 拒读掩盖了 {} 个 oxc 命中",
+            masked.len()
+        );
     }
 }

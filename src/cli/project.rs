@@ -327,13 +327,11 @@ fn fetch_deps(project: Option<PathBuf>, package: Option<String>, version: Option
         (Some(name), Some(version)) => vec![crate::project::fetch::Requested { name, version }],
         (Some(name), None) => {
             eprintln!("✗ --package {name} needs --version");
-            crate::support::cli_exit(1);
-            return;
+            crate::support::cli_exit(1)
         }
         _ => crate::project::fetch::declared_requests(&dir).unwrap_or_else(|error| {
             eprintln!("✗ {error}");
-            crate::support::cli_exit(1);
-            Vec::new()
+            crate::support::cli_exit(1)
         }),
     };
     if requests.is_empty() {

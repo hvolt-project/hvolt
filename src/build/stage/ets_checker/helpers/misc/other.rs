@@ -11,6 +11,7 @@ use super::super::super::*;
 ///
 /// 父组件块是祖先链上最近的那个组件调用（它带着尾随回调），原来靠 `component_blocks` 的
 /// 包含关系取最内层块；树里就是遍历栈的栈顶。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn nesting_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -234,6 +235,7 @@ pub(in crate::build::stage::ets_checker) fn button_label_with_children(
 ///
 /// `View` 那一份里的 offset 是视图坐标（改写插入了 `, () =>` 这些字面量），锚点用
 /// [`UiView::at`] 换回源坐标、键与值的原文从 `text` 切。
+#[cfg(not(feature = "typed-checker"))]
 pub(in crate::build::stage::ets_checker) fn dialog_option_violations(
     program: &Program<'_>,
     text: &str,
@@ -372,6 +374,7 @@ pub(in crate::build::stage::ets_checker) fn ui_in_struct_without_build(
 ///
 /// 属性名从 `key` 的 span 结束处往回取那段字母数字 —— 纯文本读取，与逐行扫时一致：
 /// 带引号的键（`'a-b': $x`）在冒号之前没有字母数字，原来就跳过。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn dollar_reference_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -452,6 +455,7 @@ pub(in crate::build::stage::ets_checker) fn dollar_reference_violations(
 ///
 /// 第一条不是通用的类型推断：`@Computed` 装饰在字段上时返回类型恒为
 /// `void | TypedPropertyDescriptor<unknown>`，所以按形状给固定文案。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn computed_on_field_violations(
     program: &Program<'_>,
 ) -> Vec<usize> {
@@ -494,6 +498,7 @@ pub(in crate::build::stage::ets_checker) fn computed_on_field_violations(
 /// 树里「同名」就是同一个类体里两个成员的 `key.static_name()` 相等，且 setter 是
 /// `MethodDefinitionKind::Set`。原来是在整份文件里找 `set <名字>`，另一个类的同名 setter 也会
 /// 命中。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn computed_setter_violations(
     program: &Program<'_>,
 ) -> Vec<usize> {
@@ -559,6 +564,88 @@ pub(in crate::build::stage::ets_checker) fn computed_setter_violations(
 pub(in crate::build::stage::ets_checker) fn reuse_attribute_violations(
     source: &str,
 ) -> Vec<(usize, &'static str, String)> {
+    // 树优先：`--features syntax` 下属性链从 `query::ui::UiViews` 读，读不出（解析失败）才退回
+    // 文本。默认构建里 `src/syntax` 不编译，这一句整个消失，走的就是下面这段文本扫描 ——
+    // 与 `semantic_types::TypedLiteTypes` 同一个形态（第二个底座，不是第二套判据）。
+    #[cfg(feature = "syntax")]
+    if let Some(found) = reuse_attribute_violations_from_tree(source) {
+        return found;
+    }
+    reuse_attribute_violations_text(source)
+}
+
+/// 规则 #30 的树侧读法。
+///
+/// 三个问题都在已交付的查询层里：[`crate::syntax::query::ui::UiViews`] 给属性链，
+/// [`crate::syntax::query::decorators::Decorations`] 给 `@ReusableV2`，
+/// [`crate::syntax::query::decl::Declarations`] 给「这个名字是文件里声明的 struct」。
+/// 判据与文本版逐条相同（`isReuseInV2` 一个标志、两个相反的条件、至少一个实参），锚点都是
+/// 子组件的起点（参考侧 `call.start`）。
+///
+/// `None` = 这份源码树解析不了。`.ets` 的 ArkUI 声明式语法比 TypeScript 宽，树在某些文件上
+/// 没有答案；这时退回文本，而不是把「树没答」当成「没有违规」。
+#[cfg(feature = "syntax")]
+pub(in crate::build::stage::ets_checker) fn reuse_attribute_violations_from_tree(
+    source: &str,
+) -> Option<Vec<(usize, &'static str, String)>> {
+    use crate::syntax::query::decl::{Declarations, Entry};
+    let tree = crate::syntax::ast::SyntaxTree::parse(source).ok()?;
+    let declarations = Declarations::of(&tree);
+    // 两个 kind：`@Component struct` 走 `COMPONENT_DECLARATION`（`ItemKind::Component`），
+    // 裸 `struct` 走 `STRUCT_DECLARATION`（`ItemKind::Struct`）。只取后者时带装饰器的组件一个
+    // 都进不了这张表 —— 实测：`fixtures/reuse-attribute-v2` 的树侧因此一条违规都找不到。
+    let structs: std::collections::HashSet<String> = [
+        crate::syntax::ast::ItemKind::Component,
+        crate::syntax::ast::ItemKind::Struct,
+    ]
+    .into_iter()
+    .flat_map(|kind| declarations.of_kind(kind))
+    .filter_map(Entry::name)
+    .map(|name| name.to_string())
+    .collect();
+    // `isReuseInV2`（`process_custom_component.js@6738`）= `reuseComponentsV2.has(name)`，只在
+    // struct 带 `@ReusableV2` 时被填充（`validate_ui_syntax.js@15054`）。
+    let reuse_v2: std::collections::HashSet<String> =
+        crate::syntax::query::decorators::Decorations::of(&tree)
+            .named("ReusableV2")
+            .filter(|decoration| decoration.anchor().declaration_kind().is_some())
+            .filter_map(|decoration| decoration.anchor().name())
+            .map(|name| name.to_string())
+            .collect();
+    let views = crate::syntax::query::ui::UiViews::of(&tree);
+    let mut found: Vec<(usize, &'static str, String)> = Vec::new();
+    for view in views.all() {
+        if !structs.contains(view.name()) {
+            continue;
+        }
+        let is_reuse_v2 = reuse_v2.contains(view.name());
+        for attribute in view.attributes() {
+            if !attribute.has_argument() {
+                continue;
+            }
+            if attribute.name() == "reuseId" && is_reuse_v2 {
+                found.push((
+                    view.start(),
+                    "10905249",
+                    "The reuseId attribute is not applicable to custom components decorated with both '@ComponentV2' and '@ReusableV2'."
+                        .to_string(),
+                ));
+            }
+            if attribute.name() == "reuse" && !is_reuse_v2 {
+                found.push((
+                    view.start(),
+                    "10905248",
+                    "The reuse attribute is only applicable to custom components decorated with both '@ComponentV2' and '@ReusableV2'."
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    Some(found)
+}
+
+/// 规则 #30 的文本读法（默认构建）。判据原文见上面两个 `checkUsageOf…` 的注释。
+fn reuse_attribute_violations_text(source: &str) -> Vec<(usize, &'static str, String)> {
     let masked = mask_literals(source);
     let decls = struct_decls(source);
     let names: std::collections::HashSet<String> =
@@ -605,6 +692,7 @@ pub(in crate::build::stage::ets_checker) fn reuse_attribute_violations(
 /// **按 AST 定位**：`@ComponentV2` 的 struct 的 `build()` 体里，子组件构造的参数对象中
 /// 值是 `this.Y!!` 的那些，若 `Y` 是这个 struct 里带 `@Computed` 的 getter 就报；锚点 =
 /// `this.Y` 的起点（参考侧 `validateTwoWayComputed` 的 `pos`）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn two_way_computed_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -682,6 +770,7 @@ pub(in crate::build::stage::ets_checker) fn two_way_computed_violations(
 /// 自己的实参，不是组件的尾随子块（做 `nesting` 时踩过：`ForEach`/`LazyForEach`/`Repeat`
 /// 不能按子块压栈）。在回调体里找 struct 调用，子 struct 带 `@ReusableV2` 就报；锚点 =
 /// 子组件表达式起点。`.each(…)` 那条路参考侧传的 `f` 是默认 `!1`，所以**不判**。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn repeat_template_reusable_v2_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -766,6 +855,7 @@ pub(in crate::build::stage::ets_checker) fn repeat_template_reusable_v2_violatio
 /// **按 AST 定位**：静态属性名集合来自声明（[`plain_static_members`]），赋值点来自
 /// [`UiView`] 树里子组件构造的第一个实参对象字面量，锚点是那个键的起点。`build()` 体在
 /// `parser_view` 里是空的，所以这份树只能来自 [`UiView`]。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn static_property_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -821,4 +911,95 @@ pub(in crate::build::stage::ets_checker) fn static_property_violations(
     };
     collect.visit_program(program);
     collect.found
+}
+
+/// 规则 #30 的两个讲法必须给出同一批违规。
+///
+/// 只在 `--features syntax` 下存在：默认构建里树那一侧根本不编译（`src/lib.rs:16-18`），
+/// 这条门禁在那里无从谈起。语料是 `fixtures/**/*.ets` —— 规则只在 `.ets` 上跑
+/// （`check_with_declarations_tree` 的 `if checker.lints`），`.ts` 不在它的判据里。
+#[cfg(all(test, feature = "syntax"))]
+mod tests {
+    use super::{reuse_attribute_violations_from_tree, reuse_attribute_violations_text};
+
+    /// Every `.ets` file under `fixtures/`, the corpus the S7/S8 gates use.
+    fn corpus() -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from("fixtures")];
+        while let Some(directory) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|extension| extension.to_str()) == Some("ets") {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// 逐条 `(offset, code)` 相同：锚点都是子组件的起点，码都是 10905248 / 10905249。
+    ///
+    /// **解析失败的文件单独计数**：树没答（`None`）时生产路径退回文本，所以那不是分歧，
+    /// 是一个已知边界；门禁要求这个数字为 0 才敢说两条路等价。
+    #[test]
+    fn the_tree_and_the_text_agree_on_the_fixture_corpus() {
+        let mut files = 0usize;
+        let mut hits = 0usize;
+        let mut unparsed: Vec<String> = Vec::new();
+        let mut diffs: Vec<String> = Vec::new();
+        for path in corpus() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            files += 1;
+            let mut text: Vec<(usize, &'static str)> = reuse_attribute_violations_text(&source)
+                .into_iter()
+                .map(|(at, code, _)| (at, code))
+                .collect();
+            let Some(tree) = reuse_attribute_violations_from_tree(&source) else {
+                unparsed.push(path.display().to_string());
+                continue;
+            };
+            hits += tree.len();
+            let mut tree: Vec<(usize, &'static str)> =
+                tree.into_iter().map(|(at, code, _)| (at, code)).collect();
+            text.sort_unstable();
+            tree.sort_unstable();
+            if text != tree {
+                diffs.push(format!(
+                    "{}: text={:?} tree={:?}",
+                    path.display(),
+                    text,
+                    tree
+                ));
+            }
+        }
+        assert!(
+            files > 0,
+            "the corpus walk found no .ets file; this test ran from the wrong directory"
+        );
+        assert!(
+            unparsed.is_empty(),
+            "{} file(s) the typed AST could not parse: {:?}",
+            unparsed.len(),
+            &unparsed[..unparsed.len().min(5)]
+        );
+        assert!(
+            diffs.is_empty(),
+            "{} disagreement(s): {:?}",
+            diffs.len(),
+            &diffs[..diffs.len().min(5)]
+        );
+        eprintln!(
+            "reuse-attribute parity: {hits} violation(s) over {files} .ets file(s), 0 disagreement"
+        );
+    }
 }

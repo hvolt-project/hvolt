@@ -12,4 +12,6 @@ pub(crate) mod ets_js_emit;
 pub(crate) mod ets_output;
 pub(crate) mod ets_plain;
 pub(crate) mod ets_transpile;
+pub(crate) mod program_emit;
+pub(crate) mod staged_text;
 pub(crate) mod ui_syntax;

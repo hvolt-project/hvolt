@@ -9,6 +9,7 @@ use super::super::*;
 /// 装饰器名与「是不是属性访问头」：`@X` / `@X(…)` → `("X", false)`；`@a.X` / `@a.X(…)` →
 /// `("a.X", true)`。参考侧的分类是纯文本的（`getText()` 去掉 `(…)` 再与名单比），所以属性
 /// 访问头一律不算内建装饰器。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn decorator_name_and_flag(
     decorator: &Decorator<'_>,
 ) -> Option<(String, bool)> {
@@ -37,6 +38,7 @@ pub(in crate::build::stage::ets_checker) fn decorator_name_and_flag(
 
 /// 装饰器的裸名：`@X` 与 `@X(…)` 都返回 `X`；`@a.X` / `@a.X(…)` 这类属性访问不是裸名，返回
 /// `None`（参考侧的分类是纯文本的：`getText()` 去掉 `(…)` 后与名单比，属性访问头一律不算内建）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn decorator_identifier<'a>(
     decorator: &Decorator<'a>,
 ) -> Option<&'a str> {
@@ -51,6 +53,7 @@ pub(in crate::build::stage::ets_checker) fn decorator_identifier<'a>(
 }
 
 /// 每个类声明的方法名（不含属性）：给 `arkts-no-method-reassignment` 判定用。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn class_method_names(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
@@ -77,6 +80,7 @@ pub(in crate::build::stage::ets_checker) fn class_method_names(
 
 /// `this.a.b` 这类链的路径文本（`this.` 之后的部分）：`a.b`。`this` 单独出现、或链根不是
 /// `this` 时返回 `None`。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn this_path(
     expression: &Expression<'_>,
 ) -> Option<String> {
@@ -102,6 +106,7 @@ pub(in crate::build::stage::ets_checker) fn this_path(
 /// 每个 struct 里「`static` 且不带任何装饰器」的属性名 —— 参考侧的 `regularStaticCollection`
 /// （`validate_ui_syntax.js` 的 `setRegularStaticCollaction` 无装饰器分支 + V2 的
 /// `staticPropertySet`）。方法（`MethodDefinition`）与 `static { }` 块不算属性。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn plain_static_members(
     program: &Program<'_>,
     source: &str,
@@ -241,6 +246,7 @@ pub(in crate::build::stage::ets_checker) fn child_calls(
     out
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn struct_facts(
     program: &Program<'_>,
     source: &str,
@@ -316,6 +322,7 @@ pub(in crate::build::stage::ets_checker) fn struct_facts(
 /// 一条语句是不是以「组件调用」开头：`Text('x')`、`Text('x').fontSize(1)` 都返回 `Text` 的
 /// 起点；`this.foo()`、`obj.method()`、`if (…)` 返回 `None`。这正是逐行扫描里「行首是
 /// `标识符(`」那条判据在树上的写法。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn statement_component_call(
     expression: &Expression<'_>,
 ) -> Option<(usize, String)> {
@@ -337,6 +344,7 @@ pub(in crate::build::stage::ets_checker) fn statement_component_call(
 /// 一次调用（组件块）的组件名与起点：callee 链一直剥到最内层的标识符。`Image(…) { … }` 的
 /// callee 就是 `Image`；带属性链的写法（`Column(…).width(1) { … }`）在 [`UiView`] 里根本
 /// 不存在（链尾子块被 `rewrite_chain_blocks` 搬动时视图直接放弃）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn callee_component_name(
     callee: &Expression<'_>,
 ) -> Option<(usize, String)> {
@@ -354,6 +362,7 @@ pub(in crate::build::stage::ets_checker) fn callee_component_name(
 }
 
 /// `this.X!!` 里的 `X`：值必须是恰好两层非空断言，里面是 `this.X`。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn this_double_non_null(
     expression: &Expression<'_>,
 ) -> Option<String> {
@@ -374,6 +383,7 @@ pub(in crate::build::stage::ets_checker) fn this_double_non_null(
 }
 
 /// 值是不是「标识符或属性链 + 后缀 `!!`」。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn double_non_null_value(
     expression: &Expression<'_>,
 ) -> bool {
@@ -390,6 +400,7 @@ pub(in crate::build::stage::ets_checker) fn double_non_null_value(
 }
 
 /// `Toggle({ type: ToggleType.Switch })` 里 `ToggleType.` 后面那个名字。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn toggle_kind(
     object: &ObjectExpression<'_>,
 ) -> Option<String> {
@@ -410,6 +421,7 @@ pub(in crate::build::stage::ets_checker) fn toggle_kind(
 }
 
 /// Locals declared `: any`/`: unknown`, or initialised from an `as any` assertion.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn any_typed_locals(
     program: &Program<'_>,
 ) -> std::collections::HashSet<String> {
@@ -450,6 +462,7 @@ pub(in crate::build::stage::ets_checker) fn any_typed_locals(
 }
 
 /// 带剩余参数的函数名。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn functions_with_rest(
     program: &Program<'_>,
 ) -> std::collections::HashSet<String> {
@@ -477,6 +490,7 @@ pub(in crate::build::stage::ets_checker) fn functions_with_rest(
 /// Declarations of the same name in one file. ArkTS refuses the merge
 /// (`arkts-no-decl-merging`, 10605103 at each declaration's start — measured 1:1 and 5:1 of
 /// `fixtures/type-declaration-merge` with two `interface Bag` blocks).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn declaration_merges(
     program: &Program<'_>,
 ) -> Vec<(String, usize)> {
@@ -527,6 +541,7 @@ pub(in crate::build::stage::ets_checker) fn declaration_merges(
 }
 
 /// Names of the enums this file declares.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn enum_names(
     program: &Program<'_>,
 ) -> std::collections::HashSet<String> {
@@ -543,6 +558,7 @@ pub(in crate::build::stage::ets_checker) fn enum_names(
 }
 
 /// Declared parameter types of each class method in this file, keyed `Class.method`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn method_parameter_types(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, Vec<String>> {
@@ -594,6 +610,7 @@ pub(in crate::build::stage::ets_checker) fn method_parameter_types(
 
 /// Property types of each interface this file declares, for the ones spelled with a primitive:
 /// `interface Holder { count: number }` → `Holder.count = "number"`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn interface_member_types(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, std::collections::HashMap<String, String>> {
@@ -682,6 +699,7 @@ pub(in crate::build::stage::ets_checker) fn interface_member_types(
 }
 
 /// Names of the structs decorated `@ComponentV2`: the V2-only decorators belong to those.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn v2_classes(
     program: &Program<'_>,
 ) -> std::collections::HashSet<String> {
@@ -708,6 +726,7 @@ pub(in crate::build::stage::ets_checker) fn v2_classes(
 ///
 /// A V2-only member decorator is legal inside one of these, so `10905338` must not answer
 /// for it (the reference says nothing at `fixtures/computed-on-property`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn observed_v2_classes(
     program: &Program<'_>,
 ) -> std::collections::HashSet<String> {
@@ -732,6 +751,7 @@ pub(in crate::build::stage::ets_checker) fn observed_v2_classes(
 
 /// Names of the `struct`s this file declares, whatever decorators they carry. The masked view
 /// turns `struct X` into `class X`, so the keyword is read back from the file's own text.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn struct_names(
     program: &Program<'_>,
     source: &str,
@@ -763,6 +783,7 @@ pub(in crate::build::stage::ets_checker) fn struct_names(
 
 /// Names of the structs that carry `@Entry`: a page cannot take a `@Link`
 /// (measured 6:9 of `fixtures/ui-static-state`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn entry_classes(
     program: &Program<'_>,
 ) -> std::collections::HashSet<String> {
@@ -787,6 +808,7 @@ pub(in crate::build::stage::ets_checker) fn entry_classes(
 
 /// Members each interface declares with `?`: these are not required in a literal
 /// (`fixtures/type-optional-member`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn optional_members(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
@@ -821,6 +843,7 @@ pub(in crate::build::stage::ets_checker) fn optional_members(
 
 /// Members each class of this file declares `static`: reaching one through `this` is a mistake the
 /// reference names, with the fix in the message (measured 10:20 of `fixtures/ui-static-state`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn static_members(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
@@ -848,6 +871,7 @@ pub(in crate::build::stage::ets_checker) fn static_members(
     collect.0
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn class_members(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
@@ -940,6 +964,7 @@ pub(in crate::build::stage::ets_checker) fn class_members(
 /// Structs declared in this file that carry none of the three decorators that make one a
 /// component: offset one character before the name, which is where the reference anchors the
 /// warning (measured 22:7 of `fixtures/ui-entry-count`, `struct` occupying columns 1–6).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn undecorated_structs(
     program: &Program<'_>,
     source: &str,
@@ -1001,6 +1026,7 @@ pub(in crate::build::stage::ets_checker) fn undecorated_structs(
     collect.found
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn structure_counts(
     program: &Program<'_>,
 ) -> (usize, usize) {
@@ -1039,6 +1065,7 @@ pub(in crate::build::stage::ets_checker) fn structure_counts(
 }
 
 /// Classes declared in this file.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn class_names(
     program: &Program<'_>,
 ) -> std::collections::BTreeSet<String> {
@@ -1078,6 +1105,7 @@ pub(in crate::build::stage::ets_checker) fn class_names(
 /// declaration a direct statement of the file with an `export` modifier; the wrappers below are
 /// looked through for exactly that reason. `namespace N { function f() {} }` is a `ModuleBlock`,
 /// so the declaration inside it stays module-scope.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn module_scope_function_declarations(
     program: &Program<'_>,
 ) -> std::collections::HashSet<usize> {
@@ -1118,6 +1146,7 @@ pub(in crate::build::stage::ets_checker) fn module_scope_function_declarations(
     out
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn unannotated_functions(
     program: &Program<'_>,
 ) -> std::collections::BTreeSet<String> {
@@ -1138,6 +1167,7 @@ pub(in crate::build::stage::ets_checker) fn unannotated_functions(
 }
 
 /// Byte offsets of every `this` inside a function.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn this_spans(function: &Function<'_>) -> Vec<usize> {
     struct Collect(Vec<usize>);
     impl<'a> Visit<'a> for Collect {
@@ -1156,6 +1186,7 @@ pub(in crate::build::stage::ets_checker) fn this_spans(function: &Function<'_>) 
 
 /// 本文件里 `const x = new SomeClass();` 的绑定：`x -> SomeClass`。
 /// Classes declared with an `extends` clause: their declared members are only part of the surface.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn extended_classes(
     program: &Program<'_>,
 ) -> std::collections::HashSet<String> {
@@ -1173,6 +1204,7 @@ pub(in crate::build::stage::ets_checker) fn extended_classes(
     collect.0
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn instance_bindings(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, String> {
@@ -1224,6 +1256,7 @@ pub(in crate::build::stage::ets_checker) fn instance_bindings(
 }
 
 /// class 成员的声明类型：`Outer -> {inner: Inner}`。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn class_member_types(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, std::collections::HashMap<String, String>> {

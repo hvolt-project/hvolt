@@ -32,6 +32,8 @@ pub(crate) mod declaration_index;
 pub(crate) mod declaration_merger;
 pub(crate) mod ets_checker;
 pub(crate) mod gen_abc_plugin;
+/// `main_pages.json` → which files are pages (rule #34's configuration half).
+pub(crate) mod page_set;
 pub(crate) mod pre_define;
 pub(crate) mod process_component_build;
 pub(crate) mod process_component_class;
@@ -46,6 +48,8 @@ pub(crate) mod process_visual;
 pub(crate) mod program;
 pub(crate) mod semantic_check;
 pub(crate) mod semantic_types;
+/// One switch table for the stage's `HVOLT_*` tracing.
+pub(crate) mod trace;
 pub(crate) mod utils;
 pub(crate) mod validate_rules;
 pub(crate) mod validate_ui_syntax;

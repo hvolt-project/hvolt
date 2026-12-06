@@ -8,6 +8,7 @@
 //! are `pub(crate)`.
 
 use super::super::*;
+use crate::build::stage::trace;
 
 /// Publishes the names the SDK declares in the global scope.
 pub(crate) fn set_global_declarations(names: std::collections::HashSet<String>) {
@@ -314,13 +315,15 @@ pub(in crate::build::stage::ets_checker) fn system_module_declared(request: &str
 
 /// Off switch, same shape as the undefined-identifier pass (`HVOLT_SEMANTIC`).
 pub(crate) fn enabled() -> bool {
-    match std::env::var("HVOLT_TYPE_CHECK") {
-        Ok(value) => value != "off" && value != "0",
-        Err(_) => true,
-    }
+    trace::enabled(trace::Switch::TypeCheck)
 }
 
 /// Names the SDK restricts to specific parents, whoever nests them.
+///
+/// 唯一的调用点（`nesting_violations_text` 的 `parent_restricted_names()` 链）随文本兜底一起
+/// 拆除（2026-11-30）；树版 `helpers/misc/other.rs::nesting_violations` 走 `component_parents`。
+/// 模型查询面按 `program.rs` 的约定先声明后接线，所以保留并标注，不留调用点。
+#[allow(dead_code)]
 pub(in crate::build::stage::ets_checker) fn parent_restricted_names() -> Vec<String> {
     // 同上：读的是整张 `parents` 表的键集合，由模型回答。
     crate::build::stage::program::current(|model| {

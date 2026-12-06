@@ -56,6 +56,7 @@ pub(in crate::build::stage::ets_checker) fn builder_param_initialisers(
 ///
 /// 与 [`struct_field_types`] 分开：那张表只收 `number`/`string`/`boolean`，用来判组件实参的
 /// 基本类型，加入具名类型会改变那些判定。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn struct_object_field_types(
     program: &Program<'_>,
     source: &str,
@@ -176,6 +177,7 @@ pub(in crate::build::stage::ets_checker) fn parameter_names(
 }
 
 /// The primitive a type keyword names, when the annotation is one.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn primitive_name(
     ts_type: &TSType<'_>,
 ) -> Option<&'static str> {
@@ -188,6 +190,7 @@ pub(in crate::build::stage::ets_checker) fn primitive_name(
 }
 
 /// The primitive a literal initialiser carries, when it is one.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn literal_name(
     value: &Expression<'_>,
 ) -> Option<&'static str> {
@@ -200,6 +203,7 @@ pub(in crate::build::stage::ets_checker) fn literal_name(
 }
 
 /// Offsets and names of the classes, interfaces and type aliases this file declares.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn declared_type_names(
     program: &Program<'_>,
     _source: &str,
@@ -244,6 +248,7 @@ pub(in crate::build::stage::ets_checker) fn declared_type_names(
 /// 父组件把普通字段绑给子组件的 `@ObjectLink` 时，参考侧报
 /// `The 'regular' property 'plain' cannot be assigned to the '@ObjectLink' property 'model'.`
 /// （10905315，锚点在传入值，`fixtures/ui-object-link-plain` 的 23:22）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn struct_link_and_regular_fields(
     program: &Program<'_>,
 ) -> StructLinkFields {
@@ -535,6 +540,7 @@ pub(in crate::build::stage::ets_checker) fn builder_arities(
 
 /// 类型注解引用的名字，取最后一段（`Ns.V2Model` → `V2Model`，`V2Model<T>` → `V2Model`）；
 /// 不是类型引用（联合、字面量、`any` …）时 `None`。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn reference_type_name(
     annotation: &TSTypeAnnotation<'_>,
 ) -> Option<String> {
@@ -548,6 +554,7 @@ pub(in crate::build::stage::ets_checker) fn reference_type_name(
 }
 
 /// Parameter type names of each function, for the ones that name an interface or class of the file.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn function_parameter_named_types(
     program: &Program<'_>,
     known: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
@@ -609,6 +616,7 @@ pub(in crate::build::stage::ets_checker) fn function_parameter_named_types(
 
 /// How the reference spells an object literal in a missing-member message: `{}` when empty and
 /// `{ count: number; }` otherwise, each member typed by its literal.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn object_spelling(
     literal: &oxc_ast::ast::ObjectExpression<'_>,
 ) -> String {
@@ -636,6 +644,7 @@ pub(in crate::build::stage::ets_checker) fn object_spelling(
 
 /// Element type of each local declared as a primitive array: `xs -> "number"`.
 /// The element type of each local declared as a primitive array: `xs -> "number"`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn array_element_types(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, String> {
@@ -667,6 +676,7 @@ pub(in crate::build::stage::ets_checker) fn array_element_types(
 
 /// Read every declaration once: named types first, so a parameter annotated with a type declared
 /// later in the file still resolves.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn declared_shapes(
     program: &Program<'_>,
 ) -> DeclaredShapes {
@@ -790,6 +800,7 @@ pub(in crate::build::stage::ets_checker) fn declared_shapes(
 }
 
 /// The shape a type annotation declares.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn shape_of_type(
     ty: &TSType<'_>,
     types: &std::collections::HashMap<String, TypeShape>,
@@ -831,6 +842,7 @@ fn shape_of_type(
 }
 
 /// The shape a named type declares: the whitelist spellings by name, then this file's own types.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn shape_of_type_reference(
     reference: &TSTypeReference<'_>,
     types: &std::collections::HashMap<String, TypeShape>,
@@ -855,6 +867,7 @@ fn shape_of_type_reference(
 }
 
 /// The shape an initialiser declares, for a declaration that carries no annotation.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn shape_of_initialiser(init: &Expression<'_>) -> TypeShape {
     match init {
         Expression::ArrayExpression(_) => TypeShape::Sequence,
@@ -866,6 +879,7 @@ fn shape_of_initialiser(init: &Expression<'_>) -> TypeShape {
 
 /// Field types of each struct in this file whose members spell a primitive:
 /// `ChildCard -> {label: "string"}`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn struct_field_types(
     program: &Program<'_>,
     source: &str,
@@ -918,6 +932,7 @@ pub(in crate::build::stage::ets_checker) fn struct_field_types(
 
 /// Declared parameter types of each function of this file that spells them with a primitive:
 /// `takesNumber` → `["number"]`. A parameter left unannotated contributes `"_"`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn function_parameter_types(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, Vec<String>> {
@@ -993,6 +1008,7 @@ pub(in crate::build::stage::ets_checker) fn function_parameter_types(
 ///
 /// The type system reports a call of such a function with too many arguments
 /// (`Expected 1 arguments, but got 2.`, 8:22 of `fixtures/type-call-arity`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn declared_arity(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, (usize, usize)> {
@@ -1030,6 +1046,7 @@ pub(in crate::build::stage::ets_checker) fn declared_arity(
 
 /// Whether a body returns a `this`, a call to a function whose return type is itself inferred, or a
 /// parameter that has no type of its own (and is therefore `any`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn returns_limited_type(
     body: &FunctionBody<'_>,
     unannotated: &std::collections::BTreeSet<String>,
@@ -1093,6 +1110,7 @@ pub(in crate::build::stage::ets_checker) fn returns_limited_type(
 }
 
 /// 本文件函数的返回类型注解：`compute -> number`。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn function_return_types(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, String> {
@@ -1117,6 +1135,7 @@ pub(in crate::build::stage::ets_checker) fn function_return_types(
 }
 
 /// 泛型函数的形参个数：`pair<Left, Right>` → 2。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn generic_function_arity(
     program: &Program<'_>,
 ) -> std::collections::HashMap<String, usize> {

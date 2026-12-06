@@ -67,7 +67,7 @@ pub(crate) struct Masked {
 /// too — a bare `.opacity(0.62)` is not TypeScript — but the object-literal form would have made
 /// it readable, and that form is two bytes longer per call.
 pub(crate) fn mask_builder_decorators(source: &str) -> Masked {
-    mask(source, Growth::Forbidden)
+    mask(source, Growth::Forbidden, true)
 }
 
 /// The source with the text the loader generates written into it.
@@ -80,12 +80,72 @@ pub(crate) fn mask_builder_decorators(source: &str) -> Masked {
 /// from it is **not** a source offset; the one reader that keeps one
 /// (`lower/ets_component.rs`) translates it (`ExtendFn::order` against `source_order`).
 pub(crate) fn mask_builder_decorators_with_locals(source: &str) -> Masked {
-    mask(source, Growth::Allowed)
+    mask(source, Growth::Allowed, true)
+}
+
+/// The text a masking pass produces, **without** building the six tables (P4 batch 3).
+///
+/// [`mask_builder_decorators_with_locals`] answers two things in one walk: the text, and the
+/// tables describing what it blanked. A reader whose tables come from the typed tree
+/// (`lower/ets_component.rs`, `typed_tables`) still needs the text — but not the tables, and
+/// their construction is not free: three `parse_attribute_chain` calls read and tokenize a
+/// declaration body each. This entry runs the **same edits in the same order** under
+/// [`Growth::Allowed`] and stores nothing: the six vectors of what it answers are empty.
+///
+/// What it is *not*: a shorter walk. The decorator scan decides what to blank and how long the
+/// blank is, so it has to run for the text alone; only the table half is dropped.
+#[cfg(test)] // kept as the masking pass' own text oracle; the reader no longer asks
+pub(crate) fn mask_source_only(source: &str) -> String {
+    mask(source, Growth::Allowed, false).source
+}
+
+/// The text a masking pass would have written for **one source range** (P4 batch 6).
+///
+/// A reader that takes its payloads from the source (`ets_component::typed_file`) slices
+/// `source[start..end]` and needs exactly what the whole-file masking pass wrote there: an
+/// `@AnimatableExtend` declaration replaced by the function it generates, a `@Concurrent`
+/// function's `"use concurrent"` directive, a bare `animateTo(…)` rewritten, a worker URL
+/// losing its `.ts`, a `stateStyles` block's attribute calls objectified, a decorator blanked.
+/// The edits are those of [`mask_edits`] over the **whole** file — its class-body and
+/// declaration decisions are the file's, not the fragment's — and only the ones wholly inside
+/// the range are applied, so a call site's rewrite never reaches across a statement boundary.
+///
+/// Only the `syntax` reader asks for it (`lower/ets_component.rs::typed_file`), so the default
+/// build does not carry the two functions.
+#[cfg(feature = "syntax")]
+pub(crate) fn lower_slice(source: &str, start: usize, end: usize) -> String {
+    let start = start.min(source.len());
+    let end = end.min(source.len()).max(start);
+    let edits = lower_slice_edits(source, start, end);
+    crate::build::ets_assemble::apply_replacements(&source[start..end], &edits)
+}
+
+/// The edits [`lower_slice`] applies, in coordinates **relative to `start`** (P4 batch 7).
+///
+/// A reader that has to add edits of its own to the same payload
+/// (`ets_component::typed_file::Lowering`) takes the masking pass' list rather than the text,
+/// so one `apply_replacements` writes the answer: the two edit sets touch disjoint bytes — a
+/// decorator or an attribute chain on one side, an argument list's `)` and a child block's `}`
+/// on the other — and a list sorted by offset therefore applies them in either order.
+#[cfg(feature = "syntax")]
+pub(crate) fn lower_slice_edits(
+    source: &str,
+    start: usize,
+    end: usize,
+) -> Vec<(usize, usize, String)> {
+    let start = start.min(source.len());
+    let end = end.min(source.len()).max(start);
+    let (edits, _) = mask_edits(source, Growth::Allowed, false);
+    edits
+        .into_iter()
+        .filter(|(from, to, _)| *from >= start && *to <= end)
+        .map(|(from, to, text)| (from - start, to - start, text))
+        .collect()
 }
 
 /// Whether a masking pass may write text of a length other than the source's.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Growth {
+pub(crate) enum Growth {
     /// A replacement is what it is, so the result may be longer or shorter than the source. Only
     /// the lowering asks for this, and it carries the shift itself.
     Allowed,
@@ -94,7 +154,20 @@ enum Growth {
     Forbidden,
 }
 
-fn mask(source: &str, growth: Growth) -> Masked {
+fn mask(source: &str, growth: Growth, tables: bool) -> Masked {
+    let (edits, masked) = mask_edits(source, growth, tables);
+    Masked {
+        source: crate::build::ets_assemble::apply_replacements(source, &edits),
+        ..masked
+    }
+}
+
+/// The edits [`mask`] applies, alongside the tables it reads as it walks (P4 batch 6).
+///
+/// Split out so a reader that takes its text from the **source** (`lower_slice`) can apply the
+/// same edits to one range without the whole file's text: the walk is the one that decides what
+/// a declaration becomes, and two walks would be two answers.
+fn mask_edits(source: &str, growth: Growth, tables: bool) -> (Vec<(usize, usize, String)>, Masked) {
     let tokens = tokenize(source);
     let class_bodies = class_body_ranges(source, &tokens);
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
@@ -157,37 +230,40 @@ fn mask(source: &str, growth: Growth) -> Masked {
                     if let Some((member_end, member_name, member_params, member_body)) =
                         read_member(source, &tokens, after)
                     {
-                        let chain = parse_attribute_chain(member_body);
-                        if name.text == "Extend" {
-                            extends.push(ExtendFn {
-                                name: member_name,
-                                comp: argument.unwrap_or_default().to_string(),
-                                params_text: member_params,
-                                body: chain,
-                                // Both read the source here; the reader that parses the
-                                // widened text translates `order` and keeps `source_order`
-                                // for the comment scan (`ets_component::read_component_file`).
-                                order: tokens[index].start,
-                                source_order: tokens[index].start,
-                            });
-                        } else {
-                            // A member `@Styles` belongs to its struct and must not answer
-                            // another component's call of the same name
-                            // (measured: fixtures/reusable-guard-boundary, `StylesScopeProbe`
-                            // expands its own `cardStyle` 11/12, not `StyleProbe`'s 40/20/5).
-                            styles.push(StyleFn {
-                                params_text: member_params.clone(),
-                                order: tokens[index].start,
-                                comp: class_bodies
-                                    .iter()
-                                    .find(|(_, open, end)| {
-                                        tokens[index].start > *open && tokens[index].start < *end
-                                    })
-                                    .map(|(name, _, _)| name.clone())
-                                    .unwrap_or_default(),
-                                name: member_name,
-                                body: chain,
-                            });
+                        if tables {
+                            let chain = parse_attribute_chain(member_body);
+                            if name.text == "Extend" {
+                                extends.push(ExtendFn {
+                                    name: member_name,
+                                    comp: argument.unwrap_or_default().to_string(),
+                                    params_text: member_params,
+                                    body: chain,
+                                    // Both read the source here; the reader that parses the
+                                    // widened text translates `order` and keeps `source_order`
+                                    // for the comment scan (`ets_component::read_component_file`).
+                                    order: tokens[index].start,
+                                    source_order: tokens[index].start,
+                                });
+                            } else {
+                                // A member `@Styles` belongs to its struct and must not answer
+                                // another component's call of the same name
+                                // (measured: fixtures/reusable-guard-boundary, `StylesScopeProbe`
+                                // expands its own `cardStyle` 11/12, not `StyleProbe`'s 40/20/5).
+                                styles.push(StyleFn {
+                                    params_text: member_params.clone(),
+                                    order: tokens[index].start,
+                                    comp: class_bodies
+                                        .iter()
+                                        .find(|(_, open, end)| {
+                                            tokens[index].start > *open
+                                                && tokens[index].start < *end
+                                        })
+                                        .map(|(name, _, _)| name.clone())
+                                        .unwrap_or_default(),
+                                    name: member_name,
+                                    body: chain,
+                                });
+                            }
                         }
                         edits.push((
                             tokens[index].start,
@@ -204,29 +280,31 @@ fn mask(source: &str, growth: Growth) -> Masked {
                     index = after;
                     continue;
                 };
-                let chain = parse_attribute_chain(body);
-                if name.text == "Extend" {
-                    extends.push(ExtendFn {
-                        name: function_name,
-                        comp: argument.unwrap_or_default().to_string(),
-                        params_text,
-                        body: chain,
-                        // See the member case above: the reader translates `order` into the
-                        // coordinates of the text the parser reads.
-                        order: tokens[index].start,
-                        source_order: tokens[index].start,
-                    });
-                } else {
-                    // A top-level `@Styles function` is visible to every component in the
-                    // file, so it is filed under no owner (measured: `GlobalOnlyProbe`
-                    // expands the global body 98/99).
-                    styles.push(StyleFn {
-                        params_text: String::new(),
-                        order: tokens[index].start,
-                        comp: String::new(),
-                        name: function_name,
-                        body: chain,
-                    });
+                if tables {
+                    let chain = parse_attribute_chain(body);
+                    if name.text == "Extend" {
+                        extends.push(ExtendFn {
+                            name: function_name,
+                            comp: argument.unwrap_or_default().to_string(),
+                            params_text,
+                            body: chain,
+                            // See the member case above: the reader translates `order` into the
+                            // coordinates of the text the parser reads.
+                            order: tokens[index].start,
+                            source_order: tokens[index].start,
+                        });
+                    } else {
+                        // A top-level `@Styles function` is visible to every component in the
+                        // file, so it is filed under no owner (measured: `GlobalOnlyProbe`
+                        // expands the global body 98/99).
+                        styles.push(StyleFn {
+                            params_text: String::new(),
+                            order: tokens[index].start,
+                            comp: String::new(),
+                            name: function_name,
+                            body: chain,
+                        });
+                    }
                 }
                 edits.push((
                     tokens[index].start,
@@ -248,9 +326,11 @@ fn mask(source: &str, growth: Growth) -> Masked {
                     tokens[index].start > *start && tokens[index].start < *end
                 });
                 if inside_class {
-                    if let Some(member) = struct_member_name(&tokens, after) {
-                        if !locals.contains(&member) {
-                            locals.push(member);
+                    if tables {
+                        if let Some(member) = struct_member_name(&tokens, after) {
+                            if !locals.contains(&member) {
+                                locals.push(member);
+                            }
                         }
                     }
                 } else if let Some(function) = tokens.get(after) {
@@ -263,7 +343,10 @@ fn mask(source: &str, growth: Growth) -> Masked {
                         after + 1
                     };
                     if let Some(name) = tokens.get(name_at) {
-                        if name.kind == Kind::Ident && !builders.contains(&name.text.to_string()) {
+                        if tables
+                            && name.kind == Kind::Ident
+                            && !builders.contains(&name.text.to_string())
+                        {
                             builders.push(name.text.to_string());
                         }
                     }
@@ -293,9 +376,11 @@ fn mask(source: &str, growth: Growth) -> Masked {
                         if argument.is_some_and(|comp| !comp.is_empty()) =>
                     {
                         let comp = argument.unwrap_or_default();
-                        if !animatable_extends.iter().any(|(component, property)| {
-                            component == comp && property == &function_name
-                        }) {
+                        if tables
+                            && !animatable_extends.iter().any(|(component, property)| {
+                                component == comp && property == &function_name
+                            })
+                        {
                             animatable_extends.push((comp.to_string(), function_name.clone()));
                         }
                         // The lowering writes the function `processAnimatableExtend` builds;
@@ -373,14 +458,17 @@ fn mask(source: &str, growth: Growth) -> Masked {
         edits.extend(call_site_rewrites(source, &tokens));
     }
     edits.extend(state_styles_rewrites(source, &tokens, growth));
-    Masked {
-        source: crate::build::ets_assemble::apply_replacements(source, &edits),
-        builders,
-        locals,
-        extends,
-        styles,
-        animatable_extends,
-    }
+    (
+        edits,
+        Masked {
+            source: String::new(),
+            builders,
+            locals,
+            extends,
+            styles,
+            animatable_extends,
+        },
+    )
 }
 
 /// `.stateStyles({ pressed: { .opacity(0.62) } })`: the block after a state name is a list of bare
@@ -390,7 +478,7 @@ fn mask(source: &str, growth: Growth) -> Masked {
 /// field (`opacity: (0.62)`) so the emitter can read the attribute back out of it; the parser
 /// view blanks it to an empty object, which says the same thing to a parser and keeps the length
 /// (`.opacity(0.62)` → `opacity: (0.62)` is two bytes longer, and a block can hold many calls).
-fn state_styles_rewrites(
+pub(crate) fn state_styles_rewrites(
     source: &str,
     tokens: &[crate::build::lex::Token],
     growth: Growth,
@@ -841,7 +929,7 @@ pub(crate) fn rewrite_animate_to(source: &str) -> String {
 ///   becomes `Context.animateTo(…)`. A member call (`this.animateTo(…)`) and a declaration are
 ///   left alone: only a `CallExpression` whose callee is an identifier is rewritten.
 /// * `processWorker`: the script URL of `new <namespace>.Worker('…')` loses its `.ts` suffix.
-fn call_site_rewrites(
+pub(crate) fn call_site_rewrites(
     source: &str,
     tokens: &[crate::build::lex::Token<'_>],
 ) -> Vec<(usize, usize, String)> {
@@ -1008,7 +1096,7 @@ pub(crate) fn emit_extend(extend: &ExtendFn) -> String {
 /// writes the attribute statements — and the else branch calls
 /// `<Comp>.updateAnimatableProperty(…)`. The attribute statements are repeated after the
 /// registration because `createAnimatableBody` appends `...a` to the then-block.
-fn emit_animatable_extend(
+pub(crate) fn emit_animatable_extend(
     exported: bool,
     comp: &str,
     name: &str,
@@ -3005,5 +3093,77 @@ pub(crate) mod diagnostics {
                 "CARD_LOG_TYPE_IMPORT has no caller in the shipped loader"
             );
         }
+    }
+}
+
+// ── the text-only entry ────────────────────────────────────────────────────────────
+//
+// P4 batch 3 moved the component reader's six tables onto the typed tree, which left the
+// masking pass answering one thing: its text. `mask_source_only` is that answer, and the claim
+// it makes is one line — "the same edits, in the same order, so the same bytes". A guard put
+// on the wrong side of an `edits.push` breaks it, which is why the claim is measured over the
+// corpus rather than on one fixture.
+
+#[cfg(test)]
+mod mask_source_gate {
+    use std::path::{Path, PathBuf};
+
+    fn ets_files() -> Vec<PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                // `symlink_metadata`, not `is_dir()`: `fixtures/configuration-page/project`
+                // holds a link that points at itself, and following it counts 2519 files.
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if metadata.is_dir() {
+                    walk(&path, out);
+                } else if metadata.is_file()
+                    && path.extension().and_then(|extension| extension.to_str()) == Some("ets")
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures"),
+            &mut out,
+        );
+        out.sort();
+        out
+    }
+
+    /// Every corpus file, both entries, byte-for-byte the same text.
+    #[test]
+    fn the_text_only_entry_answers_the_masked_text() {
+        let mut files = 0usize;
+        let mut differing: Vec<String> = Vec::new();
+        for path in ets_files() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            files += 1;
+            let with_tables = super::mask_builder_decorators_with_locals(&source).source;
+            let text_only = super::mask_source_only(&source);
+            if with_tables != text_only {
+                let at = with_tables
+                    .bytes()
+                    .zip(text_only.bytes())
+                    .position(|(left, right)| left != right);
+                differing.push(format!("{} (first difference: {at:?})", path.display()));
+            }
+        }
+        println!("MASK-SOURCE files={files} differences={}", differing.len());
+        assert!(
+            differing.is_empty(),
+            "{} of {files} files differ: {differing:?}",
+            differing.len()
+        );
+        assert_eq!(files, 1759, "the corpus is the one the other gates measure");
     }
 }

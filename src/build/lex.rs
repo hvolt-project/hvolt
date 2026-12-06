@@ -353,6 +353,7 @@ pub fn split_top_level_commas(body: &str) -> Vec<String> {
 /// The AST reports decorators on a class, but ArkTS also allows them ahead of `export`
 /// (`@Entry @Component export struct X`), where they do not belong to the class node. Reading
 /// them from the token stream accepts every ordering.
+#[cfg(any(not(feature = "syntax"), test))]
 pub fn declaration_attributes(source: &str, name: &str) -> (Vec<String>, bool) {
     let tokens = tokenize(source);
     let mut decorators = Vec::new();
@@ -409,6 +410,7 @@ pub fn declaration_attributes(source: &str, name: &str) -> (Vec<String>, bool) {
 }
 
 /// The index of the token opening the group closed at `close`.
+#[cfg(any(not(feature = "syntax"), test))]
 fn matching_open(tokens: &[Token<'_>], close: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = close;

@@ -40,11 +40,81 @@ pub struct RouteInfo<'a> {
     pub compile_har: bool,
 }
 
+/// What a transpile hands the assembler: the file as AIM nodes (P6.2's currency) or the printed
+/// text (the pre-P6.2 return value, behind `HVOLT_AIM_CURRENCY=ts`).
+///
+/// The two variants are the same contract at different points: `Transpiled::text` prints the
+/// nodes with the one printer the output format is defined by, so a difference between the two
+/// currencies is a difference in `AimFile`, not in how it is spelled.
+pub enum Transpiled {
+    /// The file became AIM. `source` is the text the nodes were lowered from: the printer's
+    /// input, and the fallback if printing would lose a comment.
+    Aim {
+        nodes: crate::aim::node::AimFile,
+        source: String,
+    },
+    /// The transpiled text: the AIM stage is off, the currency is `ts`, or the file is outside
+    /// the lowering's slice.
+    Text(String),
+}
+
+impl Transpiled {
+    /// The TypeScript `es2abc` consumes.
+    ///
+    /// Production still compiles a `.ts`/`.js` text (`abc_compile::merge` hands es2abc one
+    /// file at a time), so the AIM currency is printed here, at the assembler boundary, and
+    /// nowhere else.
+    pub fn text(self) -> String {
+        match self {
+            Transpiled::Aim { nodes, source } => {
+                crate::build::lower::aim_stage::print_aim(&source, &nodes)
+            }
+            Transpiled::Text(text) => text,
+        }
+    }
+}
+
 /// The lowering proper, with `@Sendable` already erased.
 /// Lower one source file: the component route for a file that declares a component, the plain
 /// route otherwise.  Both routes mask the ArkTS decorators themselves, so the source here is
 /// the file as written.
-pub fn transpile(source: &str, opts: &TranspileOptions) -> Result<String, String> {
+pub fn transpile(source: &str, opts: &TranspileOptions) -> Result<Transpiled, String> {
+    let (opened, facts) = prepare(source, opts)?;
+    // The last step of the transpile: hand the TypeScript to AIM. From P6.2 on the currency is
+    // the `AimFile` itself, printed by the assembler; `HVOLT_AIM_CURRENCY=ts` keeps the pre-P6.2
+    // return value (the printed text), the new rollback path. `HVOLT_AIM=off` bypasses the stage.
+    Ok(if crate::build::lower::aim_stage::wants_aim() {
+        match crate::build::lower::aim_stage::aim_file(&opened, &facts) {
+            Ok(nodes) => Transpiled::Aim {
+                nodes,
+                source: opened,
+            },
+            // The same fallback `through_aim` makes: the transpiled text is always good enough
+            // to compile, and the reason is named on stderr. The AIM print is what would have
+            // written the directive prologue, so this path keeps the old text writer for it.
+            Err(reason) => {
+                eprintln!("AIM: kept the transpiled text ({reason})");
+                Transpiled::Text(crate::build::ets::sendable::apply_directives(
+                    &opened, &facts,
+                ))
+            }
+        }
+    } else {
+        Transpiled::Text(crate::build::lower::aim_stage::through_aim(opened, &facts))
+    })
+}
+
+/// The transpiled text every currency starts from, plus the `@Sendable` / `@Concurrent`
+/// declarations the masks found.
+///
+/// Split from [`transpile`] at exactly the currency decision, because that is the boundary the
+/// inject-as-oracle test judges: the text pipeline that used to inject the prologue is
+/// `prepare` + `apply_directives` + lower + print, and the new pipeline is `prepare` +
+/// `aim_file(facts)` + `print_aim`.
+fn prepare(
+    source: &str,
+    opts: &TranspileOptions,
+) -> Result<(String, crate::build::ets::sendable::SendableFacts), String> {
     // The file as written, for the usage reading that has to see what the lowering erased
     // (a decorator such as `@InsightIntentLink`, whose import the reference keeps).
     let written = source;
@@ -57,12 +127,15 @@ pub fn transpile(source: &str, opts: &TranspileOptions) -> Result<String, String
         crate::build::ets_compile::mask_sendable(source);
     let (source, concurrent_functions) = crate::build::ets_compile::mask_concurrent(&source);
     let lowered = transpile_masked(&source, opts)?;
-    let lowered = crate::build::ets_compile::inject_sendable(
-        &lowered,
-        &sendable_classes,
-        &sendable_functions,
-    );
-    let lowered = crate::build::ets_compile::inject_concurrent(&lowered, &concurrent_functions);
+    // `@Sendable` has two halves and both are facts now: the directive prologue and the
+    // optional-member type rewrite (`x?: T` -> `x: T | undefined = undefined`) are written by
+    // the AIM printer from `DirectiveFlags` and `PropertyDefinition::optional`
+    // (`backend/declaration.rs`), so the transpile chain writes neither.
+    let facts = crate::build::ets::sendable::SendableFacts {
+        classes: sendable_classes,
+        functions: sendable_functions,
+        concurrent: concurrent_functions,
+    };
     // The `@kit.*` expansion emitted one system-module statement per symbol, and only this
     // file knows which of those symbols it reads: settling them here keeps the system
     // requests out of the module's request array (`import type` is erased by es2abc). The
@@ -74,18 +147,16 @@ pub fn transpile(source: &str, opts: &TranspileOptions) -> Result<String, String
     // (`process_ui_syntax.js`); the rewrite is a source-shape one only, since es2abc erases
     // type annotations (measured against `EntryAbility`'s bytecode).
     let settled = crate::build::ets_transform::settle_system_imports(&lowered, written);
-    let settled = crate::build::lower::enum_init::fill_enum_initializers(&settled);
-    // A file the reference emits as JavaScript keeps no TypeScript at all: that emit erases the
-    // `const enum` declaration (its uses are literals by now), the type annotations and the
-    // type-only imports, and `es2abc` parses what is left because `ets_assemble` stages it as a
-    // `.js`. The branch that prints the tree back keeps every one of them, so this is the only
-    // place the two readings diverge (`lower::ets_js_emit`).
-    let settled = crate::build::lower::ets_js_emit::js_half(written, &settled)?;
-    // The last step of the transpile: hand the TypeScript to AIM and print it back, so the
-    // intermediate layer is exercised by every real build. `HVOLT_AIM=off` bypasses it.
-    Ok(super::aim_stage::through_aim(
-        crate::build::ets_transform::es_object_to_any(&settled),
-    ))
+    // The enum rules are all AIM passes now: P3 (`aim::pass::enum_members`) settles the member
+    // values, P4 (`aim::pass::const_enum`) the `const enum` uses, and P5
+    // (`aim::pass::js_half_emit`) the JavaScript half — a `const enum` declaration goes and a
+    // non-`const` one becomes the object TypeScript's emit builds. The printer releases P3/P4
+    // back into the staged text (`aim_stage::settled_text`); the JavaScript half needs no
+    // release, because the back end reads its AIM. What the chain needs from here is the one
+    // per-file fact AIM must not carry: which half the reference writes (`D11-DESIGN.md` §3.1).
+    crate::build::lower::aim_stage::note_js_half(crate::build::ets_transform::emits_js(written));
+    let opened = crate::build::ets_transform::es_object_to_any(&settled);
+    Ok((opened, facts))
 }
 
 fn transpile_masked(source: &str, opts: &TranspileOptions) -> Result<String, String> {
@@ -164,11 +235,26 @@ export default class EntryAbility extends UIAbility {
         value_used_names(&ret.program)
     }
 
+    /// The root the tests' throwaway directories are created under.
+    ///
+    /// `/tmp` shares its disk with the container overlay and once held 308,871 stale
+    /// `hvolt-*` directories (99% full), so no test may default to it: `HVOLT_TMP_ROOT` wins
+    /// (a batch's own scratch), then `TMPDIR` (cargo and `scripts/` already export it), and
+    /// only then the repository's ignored `.scratch/tmp`, created on demand.
+    fn test_tmp_root() -> PathBuf {
+        let root = std::env::var_os("HVOLT_TMP_ROOT")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("TMPDIR").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".scratch/tmp"));
+        std::fs::create_dir_all(&root).expect("the test temp root must be creatable");
+        root
+    }
+
     /// Fixture kit_configs covering the golden symbols (written per test).
     fn fixture_kit_dir() -> PathBuf {
         // A fixed path let two tests write the same config files while a third read them.
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = test_tmp_root().join(format!(
             "hvolt-kit-golden-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -257,7 +343,7 @@ export default class EntryAbility extends UIAbility {
             project_builders: &[],
             route: None,
         };
-        let out = transpile(src, &opts).unwrap();
+        let out = transpile(src, &opts).unwrap().text();
         // 两侧都过同一个 printer：判的是重写后的程序，排版与引号由 printer 决定，不是这条测试的对象。
         let expected = crate::build::lower::ets_output::print_module(GOLDEN_ENTRY_ABILITY)
             .expect("the golden prints");
@@ -279,7 +365,7 @@ export const model = loadModel; export const feed = feedPcm;
             project_builders: &[],
             route: None,
         };
-        let out = transpile(src, &opts).unwrap();
+        let out = transpile(src, &opts).unwrap().text();
         let expected = crate::build::lower::ets_output::print_module(
             "import { loadModel, feedPcm } from \"@normalized:Y&&&libasrprobe.so&\";\n\
              export const model = loadModel; export const feed = feedPcm;\n",
@@ -320,7 +406,7 @@ struct Mini {
             project_builders: &[],
             route: None,
         };
-        let out = transpile(src, &opts).unwrap();
+        let out = transpile(src, &opts).unwrap().text();
         // The printer owns layout and quoting, so the assertions use its own form.
         let flat = crate::build::lower::ets_output::flattened(&out);
         // Header polyfill.
@@ -429,7 +515,7 @@ struct Card {
             project_builders: &[],
             route: None,
         };
-        let out = transpile(src, &opts).unwrap();
+        let out = transpile(src, &opts).unwrap().text();
         // The @Builder method survives as a plain method.
         assert!(
             // A `@Builder` takes the parent component as its last parameter.
@@ -499,7 +585,7 @@ struct Index {
             project_builders: &[],
             route: None,
         };
-        let out = transpile(src, &opts).unwrap();
+        let out = transpile(src, &opts).unwrap().text();
         // Constants/interfaces stay before the class.
         let const_pos = out.find("const DOMAIN").unwrap();
         let class_pos = out.find("class Index extends ViewPU").unwrap();
@@ -524,7 +610,7 @@ struct Index {
     /// built-in table. A fixture dir with one kit file drives the lookup.
     #[test]
     fn kit_requests_read_from_kit_configs_dir() {
-        let dir = std::env::temp_dir().join("hvolt-kitfixture");
+        let dir = test_tmp_root().join("hvolt-kitfixture");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("@kit.AbilityKit.json"),
@@ -568,7 +654,7 @@ struct Index {
         // A fixed path made the two tests that build this directory race: one wrote the
         // config while the other read it, and the read occasionally saw a half-written file.
         static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = test_tmp_root().join(format!(
             "hvolt-kit-renamed-binding-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -823,7 +909,7 @@ mod repro_clashbox {
             project_builders: &[],
             route: None,
         };
-        let out = transpile(&src, &opts).expect("transpile");
+        let out = transpile(&src, &opts).expect("transpile").text();
         let head: String = out.lines().take(8).collect::<Vec<_>>().join("\n");
         panic!(
             "HEAD:\n{head}\nHAS_IMPORT={} HAS_EXPORT_BLOCK={}",
@@ -863,7 +949,7 @@ export {
             project_builders: &[],
             route: None,
         };
-        let out = transpile(src, &opts).expect("transpile");
+        let out = transpile(src, &opts).expect("transpile").text();
         assert!(out.contains("import"), "import dropped:\n{out}");
         assert!(out.contains("FLAG"), "export dropped:\n{out}");
         assert!(out.contains("export"), "export block dropped:\n{out}");
@@ -876,7 +962,7 @@ export {
     /// (`entry/components/Common/CodeEditor.ts` keeps `new Map<string, string>([…])`,
     /// `fixtures/map-type-args`). This is the plain route: the file declares no component.
     #[test]
-    fn call_and_construction_type_arguments_survive_the_transpile() {
+    fn call_and_construction_type_arguments_are_kept() {
         let src = "export const crash = AppStorage.get<boolean>('crash');\n\
                    export const name = Xb_PreferenceUtil.get<string>('config_sort', '');\n\
                    export const info = localStorage?.get<BundleInfo>('bundleInfo');\n\
@@ -888,8 +974,11 @@ export {
             project_builders: &[],
             route: None,
         };
-        let out = transpile(src, &opts).expect("transpile");
-        // The printer owns layout, so the expectations are read off the flattened text.
+        let out = transpile(src, &opts).expect("transpile").text();
+        // The printer owns layout, so the expectations are read off the flattened text. The
+        // type arguments are type positions AIM carries as source bytes (task-239: S9-3 had
+        // deleted the slot and this test pinned the resulting erasure), so every written `<T>`
+        // prints back where the reference writes it.
         let flat = crate::build::lower::ets_output::flattened(&out);
         for kept in [
             "AppStorage.get<boolean>('crash')",
@@ -904,9 +993,9 @@ export {
     }
 
     /// The component route is the other lowering, and it rewrites more: the `struct` becomes a
-    /// `ViewPU` subclass and every `build` statement is re-emitted from the syntax tree. A call
-    /// in an `@State` initializer and one inside `build` keep their type arguments there too —
-    /// the same reference shapes, seen through a path the plain test never enters.
+    /// `ViewPU` subclass and every `build` statement is re-emitted from the syntax tree. The
+    /// type arguments are kept there too (task-239: S9-3 deleted the slot, this test pinned the
+    /// erasure), so the calls print the `<T>` the source wrote.
     #[test]
     fn component_route_keeps_call_type_arguments() {
         let src = r#"@Component
@@ -925,7 +1014,7 @@ struct TypeArgPage {
             project_builders: &[],
             route: None,
         };
-        let out = transpile(src, &opts).expect("transpile");
+        let out = transpile(src, &opts).expect("transpile").text();
         assert!(
             out.contains("class TypeArgPage extends ViewPU"),
             "the component route must be the one taken:\n{out}"
@@ -965,5 +1054,99 @@ struct FlexProbe {
         };
         let out = transpile(src, &opts);
         assert!(out.is_ok(), "{:?}", out.err());
+    }
+
+    /// The AIM print's prologue rebuild is byte-identical to the text pipeline it replaced.
+    ///
+    /// `inject_sendable` + `inject_concurrent` no longer run on the AIM path: the transpile
+    /// lowers a text the masks took the decorator out of, carries the fact as
+    /// `DirectiveFlags`, and `aim_stage::print_file` writes the prologue back. The comparison
+    /// is printer output against printer output — the old pipeline's (`inject`, lower, print)
+    /// against the new one's (`prepare`, `aim_file(facts)`, print) — because a directive's
+    /// printed spelling belongs to the printer: the text injection writes it on the opening
+    /// brace's line, the printer puts it on a line of its own.
+    ///
+    /// Corpus: every fixture whose `input.ets` or page copy writes `@Sendable` / `@Concurrent`
+    /// and whose transpile succeeds. Measured 2026-12-03: **30 files** across 15 fixtures (each
+    /// fixture carries the page twice); the other fixtures that spell the decorator put it on
+    /// a type alias or a struct, which the mask records as no class/function name, so they
+    /// carry no fact and are not selected.
+    #[test]
+    fn the_printer_rebuilds_the_directives_the_mask_took_out() {
+        use crate::build::ets::sendable::{apply_directives, SendableFacts};
+        use crate::build::lower::aim_stage;
+
+        let options = TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        };
+        let mut checked = 0usize;
+        let mut refused = 0usize;
+        for path in sendable_fixture_paths() {
+            let source = std::fs::read_to_string(&path).expect("read the fixture");
+            // A file this build's transpile refuses never reaches the currency, so there is no
+            // pipeline to compare: counted, not silently dropped.
+            let (opened, facts) = match prepare(&source, &options) {
+                Ok(prepared) => prepared,
+                Err(_) => {
+                    refused += 1;
+                    continue;
+                }
+            };
+            if facts.is_empty() {
+                continue;
+            }
+            let nodes = match aim_stage::aim_file(&opened, &facts) {
+                Ok(nodes) => nodes,
+                Err(_) => {
+                    refused += 1;
+                    continue;
+                }
+            };
+            // The new pipeline: flags go into AIM, the printer rebuilds the prologue.
+            let printed = aim_stage::print_aim(&opened, &nodes);
+            // The pipeline this batch replaces: write the prologue into the text, lower it,
+            // print it (`through_aim` with no facts is that text currency, byte for byte).
+            let injected = apply_directives(&opened, &facts);
+            let oracle = aim_stage::through_aim(injected, &SendableFacts::default());
+            assert_eq!(printed, oracle, "{}", path.display());
+            checked += 1;
+        }
+        assert!(
+            checked > 0,
+            "the corpus carries no sendable/concurrent file"
+        );
+        println!(
+            "directive rebuild: {checked} file(s) byte-identical to the old pipeline, \
+             {refused} refused by this build's transpile"
+        );
+    }
+
+    /// The `.ets` fixtures the masks have something to say about: the `input.ets` seed and the
+    /// project page the oracle builds.
+    fn sendable_fixture_paths() -> Vec<std::path::PathBuf> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        let mut paths = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return paths;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            for relative in ["input.ets", "project/src/pages/Index.ets"] {
+                let path = dir.join(relative);
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                if text.contains("@Sendable") || text.contains("@Concurrent") {
+                    paths.push(path);
+                }
+            }
+        }
+        paths.sort();
+        paths
     }
 }

@@ -26,6 +26,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
+# Scratch lives inside the repository, never under /tmp: /tmp sits on the container overlay and
+# 308,871 leftover hvolt-* directories from these scripts took it to 99%. Set here so every child
+# process (hvolt, cargo, mktemp) inherits it. HVOLT_TMP_ROOT overrides when a caller wants its own.
+: "${HVOLT_TMP_ROOT:=$ROOT/.scratch/tmp}"
+mkdir -p "$HVOLT_TMP_ROOT"
+export TMPDIR="$HVOLT_TMP_ROOT"
+
 HVIGORW=/Applications/DevEco-Studio.app/Contents/tools/hvigor/bin/hvigorw
 NODE_HOME=/Applications/DevEco-Studio.app/Contents/tools/node
 DEVECO_JRE=/Applications/DevEco-Studio.app/Contents/jbr/Contents/Home
@@ -57,7 +64,7 @@ if [ "${1:-}" = "--truth" ]; then
   mkdir -p "$OUT"
   OUT="$(cd "$OUT" && pwd)"
 
-  WORK="$(mktemp -d "${TMPDIR:-/tmp}/oracle-truth-XXXXXX")"
+  WORK="$(mktemp -d "${HVOLT_TMP_ROOT}/oracle-truth-XXXXXX")"
   python3 "$ROOT/scripts/oracle/emit-layout.py" "$PROJECT" "$WORK/layout"
   MODULES="$WORK/layout.modules.json"
   cp "$MODULES" "$OUT/modules.json"
@@ -136,7 +143,7 @@ FIXTURE="$ROOT/fixtures/$NAME"
 PROJECT="$FIXTURE/project"
 [ -d "$PROJECT" ] || "$ROOT/scripts/oracle/new-fixture.sh" "$NAME" >/dev/null
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/oracle-$NAME-XXXXXX")"
+WORK="$(mktemp -d "${HVOLT_TMP_ROOT}/oracle-$NAME-XXXXXX")"
 python3 "$ROOT/scripts/oracle/emit-layout.py" "$PROJECT" "$WORK/layout" >/dev/null
 # The first member of the project is the module the golden set describes.
 read -r MODULE MODDIR MODTASK <<<"$(python3 - "$WORK/layout.modules.json" <<'PY'
@@ -189,7 +196,9 @@ if [ -z "$EMITTED" ]; then
   fi
 else
   cp "$EMITTED" "$FIXTURE/golden/Index.ts"
-  # `compare.js` reads the AST-level golden next to the fixture, not inside `golden/`.
+  # The AST-level golden next to the fixture is a reference asset, not an oracle input: the
+  # oracle verdict is the artifact comparison from D11-6c-2 on (C5=A), and the file is kept
+  # because `golden/` and the fixture inputs are not changed by a measuring-tool change.
   cp "$EMITTED" "$FIXTURE/golden.ts"
 fi
 # Files beyond the page that the fixture declares (`extra-files.json`). The golden tree keeps
@@ -266,3 +275,32 @@ done
 node "$ROOT/scripts/oracle/covers-from-coverage.js" "$NODE_V8_COVERAGE" "$FIXTURE/covers.json" 2>/dev/null \
   || echo "covers: none collected for $NAME"
 echo "golden: $(ls "$FIXTURE/golden" | tr '\n' ' ')"
+
+# hvigor leaves self-referential links beside the fixture it built (`project/project` and
+# `golden/golden` pointing at their own parent directory). The corpus walkers skip symlinks now,
+# so these links no longer turn a fixture into an ACTUAL FAIL; the sweep stays because a harvest
+# must not leave untracked junk behind, and because a re-harvest can rewrite a **tracked** link to
+# an absolute path — the restore below puts it back from HEAD (net effect zero). Remove only an
+# **untracked** link (`git ls-files` does not know it) whose target is exactly its own parent: a
+# tracked link is a repository asset (mode 120000) and must never be deleted (asset incident
+# 2026-12-05).
+RESTORE_TRACKED=()
+for link in "$FIXTURE/project/project" "$FIXTURE/golden/golden"; do
+  [ -L "$link" ] || continue
+  parent="$(cd "$(dirname "$link")" && pwd -P)"
+  target="$(readlink "$link")"
+  case "$target" in
+    /*) resolved="$(realpath -m "$target")" ;;
+    *)  resolved="$(realpath -m "$parent/$target")" ;;
+  esac
+  [ "$resolved" = "$parent" ] || continue
+  rel="${link#"$ROOT"/}"
+  if git -C "$ROOT" ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+    RESTORE_TRACKED+=("$rel")
+  fi
+  rm -f "$link"
+done
+restore_tracked_links() {
+  [ "${#RESTORE_TRACKED[@]}" -eq 0 ] || git -C "$ROOT" checkout -- "${RESTORE_TRACKED[@]}"
+}
+trap restore_tracked_links EXIT

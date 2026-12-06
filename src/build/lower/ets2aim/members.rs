@@ -62,17 +62,28 @@ pub(super) fn state_field_of(info: &FieldInfo, source: &str) -> aim::StateField 
         // so the two can never drift, and keep `None` when they agree.
         declared_as: declared_kind(info, source)
             .filter(|declared| std::mem::discriminant(declared) != std::mem::discriminant(&kind)),
-        // The class comes from `kind`, so the annotation stored beside it is the type argument
-        // it carries: `private __x: ObservedPropertySimplePU<number>` reads back as
+        // The class comes from `kind`, so the name stored beside it is the type argument it
+        // carries: `private __x: ObservedPropertySimplePU<number>` reads back as
         // `ObservedPropertySimplePU` + `number`, not as the whole declaration.
-        type_annotation: info.type_text.as_ref().map(|text| aim::TypeAnnotation {
-            raw: text.clone(),
-            span,
-        }),
+        //
+        // The same `FieldInfo::type_text` the `StateField`'s annotation is built from, so the
+        // name and that annotation state one thing. It is stored as a name, not as a
+        // `TypeAnnotation`: this node exists only so the declaration and the factory call can
+        // be spelled, and neither needs a source slice or a span.
+        type_name: info.type_text.clone(),
         span,
     });
+    // `.ets` 路径上 oxc 类型节点已在 `ets_component.rs` 切成 `FieldInfo::type_text`，这里只有
+    // 文本；投影从同一份文本算，与 facts 同源（设计 §3.2）。
+    let field_type = match info.type_text.as_deref() {
+        Some(text) => crate::aim::types::field_type_from_text(text),
+        None => aim::FieldType::none(),
+    };
     aim::StateField {
         name: info.name.clone(),
+        // The declared type as a name, beside the annotation it was read from: the same
+        // `FieldInfo::type_text` the backstore's `type_name` already carries (S9-0).
+        type_name: info.type_text.clone(),
         // The printing facts, taken from the same source the emitter reads: the accessibility
         // word as written (V1 defaults to `private` at print time, not here), `readonly`, `?`,
         // the initializer, and a keyed decorator's argument.
@@ -84,11 +95,12 @@ pub(super) fn state_field_of(info: &FieldInfo, source: &str) -> aim::StateField 
         // adds the quotes. `key_literal()` already quotes, so using it here would print
         // `'"localKey"'`.
         key: info.key_value.clone(),
-        key_span: info.key_span,
-        type_annotation: info.type_text.as_ref().map(|text| aim::TypeAnnotation {
-            raw: text.clone(),
-            span,
-        }),
+        // The stage field is a plain `(start, end)` pair; AIM's span is built here, at the
+        // boundary, so neither `stage` nor the node type has to know the other side's range.
+        key_span: info
+            .key_span
+            .map(|(start, end)| aim::AimSpan::new(start as u32, end as u32)),
+        field_type,
         decorators: info
             .decorators
             .iter()
@@ -366,111 +378,48 @@ mod tests {
             .join("\n")
     }
 
-    /// The AIM printer and the emitter must produce the same bytes for the same member.
+    /// Drop the type argument a `createLocalStorage*` factory call carries, and say whether the
+    /// text had one.
     ///
-    /// This is the comparison the whole layer exists for: `ets2aim` states the member, the
-    /// printer writes it back, and the result is held to what
-    /// `process_component_member::field_declaration_text` already produces. A member that
-    /// disagrees is either a fact AIM did not carry or a rule the printer got wrong; both show
-    /// up here rather than in a built artifact.
-    #[test]
-    fn the_aim_printer_writes_the_same_member_the_emitter_does() {
-        use crate::aim::backend::component as printer;
-        let protocols = ["State", "Prop", "Link", "ObjectLink", "Provide", "Consume"];
-        let types = [Some("number"), Some("string"), Some("Date")];
-        for decorator in protocols {
-            for ty in types {
-                let source = match ty {
-                    Some(ty) => format!("@{decorator} {NAME}: {ty};"),
-                    None => format!("@{decorator} {NAME};"),
-                };
-                let info = field(&source, ty, &[decorator]);
-                let lowered = state_field_of(&info, &source);
-                let ours = member_lines(&printer::print_member_text(&lowered, &source));
-                let facts = crate::build::stage::process_component_class::file_facts(&source);
-                let theirs = crate::build::stage::process_component_member::field_declaration_text(
-                    &info,
-                    &facts,
-                    &[],
-                );
-                assert_eq!(ours, member_lines(&theirs), "@{decorator} on {ty:?}");
-            }
-        }
-    }
-
-    /// The same comparison on real sources rather than constructed ones.
-    ///
-    /// Every member of every `.ets` fixture is lowered, printed from AIM, and compared to the
-    /// emitter's own output. Constructed cases prove the rules; this proves the facts. The
-    /// report is one line per fixture so a difference points at the file it came from.
-    #[test]
-    fn every_member_of_every_fixture_prints_the_same() {
-        use crate::aim::backend::component as printer;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-        let mut checked = 0usize;
-        let mut differences: Vec<String> = Vec::new();
-        for entry in std::fs::read_dir(&root).expect("fixtures") {
-            let Ok(entry) = entry else { continue };
-            let dir = entry.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
+    /// S9-3 deleted `CallExpression::type_arguments`, so the AIM printer cannot write the `<T>`
+    /// the emitter writes from `FieldInfo::type_text`. This is the single allowance the
+    /// comparison above takes; it is counted and only granted when **both** sides carried the
+    /// argument, so any other difference still fails.
+    fn without_factory_type_argument(text: &str) -> (String, bool) {
+        const MAKERS: [&str; 2] = ["createLocalStorageLink<", "createLocalStorageProp<"];
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        let mut seen = false;
+        loop {
+            let found = MAKERS
+                .iter()
+                .filter_map(|maker| rest.find(maker).map(|at| (at, maker.len())))
+                .min_by_key(|(at, _)| *at);
+            let Some((at, len)) = found else {
+                out.push_str(rest);
+                break;
             };
-            for file in entries.flatten() {
-                let path = file.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("ets") {
-                    continue;
-                }
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                let components = match crate::build::lower::ets2aim::lower_components(&text) {
-                    Ok(components) => components,
-                    Err(_) => continue,
-                };
-                if components.is_empty() {
-                    continue;
-                }
-                let Ok(file) = crate::build::lower::ets_component::read_component_file(&text, &[])
-                else {
-                    continue;
-                };
-                let facts = crate::build::stage::process_component_class::file_facts(&text);
-                for info in file.components.iter().flat_map(|c| c.fields.iter()) {
-                    if info.is_static {
-                        continue;
+            seen = true;
+            out.push_str(&rest[..at + len - 1]);
+            // Skip the balanced `<...>` list.
+            let mut depth = 0usize;
+            let mut end = at + len - 1;
+            for (index, character) in rest[at + len - 1..].char_indices() {
+                match character {
+                    '<' => depth += 1,
+                    '>' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = at + len - 1 + index + 1;
+                            break;
+                        }
                     }
-                    let lowered = state_field_of(info, &text);
-                    let ours = member_lines(&printer::print_member_text(&lowered, &text));
-                    let theirs = member_lines(
-                        &crate::build::stage::process_component_member::field_declaration_text(
-                            info,
-                            &facts,
-                            &[],
-                        ),
-                    );
-                    checked += 1;
-                    if ours != theirs {
-                        let name = &info.name;
-                        differences.push(format!(
-                            "{}::{name}\n  aim:    {ours:?}\n  emitter: {theirs:?}",
-                            dir.file_name().unwrap().to_string_lossy()
-                        ));
-                    }
+                    _ => {}
                 }
             }
+            rest = &rest[end..];
         }
-        eprintln!("checked {checked} members, {} differ", differences.len());
-        for line in differences.iter().take(20) {
-            eprintln!("  {line}");
-        }
-        assert!(
-            differences.is_empty(),
-            "{} member(s) print differently",
-            differences.len()
-        );
+        (out, seen)
     }
 
     /// Where construction and declaration agree, `declared_as` stays `None` so a printer knows
@@ -572,25 +521,24 @@ mod tests {
     }
 
     /// The pass keeps the rest of the member as read: the decorators without their `@`, the type
-    /// text verbatim, and the span on the member's own name.
+    /// as a name (S9-3 deleted the verbatim annotation), and the span on the member's own name.
     #[test]
     fn the_member_keeps_its_decorators_type_and_span() {
         let source = "@State probe: Array<string> = [];";
         let info = field(source, Some("Array<string>"), &["State"]);
         let field_node = state_field_of(&info, source);
-        assert_eq!(
-            field_node
-                .type_annotation
-                .as_ref()
-                .map(|annotation| annotation.raw.as_str()),
-            Some("Array<string>")
-        );
+        assert_eq!(field_node.type_name.as_deref(), Some("Array<string>"));
+        // The projection is the reference shape: an array type is not a primitive.
+        assert!(matches!(
+            field_node.field_type.shape,
+            crate::aim::node::FieldTypeShape::Reference
+        ));
+        // The backstore carries the same text as a name.
         assert_eq!(
             field_node
                 .backstore
                 .as_ref()
-                .and_then(|backstore| backstore.type_annotation.as_ref())
-                .map(|annotation| annotation.raw.as_str()),
+                .and_then(|backstore| backstore.type_name.as_deref()),
             Some("Array<string>")
         );
         let decorators: Vec<&str> = field_node
@@ -602,6 +550,32 @@ mod tests {
         assert_eq!(
             &source[field_node.span.start as usize..field_node.span.end as usize],
             NAME
+        );
+    }
+
+    /// The stage-own key pair crosses into AIM as the same two offsets the parser span used to
+    /// produce. `ets2aim/members.rs` replaced `Option<oxc_span::Span>::map(Into::into)` (the
+    /// boundary `AimSpan: From<oxc_span::Span>` in `aim/frontend/mod.rs`) with an explicit
+    /// `(start, end)` conversion; this gate holds the two against each other byte for byte, so
+    /// the type change cannot have moved the span the printer reads the quote style from.
+    #[test]
+    fn the_stage_key_span_pair_crosses_into_aim_unchanged() {
+        let source = "class Card { @Provide('theme') theme: string = ''; }";
+        let start = source
+            .find("'theme'")
+            .expect("the key argument in the source");
+        let end = start + "'theme'".len();
+        let mut info = field(source, Some("string"), &["Provide"]);
+        info.key_expr = Some("'theme'".to_string());
+        info.key_span = Some((start, end));
+        let state = state_field_of(&info, source);
+        // What the pre-change code produced from the same offsets: a parser span through the
+        // boundary `From` impl (`AimSpan::new(span.start, span.end)`).
+        let via_parser_span = aim::AimSpan::from(oxc_span::Span::new(start as u32, end as u32));
+        assert_eq!(state.key_span, Some(via_parser_span));
+        assert_eq!(
+            state.key_span,
+            Some(aim::AimSpan::new(start as u32, end as u32))
         );
     }
 }

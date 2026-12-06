@@ -32,6 +32,11 @@ pub const NPM_ENTRIES: &str = "\
 ";
 
 /// Inputs for the es2abc merge stage.
+///
+/// X3: the product path uses the in-tree `aim2abc` writer and resolves no `es2abc` launcher;
+/// this merge runs only for a package whose records need the `&<version>` suffix the in-tree
+/// writer cannot express yet (`ets_assemble::assemble_packages` prints the fallback line).
+#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
 pub struct MergeInput<'a> {
     /// The pre-pass output directory that holds the expanded `.ts` files.
     pub ts_root: &'a Path,
@@ -91,6 +96,7 @@ pub struct MergeInput<'a> {
 ///   (`generateAbcCacheFilesInfo`) and passes it unless it dumps a symbol table. hvolt keeps no
 ///   proto cache between runs, so there is none to point es2abc at.
 #[derive(Clone, Default)]
+#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
 pub struct MergeSwitches {
     /// `--input-symbol-table <path> --generate-patch`.
     pub patch_symbol_table: Option<PathBuf>,
@@ -110,6 +116,7 @@ pub fn set_merge_switches(switches: MergeSwitches) {
 
 /// The published switches, or the reference's default project (`patch = false`,
 /// `enableMap = false`, no cache manifest).
+#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
 fn merge_switches() -> MergeSwitches {
     MERGE_SWITCHES.get().cloned().unwrap_or_default()
 }
@@ -501,6 +508,7 @@ pub fn record_name_from_ts(ts_root: &Path, ts_path: &Path, entry_module: &str) -
 /// name the shared package's files: `.scratch/multi-module/truth/entry/modules.disasm` has
 /// zero `&shared.` records while `truth/shared/modules.disasm` has two `&shared.` ones.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
 pub fn write_files_info(
     ts_root: &Path,
     out: &Path,
@@ -612,6 +620,7 @@ pub fn write_files_info(
     std::fs::write(out, lines).map_err(|e| format!("write {}: {e}", out.display()))
 }
 
+#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
 fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in std::fs::read_dir(dir)
         .map_err(|e| format!("read {}: {e}", dir.display()))?
@@ -640,6 +649,7 @@ fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 const PROTO_BIN_EXTENSION: &str = "proto.bin";
 
 /// The environment variable `gen_merged_abc.js` writes when the merge fails.
+#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
 pub const ABC_COMPILE_SUCCESS_ENV: &str = "abcCompileSuccess";
 
 /// `_ark_define.MODULES_CACHE`: the proto-cache manifest's file name under `cachePath`.
@@ -653,6 +663,7 @@ pub fn cache_file_path(cache_path: &Path) -> PathBuf {
 }
 
 /// `generateMergedAbc`'s thread count: `os.cpus().length < 16 ? os.cpus().length : 16`.
+#[allow(dead_code)] // 仅单测读；merge 家族随 X3 退休，X5 删除集合
 pub fn default_file_threads() -> u32 {
     std::thread::available_parallelism()
         .map(|count| count.get().min(16))
@@ -701,6 +712,7 @@ pub fn render_abc_cache(
 /// hvolt reports the failure through `Err`; the flag is set as well, so a caller that drives
 /// hvolt from a build script can tell an es2abc failure from a hvolt refusal. The merge runs on
 /// the calling thread, so nothing forks while the flag is written.
+#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
 fn mark_compile_failure() {
     std::env::set_var(ABC_COMPILE_SUCCESS_ENV, "false");
 }
@@ -708,6 +720,7 @@ fn mark_compile_failure() {
 /// Run the es2abc merge. Returns the output path on success.
 /// filesInfo/npmEntries land in the system temp dir, not next to the output —
 /// the package layout must not contain them.
+#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
 pub fn merge(input: &MergeInput<'_>) -> Result<PathBuf, String> {
     let work = std::env::temp_dir().join("hvolt-abc");
     std::fs::create_dir_all(&work).map_err(|e| format!("mkdir {}: {e}", work.display()))?;

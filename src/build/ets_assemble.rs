@@ -1,10 +1,12 @@
-//! ets-assemble: compile an `.ets` source tree into a merged `modules.abc`.
+//! ets-assemble: stage an `.ets` source tree and write it as `modules.abc`.
 //!
 //! Pages (`@Component` files) go through the full transpile pass; every other
 //! file (EntryAbility, workers, …) gets its kit imports rewritten to the
-//! `@ohos:` form es2abc expects and is otherwise copied verbatim. The mirror
-//! mirror tree lands under `<ts_root>/<module>/<rel>`, so a record name is
-//! `<module>.<path>`.
+//! `@ohos:` form the device resolves and is otherwise copied verbatim. From D11-6c-2 the
+//! staged tree lives **in memory**: each file's staged path names its record (`<module>.<path>`,
+//! the rule `ts_root` used to spell), and `program_emit` takes the file's AIM from the staging's
+//! direct map through the in-tree `aim2abc` writer, one `abc` per package (no external `es2abc`
+//! is spawned). Nothing is written under `ts_root`.
 
 use std::path::{Path, PathBuf};
 
@@ -15,48 +17,7 @@ use oxc_span::SourceType;
 
 use crate::build::lower::ets_transpile::TranspileOptions;
 use crate::build::stage::process_import::load_kit_configs;
-
-/// Resolve the SDK's `es2abc` launcher.
-///
-/// The binary sits under a subdirectory named for the host the SDK was unpacked for:
-/// `build-win` on Windows, `build-mac` on macOS, plain `build` on Linux. All three are
-/// probed in that order rather than assuming one from `cfg!`, because a release build must
-/// work on every platform the npm package targets — including both Linux targets.
-pub fn sdk_es2abc() -> Result<PathBuf, String> {
-    // The device ships no es2abc executable: the merge runs in-process against
-    // libes2abc.so, so this is only the argv[0] stand-in there.
-    #[cfg(feature = "ohos")]
-    {
-        Ok(PathBuf::from("es2abc"))
-    }
-    #[cfg(not(feature = "ohos"))]
-    {
-        let root =
-            crate::sdk::manage::sdk_root().ok_or_else(|| "no SDK root resolved".to_string())?;
-        let ark =
-            crate::sdk::manage::component_root(&root, "ets").join("build-tools/ets-loader/bin/ark");
-        es2abc_under(&ark).ok_or_else(|| {
-            format!(
-                "es2abc not found under {} (probed build-win, build-mac, build)",
-                ark.display()
-            )
-        })
-    }
-}
-
-/// Locate the launcher under any of the host-specific layouts, in probe order.
-#[cfg(not(feature = "ohos"))]
-fn es2abc_under(ark: &std::path::Path) -> Option<PathBuf> {
-    for sub in ["build-win", "build-mac", "build"] {
-        for name in crate::support::platform::exe_names("es2abc") {
-            let candidate = ark.join(sub).join("bin").join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
+use crate::build::stage::trace::Switch;
 
 /// Names the installed SDK declares in the global scope, for the redeclaration rule.
 ///
@@ -1316,8 +1277,8 @@ pub fn sdk_kit_configs() -> Result<Vec<PathBuf>, String> {
     Ok(dirs)
 }
 
-/// Run the two-stage pass: transpile/rewrite into `ts_root`, then merge via
-/// es2abc. Returns the path of the produced abc.
+/// Run the two-stage pass: transpile/rewrite into `ts_root`, then write the package's abc with
+/// the in-tree `aim2abc` writer. Returns the path of the produced abc.
 /// One module staged into the merged abc: the ETS tree that supplies it and the entry
 /// declaration the device resolves against.
 pub struct StageModule<'a> {
@@ -1348,7 +1309,7 @@ pub struct StageModule<'a> {
     pub main: Option<&'a str>,
 }
 
-/// Everything a merge needs besides the staged sources themselves.
+/// Everything the assembly needs besides the staged sources themselves.
 pub struct AssembleOptions<'a> {
     pub bundle: &'a str,
     pub version: &'a str,
@@ -1368,7 +1329,6 @@ pub struct AssembleOptions<'a> {
     /// `BUILD_VERSION` out of the generated profile entirely.
     pub build_version: Option<&'a str>,
     pub kit_configs_dir: &'a [std::path::PathBuf],
-    pub es2abc: &'a Path,
     pub compile_context_info: Option<&'a Path>,
     pub packages: &'a [crate::build::deps::npm::Package],
     pub target_api_version: u32,
@@ -1389,6 +1349,11 @@ pub struct AbcPackage<'a> {
     /// The staged module trees whose files belong in this abc.
     pub modules: &'a [String],
     pub out_abc: &'a Path,
+    /// `pkgContextInfo.json` for `es2abc`'s `--compile-context-info`. The pipeline fills it
+    /// (`deps/pipeline.rs`) for the external merge X3 retired; the in-process writer takes no
+    /// such flag, so nothing reads it today. Kept verbatim for the X5 retirement set: it is
+    /// filled by another module, so deleting the write is that module's edit, not this file's.
+    #[allow(dead_code)]
     pub compile_context_info: Option<&'a Path>,
 }
 
@@ -1509,10 +1474,10 @@ pub fn assemble(
     Ok(out_abc.to_path_buf())
 }
 
-/// Transpile every staged module once, then merge one abc per package.
+/// Transpile every staged module once, then write one abc per package.
 ///
 /// The transpile is a project-wide pass (component table, builder names, const enums), so it
-/// runs once; only the es2abc merge is per package, and it is fed the files of that package.
+/// runs once; the whole-program emission is per package, and it is fed the files of that package.
 pub fn assemble_packages(
     modules: &[StageModule<'_>],
     ts_root: &Path,
@@ -1529,7 +1494,6 @@ pub fn assemble_packages(
         build_mode,
         build_version,
         kit_configs_dir,
-        es2abc,
         compile_context_info: _,
         packages,
         target_api_version,
@@ -1591,7 +1555,7 @@ pub fn assemble_packages(
         if files.is_empty() {
             return Err(format!("{}: no .ets files found", m.dir.display()));
         }
-        if std::env::var("HVOLT_TRACE_WRITE").is_ok() {
+        if Switch::TraceWrite.on() {
             eprintln!(
                 "[stage] name={} dir={} files={}",
                 m.name,
@@ -1617,10 +1581,10 @@ pub fn assemble_packages(
     // A dependency module is imported through its package root (`from 'proxy_core'`), which
     // resolves to `Index`: aggregate every source file of that module into it, entry
     // module excepted (its entry is an ability, not a barrel).
-    // The barrel is written after the source pass, because its own imports need the same
-    // url rewriting the sources get: `export * from './Profile'` is a module request, and a
-    // bare `./Profile` in the abc names nothing.
-    let mut barrels: Vec<(&str, String)> = Vec::new();
+    // The barrel's export urls are built after the source pass, at the point the staged text
+    // used to be rewritten: `export * from './Profile'` is a module request, and a bare
+    // `./Profile` in the abc names nothing. What is kept here is the file list, not a body.
+    let mut barrels: Vec<(&str, Vec<String>)> = Vec::new();
     for (m, files, _) in &staged {
         if std::ptr::eq(*m, &modules[0]) {
             continue;
@@ -1633,7 +1597,7 @@ pub fn assemble_packages(
         {
             continue;
         }
-        let mut body = String::new();
+        let mut rels: Vec<String> = Vec::new();
         for f in files {
             let Ok(rel) = f.strip_prefix(m.dir) else {
                 continue;
@@ -1642,10 +1606,10 @@ pub fn assemble_packages(
             if rel == "Index" {
                 continue;
             }
-            body.push_str(&format!("export * from './{rel}';\n"));
+            rels.push(rel);
         }
-        if !body.is_empty() {
-            barrels.push((m.name, body));
+        if !rels.is_empty() {
+            barrels.push((m.name, rels));
         }
     }
 
@@ -1784,7 +1748,7 @@ pub fn assemble_packages(
             declarations,
         );
     }
-    if std::env::var_os("HVOLT_DEBUG_INDEX").is_some() {
+    if Switch::DebugIndex.present() {
         eprintln!(
             "[index] {} components, Xb_CircleButton={:?}",
             component_index.len(),
@@ -1800,18 +1764,25 @@ pub fn assemble_packages(
     crate::build::compile::component_index::set(component_index);
     crate::build::compile::component_index::set_builders(builder_names);
 
-    // `const enum` members are erased at their use sites, and the use can sit in a file that
-    // does not declare the enum. Read the whole project's tables before any file is lowered,
-    // so a page sees an enum a sibling module declares (`fixtures/const-enum-import`: the
-    // declaration lives in `common/Shared.ets`, the use in the page). Same shape as the
-    // builder-name pass above, and the same reason: a file cannot answer it alone.
     let const_enum_sources: Vec<String> = all_files
         .iter()
         .filter_map(|file| std::fs::read_to_string(file).ok())
         .collect();
-    crate::build::lower::enum_init::set_const_enums(
-        &crate::build::lower::enum_init::collect_const_enums(&const_enum_sources),
-    );
+    // `const enum` members are erased at their use sites, and the use can sit in a file that
+    // does not declare the enum. Read the whole project's tables before any file is lowered, so a
+    // page sees an enum a sibling module declares (`fixtures/const-enum-import`: the declaration
+    // lives in `common/Shared.ets`, the use in the page). Same shape as the builder-name pass
+    // above, and the same reason: a file cannot answer it alone.
+    //
+    // The table is read off **AIM** now, which is why the candidate sources are lowered here:
+    // P4 (`aim::pass::const_enum`) needs the members' settled values, and only P3 on the nodes
+    // produces those (`D11-3-CONST-ENUM.md` §2).
+    crate::build::lower::enum_init::set_const_enums(&project_const_enums_from_aim(
+        &staged,
+        bundle,
+        kit_configs_dir,
+        &project_builders,
+    ));
     // Whether a state field's declared type is a value or an object decides the backstore class,
     // and the type name may be declared in a module the field's file does not contain
     // (`fixtures/observed-property-kind-import`). Read the project's exported type names in the
@@ -1844,15 +1815,34 @@ pub fn assemble_packages(
     }
     crate::build::stage::process_component_class::set_project_types(&project_types);
 
-    // Staged files whose source declares the shared-module directive. The flag is a column of
-    // the filesInfo table the compiler reads, so it is collected from the sources while the
-    // source path and the staged path are both at hand.
-    let mut shared: std::collections::BTreeSet<std::path::PathBuf> =
-        std::collections::BTreeSet::new();
     let mut any_page = false;
+    // The AIM the staging lowers, keyed by the staged path the writer addresses it at: the
+    // writer takes these nodes directly (`program_emit::emit_package_with`) instead of re-parsing
+    // the text it just wrote, and the synthesized modules (`Index.ts`/`ResourceTable.ts`/the
+    // profile) live here without a text file at all. `text` is the record's debug source-text
+    // column (`SkeletonProgram::source_texts`) -- nothing parses it again.
+    let mut direct_aim: std::collections::BTreeMap<
+        std::path::PathBuf,
+        crate::build::lower::program_emit::DirectFile,
+    > = std::collections::BTreeMap::new();
+    // Every staged source, by the path the writer addresses it at: the in-memory form of the
+    // staged tree. From D11-6c-2 on the staging writes no `.ts`/`.js` file, so the walks that
+    // used to read the tree off the disk (the package scan, the reachability prune, the staged
+    // paths a package imports) read this map instead. The writer itself takes `direct_aim`; the
+    // text here is what those walks and the record's debug columns are built from.
+    let mut staged_text: std::collections::BTreeMap<std::path::PathBuf, String> =
+        std::collections::BTreeMap::new();
+    // The project's own staged files: the ones the reachability walk owns. A third-party
+    // package tree is never pruned -- the reference compiles what the module reaches inside a
+    // package, not the package by reachability from the app -- so it stays out of this set.
+    let mut project_files: Vec<std::path::PathBuf> = Vec::new();
     // The source map is written after every file is staged: the map describes positions in the
     // final text, after the import/resource rewrites moved lines around.
     let mut map_entries: Vec<crate::build::compile::ets_source_map::MapEntry> = Vec::new();
+    // D11-6a's reading: how many staged files the writer took from the first lowering, how many
+    // the assembly pass's rewrites changed, and how many texts that changed nothing still settled
+    // to a different AIM (the last is zero on the corpus; a non-zero is the equivalence
+    // `D11-DESIGN.md` §5 #2 left unmeasured failing for one file).
     for (module_index, (m, files, staged_at)) in staged.iter().enumerate() {
         let module = m.name;
         let ets_dir = m.dir;
@@ -1990,29 +1980,25 @@ pub fn assemble_packages(
             // lowering used to pick the text: a `.js` name over TypeScript text merges nowhere, and
             // a `.ts` name over the JavaScript emit loses the record name.
             let emits_js = crate::build::ets_transform::emits_js(&src);
+            // The staged path this file would have been written at, and the key the writer
+            // addresses its record by. D11-6c-2 keeps the tree in `staged_text`/`direct_aim`
+            // instead of creating directories for it.
             let dest =
                 ts_root
                     .join(module)
                     .join(rel)
                     .with_extension(if emits_js { "js" } else { "ts" });
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-            }
             // Judged on the source the project wrote, not on the lowered text: the diagnostic
             // carries a line and a column the reader resolves against their own file, and
             // lowering moves both (`fixtures/type-error` pins the positions).
             check_types(rel, &src, f.parent());
-            if is_shared_module(&src) {
-                shared.insert(dest.clone());
-            }
             // `@CustomDialog` structs are components too: leaving them on the plain path emits
             // their decorators (`@State`, `@Prop`) and never generates the view class.
             let is_component = crate::build::lex::has_decorator(
                 &src,
                 &["Component", "ComponentV2", "Entry", "CustomDialog"],
             );
-            let content = if is_component {
+            let (lowered, first_aim) = if is_component {
                 any_page = true;
                 let page = rel.with_extension("").to_string_lossy().replace('\\', "/");
                 let opts = TranspileOptions {
@@ -2030,21 +2016,54 @@ pub fn assemble_packages(
                     },
                 };
                 {
-                    let lowered = crate::build::lower::ets_transpile::transpile(&src, &opts)
+                    let transpiled = crate::build::lower::ets_transpile::transpile(&src, &opts)
                         .map_err(|e| format!("{}: {e}", f.display()))?;
-                    check_lowered(rel, &src, &lowered);
-                    lowered
+                    // The transpile's currency is AIM (`Transpiled::Aim`), and the nodes are the
+                    // settled file: P1..P6 ran on them. The text is what the assembly pass
+                    // rewrites and stages; the nodes travel beside it so the writer can take them
+                    // without a second lowering (`D11-6a`). `HVOLT_AIM_CURRENCY=ts` returns the
+                    // text already (the rollback path), and then there are no nodes to carry.
+                    match transpiled {
+                        crate::build::lower::ets_transpile::Transpiled::Aim { nodes, source } => {
+                            // D11-6b: the print's own text transforms come back with the text so
+                            // the writer can translate the AIM's spans onto the staged text, and
+                            // so a statement they touched is re-read from the rewritten text.
+                            let (lowered, stages) =
+                                crate::build::lower::aim_stage::print_aim_with_edits(
+                                    &source, &nodes,
+                                );
+                            check_lowered(rel, &src, &lowered);
+                            (lowered, Some((nodes, source, stages)))
+                        }
+                        crate::build::lower::ets_transpile::Transpiled::Text(text) => {
+                            check_lowered(rel, &src, &text);
+                            (text, None)
+                        }
+                    }
                 }
             } else {
                 // Every plain module goes through the AST. The printed text is layout-equivalent
                 // and keeps each import/export as a node, so a later pass cannot drop one; the
                 // line-based rewriter stays only as the fallback for a source the parser
-                // rejects after preprocessing.
+                // rejects after preprocessing. The nodes travel with the text for the same
+                // reason the component route's do.
                 {
-                    let lowered = crate::build::lower::ets_plain::lower(&src, &kits)
+                    let lowered = crate::build::lower::ets_plain::lower_to_aim(&src, &kits)
                         .map_err(|e| format!("{}: {e}", f.display()))?;
-                    check_lowered(rel, &src, &lowered);
-                    lowered
+                    match lowered {
+                        crate::build::lower::ets_plain::PlainFile::Aim { nodes, source } => {
+                            let (lowered, stages) =
+                                crate::build::lower::aim_stage::print_aim_with_edits(
+                                    &source, &nodes,
+                                );
+                            check_lowered(rel, &src, &lowered);
+                            (lowered, Some((nodes, source, stages)))
+                        }
+                        crate::build::lower::ets_plain::PlainFile::Text(text) => {
+                            check_lowered(rel, &src, &text);
+                            (text, None)
+                        }
+                    }
                 }
             };
             // A `declare enum` used to be folded into its member literal here, and the import
@@ -2058,6 +2077,18 @@ pub fn assemble_packages(
             // pass also keeps the two `type` provenances apart — see
             // `ets_transform::settle_system_imports` for the system half the lowering already
             // decided.
+            // Every transform's edits, in pipeline order, in the coordinates of the text it ran
+            // on. The AIM the writer takes is patched at exactly these spans (D11-6b), and the
+            // same lists build the record's span map.
+            //
+            // Six slots, always present, one per assembly rewrite: imports, entry re-root,
+            // empty-file clause, dynamic import, dialog builder, `$r`. From D11-6c-1b on the AIM
+            // pass carries all six (`aim::pass::assembly`), so no slot is spliced at the writer's
+            // boundary; the slots are still written because the span map needs every transform the
+            // text went through, and the plans beside them are what the pass applies.
+            let mut rewrite_stages: [Vec<(usize, usize, String)>; 6] = Default::default();
+            // What the import rewrite wrote, per clause, for the AIM pass to apply natively.
+            let mut import_plans: Vec<crate::aim::pass::assembly::ImportPlan> = Vec::new();
             let content = {
                 let base = ets_dir;
                 // The type-only names each sibling module declares, computed once per file.
@@ -2134,8 +2165,8 @@ pub fn assemble_packages(
                     }
                     None
                 };
-                let rewritten = crate::build::ets_transform::rewrite_imports(
-                    &content,
+                let rewritten = crate::build::ets_transform::rewrite_imports_plans(
+                    &lowered,
                     Some(&src),
                     &|request| {
                         // The package's own version rule, not the app version: the module the
@@ -2211,12 +2242,19 @@ pub fn assemble_packages(
                     },
                 );
                 match rewritten {
-                    Some(rewritten) => rewritten,
+                    Some((edits, plans)) => {
+                        let rewritten = apply_replacements(&lowered, &edits);
+                        rewrite_stages[0] = edits;
+                        import_plans = plans;
+                        rewritten
+                    }
                     None => {
                         if crate::build::ets_transform::parse_diagnostics_enabled() {
                             eprintln!("import rewrite skipped: {module} does not parse");
                         }
-                        content
+                        // Cloned, not moved: the text before the rewrites stays the D11-6a
+                        // handoff's own reading of the file (`content == lowered`).
+                        lowered.clone()
                     }
                 }
             };
@@ -2227,12 +2265,21 @@ pub fn assemble_packages(
             // source has: `xb_components/Index.ts` writes
             // `./src/main/ets/controllers/ControllerEventHandler`, because its `Index.ets`
             // lives at the module root while the target lives under the source root.
-            let content = if module != entry_module
+            // The one file per module that sits at the module root on both layouts (the package
+            // entry). Its relative requests take the reference's source-root shape.
+            let reroot_entry = module != entry_module
                 && crate::build::compile::abc_compile::module_root(ets_dir) == ets_dir
                 && rel.file_stem().and_then(|stem| stem.to_str())
-                    == Some(crate::build::compile::abc_compile::module_entry(module))
-            {
-                crate::build::ets_transform::reroot_entry_requests(&content).unwrap_or(content)
+                    == Some(crate::build::compile::abc_compile::module_entry(module));
+            let content = if reroot_entry {
+                match crate::build::ets_transform::reroot_entry_requests_edits(&content) {
+                    Some(edits) => {
+                        let rewritten = apply_replacements(&content, &edits);
+                        rewrite_stages[1] = edits;
+                        rewritten
+                    }
+                    None => content,
+                }
             } else {
                 content
             };
@@ -2240,7 +2287,10 @@ pub fn assemble_packages(
             // skipped by the compiler while filesInfo still lists it, and the merge then
             // reports a program count mismatch.
             let content = if content.trim().is_empty() {
-                "export {};\n".to_string()
+                let edits = vec![(0usize, content.len(), "export {};\n".to_string())];
+                let rewritten = apply_replacements(&content, &edits);
+                rewrite_stages[2] = edits;
+                rewritten
             } else {
                 content
             };
@@ -2248,12 +2298,31 @@ pub fn assemble_packages(
             // its targets are staged; only this file's own record moves. The module loop above
             // already did that for this file, so the call is gone from here: the barrel loop
             // below is the remaining caller.
-            let content = rewrite_dynamic_package_imports(&content, packages);
+            let dynamic_edits = rewrite_dynamic_package_imports_edits(&content, packages);
+            let content = apply_replacements(&content, &dynamic_edits);
+            rewrite_stages[3] = dynamic_edits;
             // `$r('app.<kind>.<name>')` becomes the literal the runtime expects; a call left
             // in place only resolves against the system table, so an app resource comes back
             // as an invalid id (`getStringSync` → 401 at startup).
 
-            let content = rewrite_dialog_builders(&content, &src);
+            // Which of the six assembly rewrites the AIM pass carries natively (D11-6c-1/1b,
+            // `aim::pass::assembly`). From D11-6c-1b on all six do: the text half still produces
+            // the staged text — the oracle's `actual.ts` and the source map — and the same
+            // decisions travel to the pass beside it as plans, so no rewrite stage re-reads the
+            // staged text at the writer's boundary.
+            let mut dialog_plans: Vec<crate::aim::pass::assembly::DialogPlan>;
+            let content = match rewrite_dialog_builders_edits(&content, &src) {
+                Some((edits, plans)) => {
+                    let rewritten = apply_replacements(&content, &edits);
+                    rewrite_stages[4] = edits;
+                    dialog_plans = plans;
+                    rewritten
+                }
+                None => {
+                    dialog_plans = Vec::new();
+                    content
+                }
+            };
             // The literal records the module the package is built for, not the module that
             // owns the source file: the loader gets one `moduleName` for the whole CompileArkTS
             // task (`projectConfig.moduleName`, read by `addBundleAndModuleParam` in
@@ -2265,18 +2334,135 @@ pub fn assemble_packages(
                 .map(String::as_str)
                 .unwrap_or(entry_module);
             let table = resource_tables.get(module).unwrap_or(&resource_table);
-            let (content, missing) = crate::build::compile::ets_resources::rewrite(
-                &content,
-                table,
-                bundle,
-                package_module,
-            );
-            if !missing.is_empty() && std::env::var_os("HVOLT_DEBUG_RES").is_some() {
+            let (resources_edits, missing, plans) =
+                crate::build::compile::ets_resources::rewrite_edits(
+                    &content,
+                    table,
+                    bundle,
+                    package_module,
+                );
+            let content = apply_replacements(&content, &resources_edits);
+            rewrite_stages[5] = resources_edits;
+            // What the resource rewrite wrote, per call site (D11-6c-1).
+            let resource_plans = plans;
+            // The dialog stage is not the last one: a `$r` literal before its sites moves the
+            // text it wrote, and a literal inside a builder's parameters rewrites text inside the
+            // fragment. The plan is completed here — the literals that land inside a fragment are
+            // substituted into the plan's own text, and the offset moves — so the pass builds the
+            // nodes from the plan alone, at the offset the staged file has them at. That is what
+            // keeps the plan sufficient for D11-6c-2, where the staged text is retired.
+            for plan in &mut dialog_plans {
+                let mut inner: Vec<(usize, usize, String)> = Vec::new();
+                for (start, end, text) in &rewrite_stages[5] {
+                    if *start >= plan.final_start
+                        && *end <= plan.final_start + plan.replacement.len()
+                    {
+                        inner.push((
+                            start - plan.final_start,
+                            end - plan.final_start,
+                            text.clone(),
+                        ));
+                    }
+                }
+                if !inner.is_empty() {
+                    plan.replacement = apply_replacements(&plan.replacement, &inner);
+                }
+                plan.final_start = shift_position(&rewrite_stages[5], plan.final_start);
+            }
+            if !missing.is_empty() && Switch::DebugRes.present() {
                 eprintln!("[res] {}: 未解析 {}", dest.display(), missing.len());
             }
-            if crate::build::ets_transform::has_runtime_code(&content) == Some(true) {
-                // The reference erases a module that declares nothing but types: it has no
-                // record in the abc and no source map (`fixtures/import-type-audit`).
+            // D11-6b: the writer is handed the first lowering's AIM unconditionally. The text
+            // transforms the pipeline applied are carried onto the nodes at exactly the spans
+            // they touched: a statement they rewrote is re-read from the rewritten text by the
+            // shared front end, and everything else keeps the first lowering's pass results and
+            // spans. The staged text is still produced for `actual.ts` and the source map; a
+            // file the transforms could not be carried for (the re-read and the lowering's
+            // statement list disagree) falls back to the second lowering, and is counted so the
+            // fallback cannot hide.
+            let second = || crate::build::lower::program_emit::lower_staged_text(&content);
+            let direct: Option<(
+                crate::aim::node::AimFile,
+                Option<crate::aim::backend::abc::writer::SpanMap>,
+            )> = match first_aim {
+                Some((nodes, source, print_stages)) => {
+                    let print_count = print_stages.len();
+                    // The span map needs every text transform the pipeline wrote, in the order
+                    // they ran: a statement the AIM pass did not touch still maps its opened
+                    // offsets through the rewrites that moved the text around it.
+                    let mut stages = print_stages;
+                    for edits in rewrite_stages.iter() {
+                        stages.push(edits.clone());
+                    }
+                    match patch_touched_statements(
+                        nodes,
+                        source.len(),
+                        &lowered,
+                        &content,
+                        &stages,
+                        print_count,
+                    ) {
+                        Some((mut aim, span_map)) => {
+                            // The six rewrites the plan carries are applied to the nodes the
+                            // writer will read, in pipeline order (imports, entry re-root,
+                            // empty-file clause, dynamic import, dialog builder, `$r`): the
+                            // clauses become the nodes the text wrote, so no second lowering sees
+                            // the staged text.
+                            let base = source.len() as u32 + 1;
+                            // The coordinate map from the first lowering's offsets onto the text
+                            // a rewrite ran on: every stage before it, in pipeline order. A
+                            // synthesised node's span is `base + its position in that text`, which
+                            // is where it sits once the stage is applied — the span map's
+                            // content-base rule resolves it.
+                            crate::aim::pass::assembly::settle_imports(&mut aim, &import_plans);
+                            if reroot_entry && !rewrite_stages[1].is_empty() {
+                                crate::aim::pass::assembly::settle_reroot(&mut aim);
+                            }
+                            if !rewrite_stages[2].is_empty() {
+                                crate::aim::pass::assembly::settle_empty_file(
+                                    &mut aim, &content, base,
+                                );
+                            }
+                            if !rewrite_stages[3].is_empty() {
+                                crate::aim::pass::assembly::settle_dynamic_imports(
+                                    &mut aim,
+                                    &|request| package_url(request, packages),
+                                );
+                            }
+                            if !dialog_plans.is_empty() {
+                                let content_of = content_offset_of(&stages, print_count + 4);
+                                crate::aim::pass::assembly::settle_dialog_builders(
+                                    &mut aim,
+                                    &dialog_plans,
+                                    base,
+                                    &content_of,
+                                );
+                            }
+                            if !resource_plans.is_empty() {
+                                let content_of = content_offset_of(&stages, stages.len() - 1);
+                                crate::aim::pass::assembly::settle_resources(
+                                    &mut aim,
+                                    &resource_plans,
+                                    base,
+                                    &content_of,
+                                );
+                            }
+                            Some((aim, Some(span_map)))
+                        }
+                        None => second().map(|aim| (aim, None)),
+                    }
+                }
+                None => second().map(|aim| (aim, None)),
+            };
+            // The reference erases a module that declares nothing but types: it has no record in
+            // the abc and no source map (`fixtures/import-type-audit`). D11-6c-1 asks the tree
+            // when there is one (the same statement families, on the nodes the writer would
+            // read); the text answer remains the fallback for a file without AIM.
+            let has_runtime = match &direct {
+                Some((aim, _)) => crate::aim::pass::assembly::has_runtime_code(aim),
+                None => crate::build::ets_transform::has_runtime_code(&content) != Some(true),
+            };
+            if !has_runtime {
                 continue;
             }
             // A module whose compiled text imports the build-profile record needs that file to
@@ -2298,19 +2484,42 @@ pub fn assemble_packages(
                 emits_js,
                 &project_builders,
             ));
-            if std::env::var("HVOLT_TRACE_WRITE").is_ok()
+            if Switch::TraceWrite.on()
                 && dest.to_string_lossy().contains("breakpoint/BreakPoint.ts")
             {
                 eprintln!("[src] {} bytes={}", f.display(), src.len());
                 let head: String = content.lines().take(3).collect::<Vec<_>>().join(" | ");
                 eprintln!(
-                    "[write] {} kind={} head={}",
+                    "[staged] {} kind={} head={}",
                     dest.display(),
                     if is_component { "component" } else { "plain" },
                     head
                 );
             }
-            std::fs::write(&dest, content).map_err(|e| format!("write {}: {e}", dest.display()))?;
+            // D11-6c-2: no staged text is written. The writer takes the nodes from
+            // `direct_aim`, and `staged_text` is the tree the pruning/package walks read. A
+            // file the first lowering could not settle to AIM is lowered here, once; one that
+            // does not lower either stays out of the program -- the writer would have skipped
+            // it after a failed parse, with or without a file on disk.
+            let lowered_direct = match direct {
+                Some((aim, span_map)) => Some((aim, span_map)),
+                None => crate::build::lower::program_emit::lower_staged_text(&content)
+                    .map(|aim| (aim, None)),
+            };
+            staged_text.insert(dest.clone(), content.clone());
+            project_files.push(dest.clone());
+            if let Some((aim, span_map)) = lowered_direct {
+                direct_aim.insert(
+                    dest.clone(),
+                    crate::build::lower::program_emit::DirectFile {
+                        aim,
+                        // The record's debug source-text column is the staged text; nothing
+                        // parses it again, and a release build records none.
+                        text: debug.then_some(content),
+                        span_map,
+                    },
+                );
+            }
             crate::build::compile::component_index::restore_source(previous_source);
         }
     }
@@ -2323,22 +2532,31 @@ pub fn assemble_packages(
     // is the reference's (`abc_compile::record_name_from_ts` drops the build-mode segment).
     for package in packages_out {
         for module in package.modules {
-            let dir = ts_root
+            let path = ts_root
                 .join(module)
-                .join("build/default/generated/r/default");
-            std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+                .join("build/default/generated/r/default/ResourceTable.ts");
             // An empty module: the merge emits a record for it, and nothing imports it (the
             // resource ids are inlined by the lowering). No export may be declared — the
             // reference's record carries no `ModuleTag: LOCAL_EXPORT` at all, and an exported
             // name is exactly that literal (`fixtures/*/golden/modules.abc` disassembled:
-            // the module's body is `"use strict"` and nothing else).
-            std::fs::write(dir.join("ResourceTable.ts"), "export {};\n")
-                .map_err(|e| format!("write ResourceTable for {module}: {e}"))?;
+            // the module's body is `"use strict"` and nothing else). The node carries exactly
+            // that; the text survives only as the record's debug source-text column.
+            direct_aim.insert(
+                path,
+                crate::build::lower::program_emit::DirectFile {
+                    aim: resource_table_aim(),
+                    text: debug.then(|| RESOURCE_TABLE_TEXT.to_string()),
+                    span_map: None,
+                },
+            );
         }
     }
     // The profile module itself, at the path `rewrite_spec` sends `import … from 'BuildProfile'`
-    // to. It is written after the source pass because only the compiled text says whether a
-    // module reaches it; the compiler picks it up like any other staged record.
+    // to. It is staged after the source pass because only the compiled text says whether a module
+    // reaches it. The profile is the one generated module whose text stays text: its class carries
+    // code (the static field initializers), so the record's debug columns are line positions
+    // inside this text, and hvigor itself compiles the file it writes. The typed base lowers that
+    // one text in memory — no file is written and no second copy is parsed back.
     for (m, needed) in modules.iter().zip(&profile_needed) {
         if !*needed {
             continue;
@@ -2347,10 +2565,6 @@ pub fn assemble_packages(
             .join(m.name)
             .join(&profile_record)
             .with_extension("ts");
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-        }
         let body = render_build_profile(&build_profile_fields(
             bundle,
             bundle_type,
@@ -2362,25 +2576,38 @@ pub fn assemble_packages(
             debug,
             build_version,
         ));
-        std::fs::write(&path, body).map_err(|e| format!("write {}: {e}", path.display()))?;
+        // A generated module is neither half of the source pipeline: it has no `const enum` and
+        // no JavaScript emit, so the flag is cleared rather than left over from the last file.
+        crate::build::lower::aim_stage::note_js_half(false);
+        let aim = crate::build::lower::program_emit::lower_staged_text(&body)
+            .ok_or_else(|| format!("profile module {} does not lower", path.display()))?;
+        direct_aim.insert(
+            path,
+            crate::build::lower::program_emit::DirectFile {
+                aim,
+                text: debug.then_some(body),
+                span_map: None,
+            },
+        );
     }
-    for (module, body) in &barrels {
-        let content = rewrite_relative_imports(
-            body,
+    for (module, rels) in &barrels {
+        let sources = barrel_sources(
+            rels,
             module,
             entry_module,
-            std::path::Path::new("Index.ts"),
             packages,
             &members,
-            &[],
             &profile_record,
         );
         let path = ts_root.join(module).join("Index.ts");
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-        }
-        std::fs::write(&path, content).map_err(|e| format!("write Index: {e}"))?;
+        direct_aim.insert(
+            path,
+            crate::build::lower::program_emit::DirectFile {
+                aim: barrel_aim(&sources),
+                text: debug.then(|| barrel_text(&sources)),
+                span_map: None,
+            },
+        );
     }
     if !any_page {
         // 没有组件页时构建在这里就收口，走不到 `fail_on_types` 的 FAQ 行；参考侧对这条
@@ -2397,16 +2624,17 @@ pub fn assemble_packages(
     // `import { parse } from 'yaml'` through the package's own records. A byte-code HAR
     // has no source to stage; its abc is merged instead.
     // Only the packages the sources actually import are compiled: a declared but unused
-    // dependency would otherwise pull its whole tree into the abc for nothing.
-    let used = used_packages(ts_root, packages)?;
+    // dependency would otherwise pull its whole tree into the abc for nothing. The staged tree
+    // is `staged_text` (D11-6c-2: nothing is written).
+    let used = used_packages(&staged_text, packages)?;
     let mut abc_inputs: Vec<std::path::PathBuf> = Vec::new();
     for package in packages.iter().filter(|p| used.contains(&p.name)) {
         if package.kind == crate::build::deps::npm::Kind::ByteCode {
             abc_inputs.push(crate::build::deps::npm::abc_path(package));
             continue;
         }
-        let wanted = imported_package_paths(ts_root, packages, package)?;
-        if std::env::var("HVOLT_TRACE_PKG").is_ok() {
+        let wanted = imported_package_paths(ts_root, &staged_text, packages, package)?;
+        if Switch::TracePkg.on() {
             eprintln!(
                 "[pkg] {} wanted={} {:?}",
                 package.name,
@@ -2421,11 +2649,22 @@ pub fn assemble_packages(
             &project_builders,
             &kits,
             &wanted,
+            debug,
+            &mut direct_aim,
+            &mut staged_text,
         )?;
     }
+    // Sorted, so the reachability walk visits the tree in the order the disk walk did.
+    project_files.sort();
     // A pruned module leaves no source-map entry either: the map describes what the abc
     // carries, and the reference emits nothing for a module it never loads.
-    let removed: std::collections::BTreeSet<String> = prune_unreached(ts_root, modules)?
+    let pruned = prune_unreached(ts_root, modules, &project_files, &staged_text, &direct_aim)?;
+    // A pruned path leaves the direct map too: the emission treats a direct-only entry as a
+    // staged file, and a record the staging pruned must not come back through its nodes.
+    for path in &pruned {
+        direct_aim.remove(path);
+    }
+    let removed: std::collections::BTreeSet<String> = pruned
         .into_iter()
         .map(|path| {
             path.strip_prefix(ts_root)
@@ -2439,49 +2678,75 @@ pub fn assemble_packages(
         !removed.contains(&format!("{}/{}", entry.module, tail))
     });
 
-    // One merge per package. A package's table only names its own module trees, and its
+    // One abc per package. A package's program only names its own module trees, and its
     // records carry that package's version rule: the package's own module is the one the
     // device addresses without a version.
     let staged_module_names: Vec<String> = modules.iter().map(|m| m.name.to_string()).collect();
     let mut written: Vec<std::path::PathBuf> = Vec::new();
+    // The header generation every package's abc carries: the compile pin's plain level floored
+    // at 26 mapped by `GetVersionByApi` (`bc_version_for_api`, 26 -> 24.0.0.0). The external
+    // compiler computed this itself from the `--target-api-version` hvolt passed; the in-tree
+    // writer takes the same supply directly (`config.rs::compiler_bc_version`).
+    let bc_version = crate::aim::backend::abc::header::Version(
+        crate::support::config::bc_version_for_api(target_api_version, "beta1"),
+    );
     for package in packages_out {
-        let entry_record = modules
-            .iter()
-            .find(|m| m.name == package.entry_module)
-            .map(|m| {
-                let entry = m
-                    .entry_file
-                    .trim_start_matches("./")
-                    .trim_end_matches(".ets");
-                crate::build::compile::abc_compile::module_path(m.name, entry)
-            })
-            .unwrap_or_default();
         let entries: Vec<crate::build::compile::ets_source_map::MapEntry> = map_entries
             .iter()
             .filter(|entry| package.modules.iter().any(|module| module == &entry.module))
             .cloned()
             .collect();
         write_source_maps(package.out_abc, package.entry_module, version, &entries)?;
-        crate::build::compile::abc_compile::merge(
-            &crate::build::compile::abc_compile::MergeInput {
-                ts_root,
-                es2abc,
-                out_abc: package.out_abc,
-                // `gen_merged_abc.js`: `os.cpus().length < 16 ? os.cpus().length : 16`.
-                file_threads: crate::build::compile::abc_compile::default_file_threads(),
-                target_api_version,
-                debug,
-                version,
-                entry_module: package.entry_module,
-                entry_record: Some(entry_record.as_str()),
-                compile_context_info: package.compile_context_info,
-                npm: packages,
-                abc_inputs: &abc_inputs,
-                shared: &shared,
-                staged_modules: &staged_module_names,
-                package_modules: Some(package.modules),
-            },
+        // A byte-code HAR's prebuilt `ets/modules.abc` used to be handed to the external merge
+        // (`--enable-abc-input`). The in-tree writer has no abc-input merge, so such a build is
+        // refused with the reason instead of writing an abc that silently lacks the package's
+        // records; the gap is registered with the X3 retirement report.
+        if !abc_inputs.is_empty() {
+            let list: Vec<String> = abc_inputs
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            return Err(format!(
+                "package {}: {} byte-code HAR abc input(s) cannot be merged by the in-tree \
+                 aim2abc writer (the external es2abc merge is retired by X3): {}",
+                package.entry_module,
+                abc_inputs.len(),
+                list.join(", ")
+            ));
+        }
+        let scope = crate::build::lower::program_emit::Scope {
+            name: package.entry_module,
+            count: packages_out.len(),
+            staged_modules: &staged_module_names,
+            modules: package.modules,
+            // A staged package source's record name is the package's own prefix and version
+            // (`write_files_info`'s package branch); the emission needs the package table for it.
+            packages,
+        };
+        // The package's whole program, written once by the in-tree `aim2abc` writer
+        // (`lower::program_emit`): the staged tree is lowered into AIM and `write_program`
+        // emits the file in one pass.
+        let emission = crate::build::lower::program_emit::emit_package_with(
+            ts_root,
+            &scope,
+            package.out_abc,
+            bc_version,
+            debug,
+            &direct_aim,
         )?;
+        println!(
+            "ABC-WHOLE records={} items={} referenced={} bodies={} skipped={} bytes={} \
+             package={} package_count={} out={}",
+            emission.records,
+            emission.items,
+            emission.referenced,
+            emission.bodies(),
+            emission.skipped,
+            emission.bytes.len(),
+            package.entry_module,
+            scope.count,
+            package.out_abc.display()
+        );
         written.push(package.out_abc.to_path_buf());
     }
     Ok(written)
@@ -2493,7 +2758,9 @@ pub fn assemble_packages(
 /// statement that is not an import must be the string literal `"use shared"`. In the reference
 /// the result reaches `sharedModuleSet`, which `module_mode.js` writes into filesInfo and which
 /// also switches that module's compile type; the emitted code keeps the statement as a leading
-/// directive.
+/// directive. Only the tests below read it now: the record model takes the flag from AIM
+/// (`record::is_shared_module`), and the X3 fallback's filesInfo was its last product caller.
+#[cfg(test)]
 pub(crate) fn is_shared_module(source: &str) -> bool {
     const DIRECTIVE: &str = "use shared";
     let tokens = crate::build::lex::tokenize(source);
@@ -2523,11 +2790,347 @@ pub(crate) fn is_shared_module(source: &str) -> bool {
     false
 }
 
+/// The generated resource-table module's source text -- hvigor's file at
+/// `<module>/build/<mode>/generated/r/<mode>/ResourceTable.ts` is the empty program, and the
+/// record's body is `"use strict"` only. The text survives only as the record's debug source-text
+/// column (`program_emit::DirectFile::text`); nothing writes it and nothing parses it.
+const RESOURCE_TABLE_TEXT: &str = "export {};\n";
+
+/// The AIM of the generated resource-table module: `export {};` and nothing else.
+///
+/// Lowering the same text answers the same node (`ModuleDeclaration::ExportNamed` with no
+/// declaration and no specifiers), which the back end skips as `export-binding`
+/// (`aim/backend/abc/lower.rs`): the record exists, carries no export and no code. Constructing it
+/// here is what removes the write-and-re-parse round trip for the one module every package has.
+fn resource_table_aim() -> crate::aim::node::AimFile {
+    use crate::aim::node::{
+        AimFile, AimSpan, ExportNamedDeclaration, ModuleDeclaration, Statement,
+    };
+    AimFile {
+        directives: Vec::new(),
+        statements: vec![Statement::ModuleDeclaration(
+            ModuleDeclaration::ExportNamed(ExportNamedDeclaration {
+                declaration: None,
+                specifiers: Vec::new(),
+                source: None,
+                type_only: false,
+                span: AimSpan::new(0, RESOURCE_TABLE_TEXT.trim_end().len() as u32),
+            }),
+        )],
+        components: Vec::new(),
+        comments: Vec::new(),
+    }
+}
+
+/// The AIM of a generated barrel module: one `export * from '<url>'` per source file of a member
+/// module that ships no `Index` of its own.
+///
+/// The staged text used to carry exactly these requests; the nodes carry the same ones. A
+/// `ModuleDeclaration::ExportAll` lowers to a star-export entry of the record
+/// (`aim/backend/abc/record.rs`) and no code, so the statement's span never reaches the written
+/// file and the nodes are complete without a position in a text that no longer exists.
+fn barrel_aim(sources: &[String]) -> crate::aim::node::AimFile {
+    use crate::aim::node::{AimFile, AimSpan, ExportAllDeclaration, ModuleDeclaration, Statement};
+    AimFile {
+        directives: Vec::new(),
+        statements: sources
+            .iter()
+            .map(|source| {
+                Statement::ModuleDeclaration(ModuleDeclaration::ExportAll(ExportAllDeclaration {
+                    source: source.clone(),
+                    exported: None,
+                    span: AimSpan::new(0, 0),
+                }))
+            })
+            .collect(),
+        components: Vec::new(),
+        comments: Vec::new(),
+    }
+}
+
+/// The url of each `export * from` a generated barrel carries, in source order.
+///
+/// The request is the one the staged text used to carry; `rewrite_spec` answers the url the
+/// runtime resolves it through, exactly as the import rewrite did.
+fn barrel_sources(
+    rels: &[String],
+    module: &str,
+    entry_module: &str,
+    packages: &[crate::build::deps::npm::Package],
+    members: &[String],
+    profile_record: &str,
+) -> Vec<String> {
+    let version = crate::build::compile::abc_compile::record_version(module, entry_module);
+    let mut sources: Vec<String> = Vec::with_capacity(rels.len());
+    for rel in rels {
+        let request = format!("./{rel}");
+        let source = rewrite_spec(
+            &request,
+            std::path::Path::new(""),
+            module,
+            version,
+            packages,
+            members,
+            entry_module,
+            profile_record,
+        )
+        .unwrap_or_else(|| request.clone());
+        sources.push(source);
+    }
+    sources
+}
+
+/// The barrel's source text as a debug build records it: the lines the staging used to write,
+/// rendered from the same nodes so that nothing parses them back.
+fn barrel_text(sources: &[String]) -> String {
+    let mut out = String::new();
+    for source in sources {
+        out.push_str(&format!("export * from '{source}';\n"));
+    }
+    out
+}
+
+/// Carry every text transform the pipeline applied onto the first lowering's nodes (D11-6b).
+///
+/// The print's own text transforms (`aim_stage::print_aim_with_edits`) still rewrite the text,
+/// and their rules run on it: a top-level statement such a transform touched is replaced by the
+/// shared front end's reading of the **rewritten** text at that statement, so the rewritten
+/// semantics live in the nodes the writer consumes; an untouched statement keeps the first
+/// lowering's nodes (and its pass results). From D11-6c-1b the six assembly rewrites are not
+/// handled here at all: the AIM pass carries them (`aim::pass::assembly`).
+///
+/// The rewritten reading is lowered with a filler prefix of `opened.len() + 1` bytes: the front
+/// end reports every span as `base + staged offset`, which is how the writer tells a node re-read
+/// from the staged text apart from one the first lowering produced (its offsets are all below the
+/// base). [`crate::aim::backend::abc::writer::SpanMap`] carries both rules.
+///
+/// `None` when the carry cannot be done faithfully: the re-read text's top-level statement list
+/// disagrees with the lowering's, or some statement is left unaccounted for. The caller then
+/// falls back to the second lowering rather than hand the writer a half-patched program.
+fn patch_touched_statements(
+    mut file: crate::aim::node::AimFile,
+    opened_len: usize,
+    lowered: &str,
+    content: &str,
+    stages: &[Vec<(usize, usize, String)>],
+    print_stages: usize,
+) -> Option<(
+    crate::aim::node::AimFile,
+    crate::aim::backend::abc::writer::SpanMap,
+)> {
+    let base = opened_len as u32 + 1;
+    if stages.iter().all(|stage| stage.is_empty()) {
+        // No transform ran: the nodes are the text, and the spans already are its offsets.
+        return Some((file, crate::aim::backend::abc::writer::SpanMap::new()));
+    }
+    let mut span_map = crate::aim::backend::abc::writer::SpanMap::new().with_content_base(base);
+    for stage in stages {
+        span_map = span_map.with_stage(stage);
+    }
+    // The lowering's own statement list, for the index alignment with the AIM's.
+    let lowered_spans = top_level_statement_spans(lowered)?;
+    if lowered_spans.len() != file.statements.len() {
+        return None;
+    }
+    // The rewritten text's reading, with every span shifted past the first lowering's range.
+    let mut synthetic = String::with_capacity(base as usize + content.len());
+    synthetic.push_str(&" ".repeat(base as usize));
+    synthetic.push_str(content);
+    let content_spans = top_level_statement_spans(&synthetic)?;
+    let rewritten = crate::build::lower::staged_text::lower(&synthetic)?;
+    if rewritten.statements.len() != content_spans.len() {
+        return None;
+    }
+    let base_usize = base as usize;
+    let content_spans: Vec<(usize, usize)> = content_spans
+        .iter()
+        .map(|(start, end)| (start - base_usize, end - base_usize))
+        .collect();
+    // Only the print's own text transforms re-read a statement (D11-6c-1b): the six assembly
+    // rewrites are carried by the AIM pass (`aim::pass::assembly`), which keeps every statement
+    // the first lowering read. Every stage still feeds the span map above, because an untouched
+    // statement's opened offsets must map through *all* the text the pipeline wrote.
+    let lowered_touched = touched_ranges(stages, 0, print_stages);
+    let mut rebuilt: Vec<crate::aim::node::Statement> = Vec::with_capacity(file.statements.len());
+    let mut cursor = 0usize;
+    for (index, statement) in file.statements.drain(..).enumerate() {
+        let (lowered_start, lowered_end) = lowered_spans[index];
+        let touched_by_print = lowered_touched
+            .iter()
+            .any(|(start, end)| intersects(*start, *end, lowered_start, lowered_end));
+        let (mut content_start, mut content_end) = (lowered_start, lowered_end);
+        for stage in &stages[print_stages..] {
+            content_start = shift_position(stage, content_start);
+            content_end = shift_position(stage, content_end);
+        }
+        // A statement that starts after the cursor means the two readings agree on order.
+        if cursor < content_spans.len() && content_spans[cursor].0 < content_start {
+            return None;
+        }
+        if touched_by_print {
+            while cursor < content_spans.len() && content_spans[cursor].0 < content_end {
+                rebuilt.push(rewritten.statements[cursor].clone());
+                cursor += 1;
+            }
+        } else {
+            rebuilt.push(statement);
+            while cursor < content_spans.len() && content_spans[cursor].0 < content_end {
+                cursor += 1;
+            }
+        }
+    }
+    if cursor != content_spans.len() {
+        return None;
+    }
+    file.statements = rebuilt;
+    Some((file, span_map))
+}
+
+/// The top-level statements of a TS text, as source ranges (`oxc`'s reading: declarations,
+/// imports and exports, no directive prologue).
+fn top_level_statement_spans(text: &str) -> Option<Vec<(usize, usize)>> {
+    use oxc_span::GetSpan;
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, text, oxc_span::SourceType::ts()).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return None;
+    }
+    Some(
+        parsed
+            .program
+            .body
+            .iter()
+            .map(|statement| {
+                let span = statement.span();
+                (span.start as usize, span.end as usize)
+            })
+            .collect(),
+    )
+}
+
+/// The ranges one transform's edits land on, shifted through the transforms after it: the text
+/// from stage `from` to stage `to` is the domain the ranges are measured in.
+fn touched_ranges(
+    stages: &[Vec<(usize, usize, String)>],
+    from: usize,
+    to: usize,
+) -> Vec<(usize, usize)> {
+    let to = to.min(stages.len());
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for index in from..to {
+        let mut edits = stages[index].clone();
+        edits.sort_by_key(|(start, _, _)| *start);
+        let mut delta: i64 = 0;
+        for (start, end, replacement) in &edits {
+            let mut at = (*start as i64 + delta) as usize;
+            for later in &stages[index + 1..to] {
+                at = shift_position(later, at);
+            }
+            out.push((at, at + replacement.len()));
+            delta += replacement.len() as i64 - (*end as i64 - *start as i64);
+        }
+    }
+    out
+}
+
+/// A position in the first lowering's coordinates, as a position in the text a rewrite ran on:
+/// every stage before it, in pipeline order.
+///
+/// `before` is an index into `stages` (the print's own transforms first, then the six assembly
+/// rewrites in pipeline order), so a pass measuring on the text its stage produced composes
+/// exactly the transforms that ran before it.
+fn content_offset_of(
+    stages: &[Vec<(usize, usize, String)>],
+    before: usize,
+) -> impl Fn(u32) -> u32 + '_ {
+    move |offset: u32| -> u32 {
+        let mut at = offset as usize;
+        for stage in &stages[..before] {
+            at = shift_position(stage, at);
+        }
+        at as u32
+    }
+}
+
+/// One position through one transform. A position inside a replaced range keeps its relative
+/// offset, clamped into the replacement (the same rule
+/// [`crate::aim::backend::abc::writer::SpanMap`] applies to a substituted literal's own nodes).
+fn shift_position(edits: &[(usize, usize, String)], at: usize) -> usize {
+    let mut edits: Vec<&(usize, usize, String)> = edits.iter().collect();
+    edits.sort_by_key(|(start, _, _)| *start);
+    let mut delta: i64 = 0;
+    for (start, end, replacement) in edits {
+        if *end <= at {
+            delta += replacement.len() as i64 - (*end as i64 - *start as i64);
+        } else if *start >= at {
+            break;
+        } else {
+            return (*start as i64 + delta + (at - start).min(replacement.len()) as i64) as usize;
+        }
+    }
+    (at as i64 + delta) as usize
+}
+
+fn intersects(left_start: usize, left_end: usize, right_start: usize, right_end: usize) -> bool {
+    left_start <= right_end && right_start <= left_end
+}
+
+/// The requests a staged file's nodes name: the edges its text used to carry.
+///
+/// Read off AIM because the staging hands the writer nodes, not text. The value-request rule of
+/// the text walk applies (`ets_transform::value_requests`, whose `specifiers_in` is the shape
+/// this mirrors): an import names its module; a `export { a } [from 'm']` names a module only
+/// when it carries a source (a re-export) and is not spelled `export type`; a local
+/// `export { a }` names nothing; `export * [as ns] from 'm'` names its module. A type-only
+/// clause names nothing the program loads.
+///
+/// The re-export arm is not optional: `export { run } from './mid'` is the only statement in the
+/// file that names `mid`, and missing it pruned `mid` out of the staged tree (import-reexport
+/// regression after the direct-AIM change, fixed in task-256).
+fn direct_requests(aim: &crate::aim::node::AimFile) -> Vec<String> {
+    use crate::aim::node::{ModuleDeclaration, Statement};
+    let mut out = Vec::new();
+    for statement in &aim.statements {
+        let Statement::ModuleDeclaration(module) = statement else {
+            continue;
+        };
+        match module {
+            ModuleDeclaration::ExportAll(export) => out.push(export.source.clone()),
+            ModuleDeclaration::ExportNamed(export) => {
+                // `source: None` is a local `export { a }`: no module is named. A `source:
+                // Some('m')` re-export loads `m` unless the clause is `export type`.
+                if let Some(source) = &export.source {
+                    if !export.type_only {
+                        out.push(source.clone());
+                    }
+                }
+            }
+            // A clause whose bindings are all type-only loads nothing: the reference builds them
+            // as type aliases and the record's request array never names the module
+            // (`parser/sourceTextModuleRecord.cpp:175-201`). The fact is per specifier
+            // (`ImportSpecifier::value_used`), the same one the module record reads, so the prune
+            // edge and the record cannot disagree (`D11-5-IMPORTS.md` §5.4).
+            ModuleDeclaration::Import(import)
+                if !import.is_type_only && import.runtime_referenced =>
+            {
+                out.push(import.source.clone())
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Rewrite relative import specifiers to the record names the merged abc addresses them
 /// by: `./ClashViewModel` from `<module>/EntryAbility.ts` becomes the normalized url
 /// `@normalized:N&&&<module>/ClashViewModel&`.
+///
+/// The production barrel builds its nodes directly ([`barrel_aim`]) and the staged sources are
+/// rewritten one request at a time, so this whole-text form has no production caller left. It
+/// stays as the reference the request rule is pinned by (`tests`).
 // The import-rewrite parameters are all distinct pieces of module context; grouping them
 // into a struct would only move the list.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn rewrite_relative_imports(
     content: &str,
@@ -2648,7 +3251,33 @@ fn source_coordinate(root: &str, rel: &std::path::Path) -> String {
 /// (measured 2026-11-06: `fixtures/link-call-site` golden). Either form builds its params the
 /// way a `build()` call site does, so a `@Link` member is handed the parent's observed
 /// property rather than its value.
+#[cfg(test)]
 fn rewrite_dialog_builders(content: &str, source: &str) -> String {
+    match rewrite_dialog_builders_edits(content, source) {
+        Some((edits, _plans)) => apply_replacements(content, &edits),
+        None => content.to_string(),
+    }
+}
+
+/// What the dialog stage hands the assembly: the edits the staged text gets and the plans the AIM
+/// pass applies. Two lists rather than one because the two readers are at different boundaries —
+/// the text is still produced for `actual.ts`, and the pass builds the nodes the writer reads.
+type DialogStage = (
+    Vec<(usize, usize, String)>,
+    Vec<crate::aim::pass::assembly::DialogPlan>,
+);
+
+/// [`rewrite_dialog_builders`]'s edits and plans, in `content` coordinates, or `None` when the
+/// module does not parse (the caller then keeps the content and falls back to the second
+/// lowering).
+///
+/// The edits are what the staged text gets; the plans
+/// (`aim::pass::assembly::DialogPlan`) are the same decisions as data, so the AIM pass builds the
+/// nodes the writer reads and the staged text is not re-read (D11-6c-1b). `final_start` is where
+/// each replacement lands in the rewritten text: an earlier replacement of a different length
+/// moves it.
+fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogStage> {
+    use crate::aim::pass::assembly::{DialogPlan, DialogPlanKind};
     // `builder: SomeComponent({…})` builds a component, so it becomes a construction. The site
     // is read from the tree: an `ObjectProperty` whose key is `builder` and whose value calls a
     // registered component, so a `builder:` inside a string or a comment is not a candidate.
@@ -2656,7 +3285,7 @@ fn rewrite_dialog_builders(content: &str, source: &str) -> String {
         if crate::build::ets_transform::parse_diagnostics_enabled() {
             eprintln!("dialog builder rewrite skipped: the module does not parse");
         }
-        return content.to_string();
+        return None;
     };
     let controllers = dialog_controllers(content);
     let page = crate::build::ets_compile::source_page().unwrap_or_default();
@@ -2668,7 +3297,7 @@ fn rewrite_dialog_builders(content: &str, source: &str) -> String {
     // round when the source writes the shape fewer times.
     let mut source_calls: std::collections::HashMap<String, (Vec<(usize, usize)>, usize)> =
         std::collections::HashMap::new();
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut plans: Vec<DialogPlan> = Vec::new();
     let mut owner_written: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     for site in sites {
         let Some(meta) = crate::build::compile::component_index::meta_of(&site.component) else {
@@ -2694,28 +3323,44 @@ fn rewrite_dialog_builders(content: &str, source: &str) -> String {
         let Some(controller) = controller else {
             // A builder argument outside a dialog controller still names a view the runtime
             // constructs; the shape there stays the inline construction.
-            edits.push((
-                site.start,
-                site.end,
-                format!(
+            plans.push(DialogPlan {
+                kind: DialogPlanKind::Construction,
+                anchor: site.start,
+                start: site.start,
+                end: site.end,
+                final_start: site.start,
+                replacement: format!(
                     "new {}(this, {params}, undefined, -1, () => {{}}, {{}})",
                     site.component
                 ),
-            ));
+                component: site.component.clone(),
+            });
             continue;
         };
         // The controller carries its owner as the second argument. A controller already given
         // an owner is left alone.
         if !controller.has_owner {
-            edits.push((controller.close, controller.close, ", this".to_string()));
+            plans.push(DialogPlan {
+                kind: DialogPlanKind::ControllerOwner,
+                anchor: controller.start,
+                start: controller.close,
+                end: controller.close,
+                final_start: controller.close,
+                replacement: ", this".to_string(),
+                component: String::new(),
+            });
             owner_written.insert(controller.close);
         }
         if !meta.is_dialog {
-            edits.push((
-                site.start,
-                site.end,
-                format!("{}({params})", site.component),
-            ));
+            plans.push(DialogPlan {
+                kind: DialogPlanKind::ComponentCall,
+                anchor: site.start,
+                start: site.start,
+                end: site.end,
+                final_start: site.start,
+                replacement: format!("{}({params})", site.component),
+                component: site.component.clone(),
+            });
             continue;
         }
         // The dialog's own controller field is the one `setController` assigns.
@@ -2738,10 +3383,13 @@ fn rewrite_dialog_builders(content: &str, source: &str) -> String {
                 position
             }
         };
-        edits.push((
-            site.start,
-            site.end,
-            crate::build::stage::process_ui_syntax::custom_dialog_builder(
+        plans.push(DialogPlan {
+            kind: DialogPlanKind::DialogBuilder,
+            anchor: site.start,
+            start: site.start,
+            end: site.end,
+            final_start: site.start,
+            replacement: crate::build::stage::process_ui_syntax::custom_dialog_builder(
                 &site.component,
                 &params,
                 crate::build::stage::process_ui_syntax::ControllerOwner {
@@ -2758,7 +3406,8 @@ fn rewrite_dialog_builders(content: &str, source: &str) -> String {
                 // reproduces that depth — not the source line's indent.
                 "            ",
             ),
-        ));
+            component: site.component.clone(),
+        });
     }
     // The owner argument is not a property of the builder: the reference appends it to every
     // `new CustomDialogController({ … })` written with its single object literal
@@ -2774,9 +3423,30 @@ fn rewrite_dialog_builders(content: &str, source: &str) -> String {
         {
             continue;
         }
-        edits.push((controller.close, controller.close, ", this".to_string()));
+        plans.push(DialogPlan {
+            kind: DialogPlanKind::ControllerOwner,
+            anchor: controller.start,
+            start: controller.close,
+            end: controller.close,
+            final_start: controller.close,
+            replacement: ", this".to_string(),
+            component: String::new(),
+        });
     }
-    apply_replacements(content, &edits)
+    // The text this stage writes is these replacements applied in offset order
+    // (`apply_replacements` sorts by start), so the position each one lands at is its own start
+    // plus every earlier replacement's length change.
+    plans.sort_by_key(|plan| plan.start);
+    let mut delta: i64 = 0;
+    for plan in &mut plans {
+        plan.final_start = (plan.start as i64 + delta).max(0) as usize;
+        delta += plan.replacement.len() as i64 - (plan.end as i64 - plan.start as i64);
+    }
+    let edits: Vec<(usize, usize, String)> = plans
+        .iter()
+        .map(|plan| (plan.start, plan.end, plan.replacement.clone()))
+        .collect();
+    Some((edits, plans))
 }
 
 /// One `new CustomDialogController(…)` construction in a module.
@@ -2979,15 +3649,17 @@ fn next_without_separators(tokens: &[crate::build::lex::Token<'_>], from: usize)
     at
 }
 /// The packages the staged sources import, by `[dependencies]` key.
+///
+/// The staged tree is `staged_text` from D11-6c-2 on: no `.ts` file is written, so the scan
+/// reads the same texts from memory. The second half still reads the packages' **source**
+/// trees off the disk -- those are inputs, not staged outputs.
 fn used_packages(
-    ts_root: &Path,
+    staged: &std::collections::BTreeMap<std::path::PathBuf, String>,
     packages: &[crate::build::deps::npm::Package],
 ) -> Result<std::collections::BTreeSet<String>, String> {
-    let mut files: Vec<std::path::PathBuf> = Vec::new();
-    collect_staged(ts_root, &mut files)?;
     let mut used = std::collections::BTreeSet::new();
-    for file in &files {
-        mark_imported(file, packages, &mut used);
+    for text in staged.values() {
+        mark_imported_text(text, packages, &mut used);
     }
     // A package may import another (`@tencentcloud/cos` imports `@tencentcloud/foundation`
     // without naming it in its own `oh-package.json5`). The project's sources never mention that
@@ -3033,6 +3705,15 @@ fn mark_imported(
     let Ok(text) = std::fs::read_to_string(file) else {
         return false;
     };
+    mark_imported_text(&text, packages, used)
+}
+
+/// [`mark_imported`] on text already in hand: the staged tree is in memory from D11-6c-2 on.
+fn mark_imported_text(
+    text: &str,
+    packages: &[crate::build::deps::npm::Package],
+    used: &mut std::collections::BTreeSet<String>,
+) -> bool {
     let mut grew = false;
     for package in packages {
         let marker = format!("N&&&{}/", package.alias);
@@ -3056,6 +3737,118 @@ fn collect_staged(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), S
         }
     }
     Ok(())
+}
+
+/// The project's `const enum` tables, read off **AIM**.
+///
+/// P4 (`aim::pass::const_enum`) needs two things a text scan cannot give it: the value P3
+/// settled on each node, and the member set the nodes actually carry. So the candidates are
+/// lowered here, before the staging loop, and their `EnumDeclaration`s are collected into the
+/// table the loop's lowerings publish (`enum_init::set_const_enums`).
+///
+/// **Why before the loop**: the release back into the staged text happens inside the loop
+/// (`aim_stage::settled_text`), and the source map is computed from that text in the same pass, so
+/// the table has to be complete before the first file is printed. **Why candidates**: a file whose
+/// source does not spell `enum` cannot declare a `const enum`; the filter is a conservative
+/// superset (it also matches `enumerate`, `enumeration`, …), so no declaration is dropped by it —
+/// the rule itself still comes from the nodes. A candidate is lowered twice (here and in the
+/// loop); the alternative — holding every file's AIM until the loop ends — is the D11-6 shape and
+/// was ruled out of this batch's scope.
+///
+/// The routes are the loop's own (`source_coordinate` / `source_key` / the `TranspileOptions`
+/// it passes), because a transpile answers from that state; the component index and the card-page
+/// table are already published above.
+///
+/// A file the reference emits as JavaScript contributes nothing: `js_half` erases its `const
+/// enum` declaration before the lowering, so the nodes no longer carry it. The retired text scan
+/// did see it; the corpus has no `@ts-nocheck`/`@keepTs` file that also declares a `const enum`
+/// (measured, `D11-3-CONST-ENUM.md` §5), and P5 owns that branch.
+fn project_const_enums_from_aim(
+    staged: &[(&StageModule<'_>, Vec<std::path::PathBuf>, StagingPaths)],
+    bundle: &str,
+    kit_configs_dir: &[std::path::PathBuf],
+    project_builders: &[String],
+) -> Vec<crate::build::lower::enum_init::ConstEnumTable> {
+    let mut lowered: Vec<(crate::aim::node::AimFile, String)> = Vec::new();
+    for (m, files, staged_at) in staged {
+        let ets_dir = m.dir;
+        // `projectConfig.cardObj`, exactly as the staging loop publishes it: the transpile's card
+        // gate reads this table, and a candidate has to be lowered under the state it will meet
+        // in the loop.
+        match crate::build::deps::routes::module_config(m.dir) {
+            Ok(config) => publish_card_pages(m.dir, &config.module.forms),
+            Err(_) => publish_card_pages(m.dir, &[]),
+        }
+        for f in files {
+            let Ok(source) = std::fs::read_to_string(f) else {
+                continue;
+            };
+            // The `.visual` splice the loop applies, so the candidate is the source the loop
+            // lowers, not the one on disk beside it.
+            let src = visual_pass(f, ets_dir, &source);
+            if !src.contains("enum") {
+                continue;
+            }
+            let Ok(source_rel) = f.strip_prefix(ets_dir) else {
+                continue;
+            };
+            let rel = staged_at
+                .get(f)
+                .map(|path| path.as_path())
+                .unwrap_or(source_rel);
+            let page = rel.with_extension("").to_string_lossy().replace('\\', "/");
+            let opts = TranspileOptions {
+                kit_config_dirs: kit_configs_dir,
+                project_builders,
+                route: if bundle.is_empty() || m.name.is_empty() {
+                    None
+                } else {
+                    Some(crate::build::lower::ets_transpile::RouteInfo {
+                        bundle,
+                        module: m.name,
+                        page: &page,
+                        compile_har: m.compile_har,
+                    })
+                },
+            };
+            crate::build::ets_compile::set_source_page(&source_coordinate(
+                &format!("{}/src/main/ets", m.name),
+                rel,
+            ));
+            let previous_source = crate::build::compile::component_index::current_source();
+            crate::build::compile::component_index::set_current_source(
+                m.name,
+                &source_key(source_rel),
+            );
+            let transpiled = crate::build::lower::ets_transpile::transpile(&src, &opts);
+            crate::build::compile::component_index::restore_source(previous_source);
+            let Ok(transpiled) = transpiled else {
+                // A file that does not transpile does not build either; the loop reports it.
+                continue;
+            };
+            let (nodes, text) = match transpiled {
+                crate::build::lower::ets_transpile::Transpiled::Aim { nodes, source } => {
+                    (nodes, source)
+                }
+                // The text currency (the rollback path) or a lowering refusal: the nodes are
+                // asked for directly, because the table is a fact about the source, not about
+                // which currency the build asked for.
+                crate::build::lower::ets_transpile::Transpiled::Text(text) => {
+                    let facts = crate::build::ets::sendable::SendableFacts::default();
+                    let Ok(nodes) = crate::build::lower::aim_stage::aim_file(&text, &facts) else {
+                        continue;
+                    };
+                    (nodes, text)
+                }
+            };
+            lowered.push((nodes, text));
+        }
+    }
+    let mut files: Vec<(&mut crate::aim::node::AimFile, &str)> = lowered
+        .iter_mut()
+        .map(|(file, text)| (file, text.as_str()))
+        .collect();
+    crate::aim::pass::const_enum::collect(files.drain(..))
 }
 
 /// Whether a module's source declares `name` as a type (`interface` or `type`).
@@ -3635,7 +4428,7 @@ fn source_closure(
             .unwrap_or_else(|| Path::new(""));
         for request in crate::build::ets_transform::value_requests(&text) {
             let Some(next) = resolve_source(root, from, &request) else {
-                if std::env::var("HVOLT_TRACE_MISS").is_ok() {
+                if Switch::TraceMiss.on() {
                     eprintln!("[closure-miss] from={:?} req={:?}", from, request);
                 }
                 continue;
@@ -3844,32 +4637,26 @@ fn package_entry_path(package: &crate::build::deps::npm::Package) -> Option<Stri
     Some(stem(declared.trim_start_matches("./")))
 }
 
-/// Copy one package's sources into the staging tree, rewriting each file's imports the way
-/// the device resolves them.
 /// The package-internal files the module imports, spelled as paths relative to the package's
 /// source root without an extension (`settings/SettingsCommonOp`). A bare package import names
 /// the entry and is recorded as the empty string.
 fn imported_package_paths(
     ts_root: &Path,
+    staged: &std::collections::BTreeMap<std::path::PathBuf, String>,
     packages: &[crate::build::deps::npm::Package],
     package: &crate::build::deps::npm::Package,
 ) -> Result<std::collections::BTreeSet<String>, String> {
-    let mut files: Vec<std::path::PathBuf> = Vec::new();
-    collect_staged(ts_root, &mut files)?;
     let mut out = std::collections::BTreeSet::new();
-    for file in &files {
+    for (file, text) in staged {
         // Package sources are staged under `<root>/<package alias>/…`; their own imports are
         // collected by the closure walk, not here.
         if file.starts_with(ts_root.join(package.staging_dir())) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        for request in crate::build::ets_transform::module_requests(&text)
+        for request in crate::build::ets_transform::module_requests(text)
             .into_iter()
             .chain(
-                crate::build::deps::npm::dynamic_requests(&text)
+                crate::build::deps::npm::dynamic_requests(text)
                     .into_iter()
                     .map(|request| request.request),
             )
@@ -3941,6 +4728,10 @@ fn package_closure(
     Ok(seen)
 }
 
+// The package, its staging root, the two tables it resolves against, the reachable set, the
+// build mode and the two in-memory maps it fills: every argument is a distinct piece of build
+// state, and grouping them into a struct would only move the list.
+#[allow(clippy::too_many_arguments)]
 fn stage_package(
     package: &crate::build::deps::npm::Package,
     ts_root: &Path,
@@ -3951,6 +4742,12 @@ fn stage_package(
         std::collections::BTreeMap<String, crate::build::stage::process_import::KitEntry>,
     >,
     wanted: &std::collections::BTreeSet<String>,
+    debug: bool,
+    direct_aim: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        crate::build::lower::program_emit::DirectFile,
+    >,
+    staged_text: &mut std::collections::BTreeMap<std::path::PathBuf, String>,
 ) -> Result<(), String> {
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     collect_package_sources(&package.source_root, &mut files)?;
@@ -4018,10 +4815,6 @@ fn stage_package(
         // The compiler only recognises `.ts`/`.js` inputs; an `.ets` source is TypeScript
         // once its component syntax is expanded, so it is staged under that extension.
         let dest = target_root.join(rel).with_extension("ts");
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-        }
         // A package source is not a page of this project and has no route to name it, so the
         // staging loop is the only place its coordinate can be set: the reference reads the
         // file's own path there too (`path.relative(cwd, resourceFileName)`), which is the
@@ -4048,11 +4841,13 @@ fn stage_package(
             let live = drop_live_comment_lines(&src);
             crate::build::lower::ets_transpile::transpile(&live, &opts)
                 .map_err(|e| format!("{}: {e}", file.display()))?
+                .text()
         } else {
             // No component: a plain module that may still declare `@Builder` functions,
             // which carry component child blocks and need the same masking.
-            crate::build::lower::ets_plain::lower(&src, kits)
+            crate::build::lower::ets_plain::lower_to_aim(&src, kits)
                 .map_err(|e| format!("{}: {e}", file.display()))?
+                .text()
         };
         // A package source is erased the same way a module source is: an import that only
         // carries types becomes `import type` (the compiler then drops it), and a mixed
@@ -4080,7 +4875,19 @@ fn stage_package(
         )
         .unwrap_or(content);
         let content = rewrite_package_imports(&content, package, rel);
-        std::fs::write(&dest, content).map_err(|e| format!("write {}: {e}", dest.display()))?;
+        // D11-6c-2: the staged package source is kept in memory. The writer takes the nodes it
+        // would have lowered from the file; the text is what the later package walks read.
+        if let Some(aim) = crate::build::lower::program_emit::lower_staged_text(&content) {
+            direct_aim.insert(
+                dest.clone(),
+                crate::build::lower::program_emit::DirectFile {
+                    aim,
+                    text: debug.then(|| content.clone()),
+                    span_map: None,
+                },
+            );
+        }
+        staged_text.insert(dest, content);
         crate::build::compile::component_index::restore_source(previous_source);
     }
     Ok(())
@@ -4423,10 +5230,12 @@ fn split_package_type_imports(
 /// The reference does the same (`import("@normalized:N&&&@cxy/sandboxfinder/Index&1.0.5")`,
 /// measured on clashbox, 2026-11-06). A bare package name in the abc names no record, so a
 /// dynamic load would fail even though the package was compiled into the same abc.
-fn rewrite_dynamic_package_imports(
+/// [`rewrite_dynamic_package_imports`]'s edits, in `content` coordinates (D11-6b's staging
+/// carries them into the AIM it hands the writer).
+fn rewrite_dynamic_package_imports_edits(
     content: &str,
     packages: &[crate::build::deps::npm::Package],
-) -> String {
+) -> Vec<(usize, usize, String)> {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for request in crate::build::deps::npm::dynamic_requests(content) {
         let Some(url) = package_url(&request.request, packages) else {
@@ -4435,7 +5244,7 @@ fn rewrite_dynamic_package_imports(
         let quote = &content[request.start..request.start + 1];
         edits.push((request.start, request.end, format!("{quote}{url}{quote}")));
     }
-    apply_replacements(content, &edits)
+    edits
 }
 
 /// Whether `target` names a directory whose `index` file is the real module.
@@ -4664,38 +5473,6 @@ fn imports_build_profile(content: &str, profile_record: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::rewrite_relative_imports;
-
-    /// The launcher's directory name depends on the host the SDK was unpacked for. A macOS
-    /// SDK carries `build-mac`, a Linux one carries plain `build`; a resolver that assumes
-    /// `build-mac` makes every Linux release build fail at `es2abc not found`.
-    #[test]
-    #[cfg(not(feature = "ohos"))]
-    fn es2abc_resolves_under_each_host_layout() {
-        for sub in ["build-win", "build-mac", "build"] {
-            let dir =
-                std::env::temp_dir().join(format!("hvolt-es2abc-{sub}-{}", std::process::id()));
-            let bin = dir.join(sub).join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            let name = crate::support::platform::exe_names("es2abc")[0].clone();
-            let exe = bin.join(&name);
-            std::fs::write(&exe, b"stub").unwrap();
-
-            let found = super::es2abc_under(&dir).expect("layout resolves");
-            assert_eq!(found, exe, "layout {sub}");
-
-            std::fs::remove_dir_all(&dir).unwrap();
-        }
-    }
-
-    /// An SDK with no launcher reports the path it searched instead of a bare "not found".
-    #[test]
-    #[cfg(not(feature = "ohos"))]
-    fn es2abc_absent_reports_the_probed_root() {
-        let dir = std::env::temp_dir().join(format!("hvolt-es2abc-empty-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(super::es2abc_under(&dir).is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 
     /// The record the reference package carries for clashbox's entry product.
     const TEST_PROFILE_RECORD: &str = "build/default/generated/profile/default/BuildProfile";
@@ -5132,10 +5909,11 @@ mod tests {
             kind: crate::build::deps::npm::Kind::Arkts,
         };
         let out = std::env::temp_dir().join(format!("hvolt-package-page-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).expect("create the staging tree");
+        // D11-6c-2: the package staging stays in memory; nothing is created under `out`.
         // The coordinate the page before this file left behind.
         crate::build::ets_compile::set_source_page("xb_components/src/main/ets/view/Xb_Studio.ets");
+        let mut direct = std::collections::BTreeMap::new();
+        let mut staged_text = std::collections::BTreeMap::new();
         super::stage_package(
             &package,
             &out,
@@ -5143,6 +5921,9 @@ mod tests {
             &[],
             &Default::default(),
             &Default::default(),
+            true,
+            &mut direct,
+            &mut staged_text,
         )
         .expect("stage the package");
         let coordinate =
@@ -5152,7 +5933,8 @@ mod tests {
             Some(coordinate)
         );
         // The route object the file emits reads the same coordinate back.
-        let staged = std::fs::read_to_string(out.join(package.staging_dir()).join("Nav.ts"))
+        let staged = staged_text
+            .get(&out.join(package.staging_dir()).join("Nav.ts"))
             .expect("the staged source");
         assert!(staged.contains("pagePath:"), "{staged}");
         assert!(
@@ -5177,6 +5959,29 @@ mod tests {
             "{out}"
         );
         assert_eq!(out.matches(", this)").count(), 1, "{out}");
+    }
+
+    /// Every plan's `final_start` is where the replacement really sits in the rewritten text.
+    ///
+    /// The AIM pass anchors the nodes it builds at that offset (`aim::pass::assembly::
+    /// settle_dialog_builders`), and a wrong one is a wrong line and column in the abc — the same
+    /// failure class D11-6c-1 hit on the `$r` side, where the offset had to account for every
+    /// earlier replacement of a different length.
+    #[test]
+    fn a_dialog_plan_lands_where_the_rewrite_puts_it() {
+        let content = "class P extends PUV2ViewBase {\n    aboutToAppear() {\n        this.a = new CustomDialogController({\n            builder: this.PickerDialog,\n            autoCancel: false\n        });\n        this.b = new CustomDialogController({\n            builder: this.OtherDialog\n        });\n    }\n}\n";
+        let (edits, plans) =
+            super::rewrite_dialog_builders_edits(content, content).expect("the probe parses");
+        let rewritten = super::apply_replacements(content, &edits);
+        assert_eq!(plans.len(), 2, "{plans:?}");
+        for plan in &plans {
+            assert_eq!(
+                &rewritten[plan.final_start..plan.final_start + plan.replacement.len()],
+                plan.replacement.as_str(),
+                "plan {:?}",
+                plan.kind
+            );
+        }
     }
     /// A module's widget definitions become its card pages, keyed the way the checker names a
     /// file, and only when the `.ets` exists and the form is ArkTS.
@@ -5492,18 +6297,35 @@ fn source_map_entry(
 /// the lowering erased is gone from the file. So the roots are the module's compile roots, its
 /// pages and the generated modules hvolt stages itself; the edges are the staged requests; and a
 /// module tree file no walk reaches is deleted before the merge names it.
+///
+/// From D11-6c-2 on the tree is in memory (`project_files` are the module trees' staged paths,
+/// `staged` their texts): an unreached file is reported and the caller drops it from the direct
+/// map and the source map, with no file to delete.
 fn prune_unreached(
     ts_root: &std::path::Path,
     modules: &[StageModule<'_>],
+    project_files: &[std::path::PathBuf],
+    staged: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    direct: &std::collections::BTreeMap<
+        std::path::PathBuf,
+        crate::build::lower::program_emit::DirectFile,
+    >,
 ) -> Result<Vec<std::path::PathBuf>, String> {
-    let mut staged_files: Vec<std::path::PathBuf> = Vec::new();
-    for module in modules {
-        let dir = ts_root.join(module.name);
-        if dir.is_dir() {
-            collect_staged_ts(&dir, &mut staged_files)?;
+    let staged_files: Vec<std::path::PathBuf> = project_files.to_vec();
+    // The staged paths the staging lowered without writing text (the synthesized modules). They
+    // belong to the program, so they take part in the roots and the walk like any staged file;
+    // only their edges are read off AIM instead of the (absent) text.
+    let all_files: Vec<std::path::PathBuf> = {
+        let mut all = staged_files.clone();
+        for path in direct.keys() {
+            if !all.contains(path) {
+                all.push(path.clone());
+            }
         }
-    }
-    if staged_files.is_empty() {
+        all.sort();
+        all
+    };
+    if all_files.is_empty() {
         return Ok(Vec::new());
     }
     let is_root = |path: &std::path::Path| -> bool {
@@ -5532,17 +6354,26 @@ fn prune_unreached(
             declared || listed
         })
     };
-    let mut reached: std::collections::BTreeSet<std::path::PathBuf> = staged_files
+    let mut reached: std::collections::BTreeSet<std::path::PathBuf> = all_files
         .iter()
         .filter(|path| is_root(path))
         .cloned()
         .collect();
     let mut pending: Vec<std::path::PathBuf> = reached.iter().cloned().collect();
     while let Some(path) = pending.pop() {
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        for request in crate::build::ets_transform::value_requests(&text) {
-            let Some(next) = staged_target(ts_root, &staged_files, &path, &request) else {
+        let requests: Vec<String> = match direct.get(&path) {
+            Some(entry) => direct_requests(&entry.aim),
+            None => match staged.get(&path) {
+                Some(text) => crate::build::ets_transform::value_requests(text),
+                None => {
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|e| format!("read {}: {e}", path.display()))?;
+                    crate::build::ets_transform::value_requests(&text)
+                }
+            },
+        };
+        for request in requests {
+            let Some(next) = staged_target(ts_root, &all_files, &path, &request) else {
                 continue;
             };
             if reached.insert(next.clone()) {
@@ -5551,9 +6382,10 @@ fn prune_unreached(
         }
     }
     let mut removed: Vec<std::path::PathBuf> = Vec::new();
+    // Nothing is on the disk to delete: the caller drops the path from the direct map and the
+    // source map, which is where the writer reads it.
     for path in &staged_files {
         if !reached.contains(path) {
-            std::fs::remove_file(path).map_err(|e| format!("remove {}: {e}", path.display()))?;
             removed.push(path.clone());
         }
     }
@@ -5604,28 +6436,6 @@ fn staged_target(
     let (module, after) = rest.split_once('/')?;
     let relative = after.strip_prefix("src/main/ets/")?;
     resolve(&ts_root.join(module), relative)
-}
-
-/// Every compiled source under `dir`: a `.ts`, or a `.js` for the files the reference emits as
-/// JavaScript (`ets_transform::emits_js`). A walk that skipped the `.js` ones would treat a module
-/// reachable only through one as unloaded and prune it.
-fn collect_staged_ts(
-    dir: &std::path::Path,
-    out: &mut Vec<std::path::PathBuf>,
-) -> Result<(), String> {
-    for entry in std::fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))? {
-        let entry = entry.map_err(|e| format!("read_dir entry {}: {e}", dir.display()))?;
-        let path = entry.path();
-        if path.is_dir() {
-            collect_staged_ts(&path, out)?;
-        } else if path
-            .extension()
-            .is_some_and(|ext| ext == "ts" || ext == "js")
-        {
-            out.push(path);
-        }
-    }
-    Ok(())
 }
 
 /// Whether a staged path names `stem`, with either extension a staged file can carry.
@@ -6103,5 +6913,215 @@ fn fail_on_types() {
         }
         eprintln!("✗ {total} type error(s)");
         crate::support::cli_exit(1);
+    }
+}
+
+/// Pins that the synthesized modules' nodes are the ones the staged text used to produce.
+///
+/// The three generated modules have no fixture coverage of their own on these paths (every
+/// multi-member fixture ships its own `Index.ets`, no fixture imports the build profile), so the
+/// equivalence the change relies on is held here: the direct node and the text it replaces answer
+/// the same program, and the debug source-text column is that text byte for byte.
+#[cfg(test)]
+mod direct_aim_tests {
+    use super::*;
+
+    const PROFILE: &str = "build/default/generated/profile/default/BuildProfile";
+
+    /// `ResourceTable.ts` is `export {};\n`; the direct node must be the one that text lowers to.
+    #[test]
+    fn the_generated_resource_table_is_the_empty_export_node() {
+        use crate::aim::node::{ModuleDeclaration, Statement};
+        let direct = resource_table_aim();
+        let lowered = crate::build::lower::program_emit::lower_staged_text(RESOURCE_TABLE_TEXT)
+            .expect("the resource table's text lowers");
+        assert!(direct.directives.is_empty() && lowered.directives.is_empty());
+        assert!(direct.components.is_empty() && lowered.components.is_empty());
+        assert_eq!(direct.statements.len(), 1);
+        assert_eq!(lowered.statements.len(), 1);
+        let statement = |file: &crate::aim::node::AimFile| {
+            let Statement::ModuleDeclaration(ModuleDeclaration::ExportNamed(export)) =
+                &file.statements[0]
+            else {
+                panic!("the resource table is one module declaration");
+            };
+            export.clone()
+        };
+        let direct = statement(&direct);
+        let lowered = statement(&lowered);
+        assert!(direct.declaration.is_none() && lowered.declaration.is_none());
+        assert!(direct.specifiers.is_empty() && lowered.specifiers.is_empty());
+        assert_eq!(direct.source, lowered.source);
+        assert_eq!(direct.type_only, lowered.type_only);
+    }
+
+    /// A generated barrel's nodes carry the urls of the text the staging used to write, in the
+    /// same order; its debug column is that text byte for byte.
+    #[test]
+    fn a_generated_barrel_answers_the_text_it_replaced() {
+        use crate::aim::node::{ModuleDeclaration, Statement};
+        let rels = vec!["Profile".to_string(), "nested/Deep".to_string()];
+        let body: String = rels
+            .iter()
+            .map(|rel| format!("export * from './{rel}';\n"))
+            .collect();
+        // The text path this change retires: the body rewritten into the urls the runtime reads.
+        let text = rewrite_relative_imports(
+            &body,
+            "shared",
+            "entry",
+            std::path::Path::new("Index.ts"),
+            &[],
+            &[],
+            &[],
+            PROFILE,
+        );
+        let sources = barrel_sources(&rels, "shared", "entry", &[], &[], PROFILE);
+        assert_eq!(
+            barrel_text(&sources),
+            text,
+            "the debug source-text column is the staged text byte for byte"
+        );
+        let direct = barrel_aim(&sources);
+        let lowered = crate::build::lower::program_emit::lower_staged_text(&text)
+            .expect("the barrel's text lowers");
+        assert_eq!(direct.statements.len(), lowered.statements.len());
+        for (direct, lowered) in direct.statements.iter().zip(&lowered.statements) {
+            let (
+                Statement::ModuleDeclaration(ModuleDeclaration::ExportAll(direct)),
+                Statement::ModuleDeclaration(ModuleDeclaration::ExportAll(lowered)),
+            ) = (direct, lowered)
+            else {
+                panic!("a barrel is `export *` statements");
+            };
+            assert_eq!(direct.source, lowered.source, "same url, same order");
+            assert_eq!(direct.exported, lowered.exported);
+        }
+    }
+
+    /// Prune walks a direct-only module's nodes: the files its barrel exports stay, the ones
+    /// nothing reaches go, and the barrel itself (which has no bytes) is not "removed".
+    #[test]
+    fn prune_keeps_the_files_a_direct_barrel_exports() {
+        let root = std::env::temp_dir().join(format!("hvolt-direct-prune-{}", std::process::id()));
+        // D11-6c-2: the staged tree is in memory, so the test stages texts instead of files.
+        let util = root.join("shared/Util.ts");
+        let dead = root.join("shared/Dead.ts");
+        let page = root.join("entry/pages/Index.ts");
+        let barrel = root.join("shared/Index.ts");
+        let mut staged = std::collections::BTreeMap::new();
+        staged.insert(util.clone(), "export const v = 1;\n".to_string());
+        staged.insert(dead.clone(), "export const dead = 1;\n".to_string());
+        staged.insert(page.clone(), "export class Page {}\n".to_string());
+        let project_files = vec![util.clone(), dead.clone(), page.clone()];
+        let mut direct = std::collections::BTreeMap::new();
+        direct.insert(
+            barrel.clone(),
+            crate::build::lower::program_emit::DirectFile {
+                aim: barrel_aim(&["./Util".to_string()]),
+                text: None,
+                span_map: None,
+            },
+        );
+        let entry_dir = root.join("entry");
+        let shared_dir = root.join("shared");
+        let entry_pages = vec!["pages/Index.ets".to_string()];
+        let modules = [
+            StageModule {
+                name: "entry",
+                dir: &entry_dir,
+                entry_file: "pages/Index.ets",
+                entries: &entry_pages,
+                compile_har: false,
+                main: None,
+            },
+            StageModule {
+                name: "shared",
+                dir: &shared_dir,
+                entry_file: "Index.ets",
+                entries: &[],
+                compile_har: false,
+                main: None,
+            },
+        ];
+        let removed =
+            prune_unreached(&root, &modules, &project_files, &staged, &direct).expect("prune runs");
+        assert!(
+            !removed.contains(&util),
+            "the barrel's export reaches Util: {removed:?}"
+        );
+        assert!(removed.contains(&dead), "nothing reaches Dead: {removed:?}");
+        assert!(
+            !removed.contains(&barrel),
+            "a direct-only file is not pruned by the module-tree walk"
+        );
+    }
+}
+
+/// Pins the reachability arm the import-reexport regression exposed (task-256).
+///
+/// `export { run } from './mid'` is the only statement that names `mid`; the direct-AIM walk
+/// reads it off the re-export's `ExportNamed.source`, exactly as the retired text walk read the
+/// `ExportNamedDeclaration.source`. Without that arm `mid` is pruned and the record disappears
+/// from `modules.abc` (measured on `fixtures/import-reexport`: 9060 B / `8b0eadea` → 8636 B /
+/// `9cf0e217`).
+#[cfg(test)]
+mod reexport_prune_tests {
+    use super::*;
+
+    #[test]
+    fn prune_keeps_the_target_of_a_reexport() {
+        let root =
+            std::env::temp_dir().join(format!("hvolt-reexport-prune-{}", std::process::id()));
+        // D11-6c-2: the staged tree is in memory, so the test stages texts instead of files.
+        let page = root.join("entry/pages/Index.ts");
+        let reexport = root.join("entry/lib/reexport.ts");
+        let mid = root.join("entry/lib/mid.ts");
+        let mut staged = std::collections::BTreeMap::new();
+        staged.insert(
+            page.clone(),
+            "import { run } from '../lib/reexport';\nrun();\n".to_string(),
+        );
+        staged.insert(
+            reexport.clone(),
+            "export { run } from './mid';\n".to_string(),
+        );
+        staged.insert(mid.clone(), "export function run() {}\n".to_string());
+        let project_files = vec![page.clone(), reexport.clone(), mid.clone()];
+        // The staging lowers every staged file and hands the nodes over; prune reads this
+        // file's edges off AIM, not off its text.
+        let mut direct = std::collections::BTreeMap::new();
+        direct.insert(
+            root.join("entry/lib/reexport.ts"),
+            crate::build::lower::program_emit::DirectFile {
+                aim: crate::build::lower::program_emit::lower_staged_text(
+                    "export { run } from './mid';\n",
+                )
+                .expect("the re-export lowers"),
+                span_map: None,
+                text: None,
+            },
+        );
+        let entry_dir = root.join("entry");
+        let entry_pages = vec!["pages/Index.ets".to_string()];
+        let modules = [StageModule {
+            name: "entry",
+            dir: &entry_dir,
+            entry_file: "pages/Index.ets",
+            entries: &entry_pages,
+            compile_har: false,
+            main: None,
+        }];
+        let removed =
+            prune_unreached(&root, &modules, &project_files, &staged, &direct).expect("prune runs");
+        assert!(
+            !removed.contains(&reexport),
+            "the page names the re-export: {removed:?}"
+        );
+        assert!(
+            !removed.contains(&mid),
+            "the re-export names mid: {removed:?}"
+        );
+        assert!(removed.is_empty(), "nothing is pruned: {removed:?}");
     }
 }

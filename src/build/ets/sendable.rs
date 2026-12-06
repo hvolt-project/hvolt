@@ -3,7 +3,16 @@
 //! `@Sendable` is an ArkTS decorator with no TypeScript spelling, so it cannot reach the
 //! parser. It is blanked before parsing and re-inserted as the `"use sendable"` directive at
 //! the head of the body it decorated, which is the form the byte-code compiler reads.
+//!
+//! The other half `process_sendable.js` carries -- an optional member of a `@Sendable` class
+//! (`name?: T` -> `name: T | undefined = undefined`) -- is settled on AIM by
+//! [`crate::aim::pass::optional_members`] (D11-1). The token scanner that used to do it is
+//! kept as the test oracle, and [`optional_member_edits`] is the text release of the settled
+//! nodes (AIM keeps no type text, S9-3); `aim_stage` applies it merged with P3's enum edits
+//! until D11-6 retires the staged text.
 
+use crate::aim::node::{AimFile, ClassElement, Declaration, PropertyDefinition};
+use crate::aim::pass::{visit_declarations, DeclarationPosition};
 use crate::build::lex::{matching_delimiter, tokenize, Kind, Token};
 
 /// Words that may stand between `@Sendable` and the declaration it decorates. The reference
@@ -14,6 +23,30 @@ use crate::build::lex::{matching_delimiter, tokenize, Kind, Token};
 /// compile rather than a missing one.
 const DECLARATION_MODIFIERS: [&str; 6] =
     ["export", "default", "abstract", "declare", "const", "async"];
+
+/// The declarations the masks found, by name: the decorator is gone from the text before the
+/// parser sees it, so the declaration a lowered AIM node came from can only be recognised by
+/// its name.
+///
+/// Threaded from `ets_transpile` into `aim_stage::aim_file`, which turns each name into the
+/// matching `DirectiveFlags` bit. A name here is the mask's record of a written `@Sendable` /
+/// `@Concurrent` — a source-level fact, not a reading of the text.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SendableFacts {
+    /// `@Sendable class` names (`mask_sendable`).
+    pub(crate) classes: Vec<String>,
+    /// `@Sendable function` names (`mask_sendable`).
+    pub(crate) functions: Vec<String>,
+    /// `@Concurrent function` names (`mask_concurrent`).
+    pub(crate) concurrent: Vec<String>,
+}
+
+impl SendableFacts {
+    /// No decorated declaration in this file: the AIM stage has nothing to add.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.classes.is_empty() && self.functions.is_empty() && self.concurrent.is_empty()
+    }
+}
 
 /// Blank every `@Sendable`, returning the decorated class and function names.
 pub(crate) fn mask_sendable(source: &str) -> (String, Vec<String>, Vec<String>) {
@@ -116,10 +149,34 @@ fn declaration_keyword(tokens: &[Token<'_>], from: usize) -> Option<usize> {
     None
 }
 
+/// One text transform's edits, in `(start, end, replacement)` form, in the coordinates of the
+/// text the transform ran on.
+pub(crate) type TextEdits = Vec<(usize, usize, String)>;
+
+/// The edit lists [`apply_directives_with_edits`] applied, in order: one per transform.
+pub(crate) type TextStages = Vec<TextEdits>;
+
 /// Insert `"use sendable";` at the head of every masked class and function body.
+///
+/// Test-only since D11-6b: production writes the prologue through
+/// [`apply_directives_with_edits`], which needs the edit list as well as the text.
+#[cfg(test)]
 pub(crate) fn inject_sendable(source: &str, classes: &[String], functions: &[String]) -> String {
+    crate::build::ets_assemble::apply_replacements(
+        source,
+        &inject_sendable_edits(source, classes, functions),
+    )
+}
+
+/// The edits [`inject_sendable`] applies, for the caller that has to translate positions
+/// across the transform (`aim_stage::print_aim_with_edits`, D11-6b's span map).
+pub(crate) fn inject_sendable_edits(
+    source: &str,
+    classes: &[String],
+    functions: &[String],
+) -> Vec<(usize, usize, String)> {
     if classes.is_empty() && functions.is_empty() {
-        return source.to_string();
+        return Vec::new();
     }
     let tokens = tokenize(source);
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
@@ -148,6 +205,8 @@ pub(crate) fn inject_sendable(source: &str, classes: &[String], functions: &[Str
             continue;
         };
         // Only the body that belongs to this declaration, not one nested inside a signature.
+        // Only the retired scanner needs the body close; the directive insertion does not.
+        #[cfg(test)]
         let Some(close) = matching_delimiter(source, open.start) else {
             index += 1;
             continue;
@@ -179,6 +238,10 @@ pub(crate) fn inject_sendable(source: &str, classes: &[String], functions: &[Str
                     edits.push((open.start + 1, open.start + 1, text.to_string()));
                 }
             }
+            // The transform is P2's, settled on AIM and released by this module's
+            // `optional_member_edits`; only the tests keep the token scanner, as the oracle
+            // that release is held to.
+            #[cfg(test)]
             optional_members(source, &tokens, open.start, close, &mut edits);
         } else {
             edits.push((
@@ -189,7 +252,7 @@ pub(crate) fn inject_sendable(source: &str, classes: &[String], functions: &[Str
         }
         index += 2;
     }
-    crate::build::ets_assemble::apply_replacements(source, &edits)
+    edits
 }
 
 /// Where the directive goes in a class, according to the constructors the source declares.
@@ -313,6 +376,124 @@ fn token_index_at(tokens: &[Token<'_>], offset: usize) -> Option<usize> {
     tokens.iter().position(|t| t.start == offset)
 }
 
+/// The text release of P2's settled members: in a `@Sendable` class, `name?: T` becomes
+/// `name: T | undefined = undefined`.
+///
+/// The decision is `aim::pass::optional_members`'s -- the class flag P1 settled and the member
+/// list AIM carries -- and this function only writes the text the staged tree still needs,
+/// because AIM keeps no type text (S9-3). Members are enumerated from their nodes and located by
+/// their own span, so the renderer no longer re-scans the class body by token depth; inside the
+/// span the suffix is spelled the way the reference spells it (a function type is parenthesized
+/// in the union, a written `undefined` is reused, a written initializer is kept).
+///
+/// The output is byte-identical to the retired `optional_members` scanner over the corpus: the
+/// `the_printer_rebuilds_the_directives_the_mask_took_out` gate (test builds still run the
+/// scanner on its oracle side) compares the two pipelines, and the three `@Sendable` fixtures'
+/// `modules.abc` are compared before and after this batch. D11-6 retires this release with the
+/// staged text; until then it is the only way a node-level rewrite reaches the byte code.
+///
+/// The staged text is released from two AIM-driven renderers now (P2's optional members and P3's
+/// enum values, `aim::pass::enum_members`); both read positions from the same `source`, so
+/// `aim_stage` merges their edit lists and applies them once through [`apply_edits`].
+/// Sequentially applying one list to the other's output would leave the second list pointing
+/// into a text it did not measure.
+pub(crate) fn optional_member_edits(
+    source: &str,
+    file: &mut AimFile,
+) -> Vec<(usize, usize, String)> {
+    let tokens = tokenize(source);
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    visit_declarations(&mut file.statements, &mut |position| {
+        let class = match position {
+            DeclarationPosition::Declaration(Declaration::Class(class))
+            | DeclarationPosition::ExportDefaultClass(class) => class,
+            _ => return,
+        };
+        if !class.directives.sendable {
+            return;
+        }
+        for member in &class.members {
+            let ClassElement::Property(property) = member else {
+                continue;
+            };
+            member_edits(source, &tokens, property, &mut edits);
+        }
+    });
+    edits
+}
+
+/// The edits one optional member needs, inside its own span.
+///
+/// Positions come from the source -- AIM keeps no type text -- while the member and the class
+/// flag come from the nodes. The `?` must sit at the member's own level and follow its key
+/// (`Ident ? :`, the triple the old scanner looked for at class-body depth), so an optional
+/// parameter inside a function type (`cb?: (a?: string) => void`) or a string / computed key is
+/// not mistaken for one, exactly as before.
+fn member_edits(
+    source: &str,
+    tokens: &[Token<'_>],
+    property: &PropertyDefinition,
+    edits: &mut Vec<(usize, usize, String)>,
+) {
+    // The tokens' offsets are byte positions in the source, as the span is; the node stores
+    // its range as two `u32`s (`AimSpan`), the lexer as `usize`.
+    let member_start = property.span.start as usize;
+    let member_end = property.span.end as usize;
+    let mut depth = 0i32;
+    let mut question = None;
+    for (index, token) in tokens.iter().enumerate() {
+        if token.start < member_start {
+            continue;
+        }
+        if token.start >= member_end {
+            break;
+        }
+        if token.kind != Kind::Punct {
+            continue;
+        }
+        if token.is_punct('{') || token.is_punct('(') || token.is_punct('[') {
+            depth += 1;
+            continue;
+        }
+        if token.is_punct('}') || token.is_punct(')') || token.is_punct(']') {
+            depth -= 1;
+            continue;
+        }
+        if depth == 0
+            && token.is_punct('?')
+            && tokens.get(index + 1).is_some_and(|next| next.is_punct(':'))
+            && index > 0
+            && tokens[index - 1].kind == Kind::Ident
+            && tokens[index - 1].start >= member_start
+        {
+            question = Some(index);
+            break;
+        }
+    }
+    let Some(index) = question else {
+        return;
+    };
+    let Some(written) = member_type(source, tokens, index + 2, member_end) else {
+        return;
+    };
+    edits.push((tokens[index].start, tokens[index].end, String::new()));
+    // A function type joins the union only in parentheses; one that is already a single
+    // parenthesized group is left as written.
+    if written.function && !written.parenthesized && !written.reuses_undefined() {
+        edits.push((written.start, written.start, "(".to_string()));
+        edits.push((written.end, written.end, ")".to_string()));
+    }
+    let suffix = match (written.reuses_undefined(), written.initializer) {
+        (true, true) => "",
+        (true, false) => " = undefined",
+        (false, true) => " | undefined",
+        (false, false) => " | undefined = undefined",
+    };
+    if !suffix.is_empty() {
+        edits.push((written.end, written.end, suffix.to_string()));
+    }
+}
+
 /// `transformOptionalMemberForSendable` (`process_sendable.js`): in a `@Sendable` class, a
 /// property declared `name?: T` becomes `name: T | undefined = undefined`, and one that already
 /// writes an initializer keeps it (`init?: string = 'i'` → `init: string | undefined = 'i'`).
@@ -327,6 +508,7 @@ fn token_index_at(tokens: &[Token<'_>], offset: usize) -> Option<usize> {
 /// `| undefined`. A function type is a union member only in parentheses
 /// (`(() => void) | undefined = undefined`), which the reference gets from the printer and this
 /// text pass writes itself.
+#[cfg(test)]
 fn optional_members(
     source: &str,
     tokens: &[Token<'_>],
@@ -552,10 +734,14 @@ pub(crate) fn mask_concurrent(source: &str) -> (String, Vec<String>) {
     (apply_edits(source, edits), functions)
 }
 
-/// Puts the `"use concurrent"` directive at the head of each decorated function's body.
-pub(crate) fn inject_concurrent(source: &str, functions: &[String]) -> String {
+/// The edits [`inject_concurrent`] applies, for the caller that has to translate positions
+/// across the transform (`aim_stage::print_aim_with_edits`, D11-6b's span map).
+pub(crate) fn inject_concurrent_edits(
+    source: &str,
+    functions: &[String],
+) -> Vec<(usize, usize, String)> {
     if functions.is_empty() {
-        return source.to_string();
+        return Vec::new();
     }
     let tokens = tokenize(source);
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
@@ -577,11 +763,43 @@ pub(crate) fn inject_concurrent(source: &str, functions: &[String]) -> String {
         edits.push((open.end, open.end, " \"use concurrent\";".to_string()));
         index += 2;
     }
-    apply_edits(source, edits)
+    edits
+}
+
+/// The text form of the mask facts: `"use sendable"` / `"use concurrent"` written into the
+/// body that reads them, the way `es2abc` expects.
+///
+/// The AIM printer writes the prologue from `DirectiveFlags` on the AIM currency
+/// (`build/lower/aim_stage.rs::print_file`), so this is only the path for the moments where no
+/// AIM print happens: `HVOLT_AIM=off` (the overall bypass), the text currency's fallback when
+/// the lowering refuses a file, and the inject-as-oracle test that holds the printer's rebuild
+/// to the old spelling.
+///
+/// It is the old `inject_sendable` + `inject_concurrent` pair in the old order, so the oracle
+/// can compare its output against the printer's byte for byte.
+pub(crate) fn apply_directives(source: &str, facts: &SendableFacts) -> String {
+    apply_directives_with_edits(source, facts).0
+}
+
+/// [`apply_directives`] with the edit list of each of its two transforms, in the order they
+/// apply: `[sendable (input = source), concurrent (input = sendable's output)]`. The staging
+/// needs them to map the AIM's lowered offsets onto the staged text (D11-6b's `SpanMap`).
+pub(crate) fn apply_directives_with_edits(
+    source: &str,
+    facts: &SendableFacts,
+) -> (String, TextStages) {
+    let sendable_edits = inject_sendable_edits(source, &facts.classes, &facts.functions);
+    let text = crate::build::ets_assemble::apply_replacements(source, &sendable_edits);
+    let concurrent_edits = inject_concurrent_edits(&text, &facts.concurrent);
+    let printed = apply_edits(&text, concurrent_edits.clone());
+    (printed, vec![sendable_edits, concurrent_edits])
 }
 
 /// Applies `(start, end, text)` edits in source order.
-fn apply_edits(source: &str, mut edits: Vec<(usize, usize, String)>) -> String {
+///
+/// Public to the crate because `aim_stage` applies the merged edit list of the two AIM-driven
+/// renderers (P2's optional members, P3's enum values) through this one function.
+pub(crate) fn apply_edits(source: &str, mut edits: Vec<(usize, usize, String)>) -> String {
     if edits.is_empty() {
         return source.to_string();
     }
@@ -812,5 +1030,68 @@ mod tests {
             out.contains("constructor(...args) { \"use sendable\"; super(...args); }"),
             "{out}"
         );
+    }
+
+    /// The retired scanner's answer alone: `optional_members` over the classes the mask named,
+    /// with no directive insertion, so the renderer can be held to it without the oracle path
+    /// masking a member the renderer missed.
+    fn scanner_text(source: &str, classes: &[String]) -> String {
+        let tokens = tokenize(source);
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        for class in classes {
+            let mut index = 0usize;
+            while index + 1 < tokens.len() {
+                let keyword = &tokens[index];
+                let name = &tokens[index + 1];
+                if keyword.kind == Kind::Ident
+                    && keyword.text == "class"
+                    && name.kind == Kind::Ident
+                    && name.text == class.as_str()
+                {
+                    let Some(open) = tokens.iter().skip(index + 2).find(|t| t.is_punct('{')) else {
+                        break;
+                    };
+                    let Some(close) = matching_delimiter(source, open.start) else {
+                        break;
+                    };
+                    optional_members(source, &tokens, open.start, close, &mut edits);
+                    break;
+                }
+                index += 1;
+            }
+        }
+        apply_edits(source, edits)
+    }
+
+    /// The renderer writes exactly what the retired scanner wrote, member for member.
+    ///
+    /// The shapes are the ones `transformOptionalMemberForSendable` distinguishes: no
+    /// initializer, a written one, an existing `undefined` operand, a function type (which the
+    /// union parenthesizes), a plain member, a constructor parameter (not a member at all), and
+    /// a string key (neither implementation rewrites one). This is the shape-level oracle; the
+    /// corpus-level one is `the_printer_rebuilds_the_directives_the_mask_took_out`, and the
+    /// product-level one is the three fixtures' `modules.abc` compared before and after.
+    #[test]
+    fn the_renderer_writes_what_the_retired_scanner_wrote() {
+        let sources = [
+            "class Box {\n  value?: number;\n}\n",
+            "class Box {\n  init?: string = 'i';\n}\n",
+            "class Box {\n  value?: number | undefined;\n}\n",
+            "class Box {\n  plain: boolean = false;\n}\n",
+            "class Box {\n  cb?: () => void;\n}\n",
+            "class Box {\n  constructor(a?: number) {}\n  value?: number;\n}\n",
+            "class Box {\n  'quoted'?: number;\n  value?: number;\n}\n",
+        ];
+        let classes = vec!["Box".to_string()];
+        let facts = SendableFacts {
+            classes: classes.clone(),
+            ..Default::default()
+        };
+        for source in sources {
+            let mut nodes = crate::build::lower::aim_stage::aim_file(source, &facts)
+                .expect("the default base lowers the member shapes");
+            let rendered = apply_edits(source, optional_member_edits(source, &mut nodes));
+            assert_eq!(rendered, scanner_text(source, &classes), "{source}");
+        }
     }
 }

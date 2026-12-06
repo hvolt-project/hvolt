@@ -19,10 +19,24 @@ path = "src/main.rs"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"   # no symbol names in shipped binaries
-panic = "abort"
+# The AIM bridge (`src/build/lower/aim_stage.rs`) catches a panic so an unimplemented node
+# degrades to the transpiled text instead of taking the build down, and `src/ffi.rs` does the
+# same at the FFI boundary. A `catch_unwind` contains nothing under `panic = "abort"`, so the
+# release profile unwinds, exactly as `[profile.ohos]` below already does. Cost measured on
+# 2026-12-02 on this tree: 20,380,240 B (abort) -> 22,438,672 B (unwind), +2,058,432 B (+10.10%).
+panic = "unwind"
 
 [features]
-default = ["usb"]
+# P7-A (2026-12-05, task-250 Q3 ruling): the loader side of the typed front end is the
+# production `.ets` path, so `syntax` joins the default feature set.
+# CMIG-1 (2026-12-06, task-261): the **checker** side joins it too -- `typed-checker` is the
+# production checker arm. Its parity is measured by `checker::entry_typed`'s typed-vs-reference
+# gates and by the C10 per-code gate (`legacy_walk=true`), not by an arm-to-arm comparison: once
+# both arms share the walker that comparison only sees the tables (E-2; see the C14 module doc
+# in `checker/entry_typed/tests.rs`). `--no-default-features --features usb` is the arm without
+# the typed front end; `--no-default-features --features syntax` keeps the loader-only arm the
+# historical C10/C14 readings were taken on.
+default = ["usb", "syntax", "typed-checker"]
 # Native USB device transport (desktop side). Off for embedders: on a device the
 # IDE reaches its own hdcd over TCP, and nusb does not build for ohos.
 usb = ["dep:nusb"]
@@ -31,6 +45,16 @@ ohos = []
 # Compile the AppGallery Connect backend from an `agc-local/` overlay next to
 # this crate. The overlay is not part of this repository.
 agc-local = []
+# Grammar-driven syntax tree + typed AST (rowan). Default on since P7-A (2026-12-05): the
+# `.ets` loader reads with it. It also compiles the typed checker sources, but those are only
+# *used* under `typed-checker`.
+syntax = ["dep:rowan", "dep:peg", "dep:char-classes", "dep:rowan-peg-utils"]
+# The checker's typed arm (C10/C12-C14: `checker::typed_walk` + `entry_typed` + `helpers`).
+# **On by default since CMIG-1 (2026-12-06, task-261)**: it is the production checker, and the
+# four readings (oracle 171/0, artifacts 554/0, retire 205/0, the 555-fixture corpus gates) are
+# measured on it (CMIG-0, task-260). The `oxc` checker arm stays compiled as the reference the
+# C10/C12/C13/C14 gates read.
+typed-checker = ["syntax"]
 
 [lib]
 # rlib for the binary, cdylib for embedders (the on-device IDE loads it via NAPI).
@@ -81,6 +105,13 @@ p256 = "0.13"
 rhai = { version = "1.27.0", default-features = false, features = ["std"] }
 jsonschema = { version = "0.61.2", default-features = false }
 json5 = "1.3.8"
+# typed AST (feature `syntax`, off by default). Versions are the set that
+# rowan-peg 0.2.10 was validated against when it generated
+# src/syntax/generated/grammar.rs from typescript.abnf.
+rowan = { version = "0.15.15", optional = true }
+peg = { version = "0.8.5", optional = true }
+char-classes = { version = "0.3.4", optional = true }
+rowan-peg-utils = { version = "0.2.4", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -217,12 +217,12 @@ pub fn fetch(project_dir: &Path, requests: &[Requested]) -> Result<Vec<Fetched>,
 }
 
 fn unpack(url: &str, dest: &Path) -> Result<(), String> {
-    let bytes = ureq::get(url)
+    let mut bytes = Vec::new();
+    ureq::get(url)
         .call()
         .map_err(|e| format!("download {url}: {e}"))?
         .into_reader()
-        .bytes()
-        .collect::<Result<Vec<u8>, _>>()
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("read {url}: {e}"))?;
     unpack_bytes(&bytes, dest)
 }

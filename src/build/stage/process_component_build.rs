@@ -95,6 +95,24 @@ fn project_bundle() -> Option<String> {
 }
 
 thread_local! {
+    /// `build()` bodies the typed render had no reading for while `syntax` builds emit.
+    ///
+    /// The typed render answers every struct that declares `build()` (`typed_ui::build_bodies_with`,
+    /// matched by declaration offset); this counter is the gate's measure of the ones it did not,
+    /// so a reader that starts refusing fails the C4 gate instead of silently taking the text
+    /// path. It is a refusal count, not an error: the text path still renders the body.
+    #[cfg(feature = "syntax")]
+    static TYPED_RENDER_FALLBACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Take (and reset) this thread's count of bodies the typed render had no reading for.
+/// Test-only: the gate reads it, the product path has no reader for a refusal count yet.
+#[cfg(all(feature = "syntax", test))]
+pub(crate) fn take_typed_render_fallbacks() -> usize {
+    TYPED_RENDER_FALLBACKS.with(|slot| slot.replace(0))
+}
+
+thread_local! {
     /// Whether the body being emitted belongs to a top-level `@Builder function`.
     ///
     /// `createComponentCreationStatement` takes its receiver from `isBuilder`, and a global
@@ -490,6 +508,15 @@ fn read_expression(
     })
 }
 
+/// Step inward through a member call chain: `a.b(c)` continues at `a`. An object that is not
+/// a call ends the chain.
+fn chain_inner_call<'e, 'a>(object: &'e Expression<'a>) -> Option<&'e CallExpression<'a>> {
+    match object {
+        Expression::CallExpression(inner) => Some(inner.as_ref()),
+        _ => None,
+    }
+}
+
 /// The component name a chain starts from, plus its attribute calls.
 fn component_chain<'a, 'b>(
     call: &'b CallExpression<'a>,
@@ -524,10 +551,7 @@ fn component_chain<'a, 'b>(
                     name: member.property.name.to_string(),
                     args: call_arguments(current, body),
                 });
-                match &member.object {
-                    Expression::CallExpression(inner) => current = inner,
-                    _ => return None,
-                }
+                current = chain_inner_call(&member.object)?;
             }
             _ => return None,
         }
@@ -975,10 +999,7 @@ fn read_repeat(
             Expression::Identifier(id) if id.name == "Repeat" => break,
             Expression::StaticMemberExpression(member) => {
                 calls.push(current);
-                match &member.object {
-                    Expression::CallExpression(inner) => current = inner,
-                    _ => return None,
-                }
+                current = chain_inner_call(&member.object)?;
             }
             _ => return None,
         }
@@ -1033,6 +1054,15 @@ fn read_repeat(
     })
 }
 
+/// Open the `observeComponentCreation2` frame a component or a control-flow node runs inside.
+/// `extra` is the indentation the opener adds on top of the frame's own `indent`.
+fn open_observe_frame(out: &mut String, indent: &str, extra: &str) {
+    out.push_str(&format!(
+        "{indent}{extra}{}.observeComponentCreation2((elmtId, isInitialRender) => {{\n",
+        frame_receiver()
+    ));
+}
+
 /// Render one `Repeat` chain: a single frame, whose body is the chain itself with
 /// `.render(isInitialRender)` appended.
 fn emit_repeat(
@@ -1043,10 +1073,7 @@ fn emit_repeat(
     extends: &[ExtendFn],
     styles: &[StyleFn],
 ) {
-    out.push_str(&format!(
-        "{indent}{}.observeComponentCreation2((elmtId, isInitialRender) => {{\n",
-        frame_receiver()
-    ));
+    open_observe_frame(out, indent, "");
     let inner = format!("{indent}    ");
     out.push_str(&format!("{inner}{}", repeat_.call));
     for link in &repeat_.links {
@@ -1102,6 +1129,44 @@ pub(crate) fn emit(
     }
 }
 
+/// Write the `globalThis.Context.animation(…)` that wraps the writes following the component's
+/// `animation` attribute. An `animation` written first has nothing to open for — the reference
+/// emits only the close there (`fixtures/animation-span`, case FIRST).
+fn emit_animation_open(
+    attributes: &[UiAttribute],
+    name: &str,
+    animation: Option<&UiAttribute>,
+    out: &mut String,
+    indent: &str,
+    builders: &[Builder],
+) {
+    let opens = attributes
+        .iter()
+        .position(|attribute| attribute.name == "animation")
+        .is_some_and(|position| position > 0);
+    if let (true, Some(animation)) = (opens, animation) {
+        out.push_str(&format!(
+            "{indent}    globalThis.Context.animation({});\n",
+            rewrite_arguments(&animation.args, name, "animation", builders)
+        ));
+    }
+}
+
+/// Close the context frame the `animation` attribute opened, unless the chain already closed it
+/// at the attribute's own position.
+fn emit_animation_close(
+    animation: Option<&UiAttribute>,
+    animation_closed: bool,
+    out: &mut String,
+    indent: &str,
+) {
+    if animation.is_some() && !animation_closed {
+        out.push_str(&format!(
+            "{indent}    globalThis.Context.animation(null);\n"
+        ));
+    }
+}
+
 fn emit_node(
     node: &UiNode,
     out: &mut String,
@@ -1146,10 +1211,7 @@ fn emit_node(
         emit_list_item(node, out, indent, builders, extends, styles);
         return;
     }
-    out.push_str(&format!(
-        "{indent}{}.observeComponentCreation2((elmtId, isInitialRender) => {{\n",
-        frame_receiver()
-    ));
+    open_observe_frame(out, indent, "");
     push_comments(out, &node.comment, &format!("{indent}    "));
     // `processTabAndNav` (process_component_build.js): a component from
     // `TabContentAndNavDestination` takes its children as the argument of `create`, not as
@@ -1244,17 +1306,7 @@ fn emit_node(
     // The context opens before the first write it wraps, so an `animation` written first has
     // nothing to open for: the reference emits only the close there (measured:
     // `fixtures/animation-span`, case FIRST — one `animation(null)`, no `animation({…})`).
-    let animation_opens = node
-        .attributes
-        .iter()
-        .position(|attribute| attribute.name == "animation")
-        .is_some_and(|position| position > 0);
-    if let (true, Some(animation)) = (animation_opens, &animation) {
-        out.push_str(&format!(
-            "{indent}    globalThis.Context.animation({});\n",
-            rewrite_arguments(&animation.args, name, "animation", builders)
-        ));
-    }
+    emit_animation_open(&node.attributes, name, animation, out, indent, builders);
     let animation_closed = emit_attributes(
         node,
         name,
@@ -1267,11 +1319,7 @@ fn emit_node(
     );
     // The context closes inside the creation callback, right after the attribute writes —
     // unless the chain closed it at the `animation` attribute's own position.
-    if animation.is_some() && !animation_closed {
-        out.push_str(&format!(
-            "{indent}    globalThis.Context.animation(null);\n"
-        ));
-    }
+    emit_animation_close(animation, animation_closed, out, indent);
     out.push_str(&format!("{indent}}}, {name});\n"));
     if !inline_children {
         let child_indent = format!("{indent}    ");
@@ -1335,6 +1383,45 @@ fn child_construction_head(node: &UiNode, name: &str, indent: &str) -> String {
     head
 }
 
+/// The class whose `create`/`createRecycle` call the child's frame emits, and the receiver the
+/// construction attaches to: inside a `@LocalBuilder` body it is the component the builder was
+/// bound to, not the class it was written in.
+fn child_view_class_and_parent(
+    meta: &crate::build::compile::component_index::Meta,
+) -> (&'static str, &'static str) {
+    let view_class = match meta.protocol {
+        crate::build::compile::component_index::Protocol::V2 => "ViewV2",
+        crate::build::compile::component_index::Protocol::V1 => "ViewPU",
+    };
+    let parent = if in_local_builder() {
+        BUILDER_PARENT_EXPR
+    } else {
+        "this"
+    };
+    (view_class, parent)
+}
+
+/// The `else` arm of a child's creation callback: an update render writes the child's state vars.
+fn emit_child_update_arm(
+    node: &UiNode,
+    meta: &crate::build::compile::component_index::Meta,
+    out: &mut String,
+    indent: &str,
+) {
+    out.push_str(&format!("{indent}        }}\n"));
+    out.push_str(&format!("{indent}        else {{\n"));
+    // The update call takes the same receiver the construction did:
+    // `createComponentCreationStatement` writes `a ? (parent ? parent : this) : this` for it
+    // (process_custom_component.js), where `a` is the `isBuilder` flag the builder body set.
+    out.push_str(&format!(
+        "{indent}            {}.{}(elmtId, {});\n",
+        frame_receiver(),
+        UPDATE_STATE_VARS_OF_CHIND_BY_ELMTID,
+        state_vars_object(node, meta)
+    ));
+    out.push_str(&format!("{indent}        }}\n"));
+}
+
 fn emit_child(
     node: &UiNode,
     meta: &crate::build::compile::component_index::Meta,
@@ -1373,17 +1460,7 @@ fn emit_child(
     let page = crate::build::ets_compile::source_page().unwrap_or_default();
     let (construct_params, lambda_params) =
         child_params(node, meta, indent, builders, extends, styles);
-    let view_class = match meta.protocol {
-        crate::build::compile::component_index::Protocol::V2 => "ViewV2",
-        crate::build::compile::component_index::Protocol::V1 => "ViewPU",
-    };
-    // Inside a `@LocalBuilder` body the construction attaches to the component the builder was
-    // bound to, not to the class it was written in.
-    let parent = if in_local_builder() {
-        BUILDER_PARENT_EXPR
-    } else {
-        "this"
-    };
+    let (view_class, parent) = child_view_class_and_parent(meta);
     // An attribute chain on the construction (`Child({…}).transition(…)`) is not a property of
     // the child: the reference opens a `__Common__` frame around it
     // (process_custom_component.js `processCustomComponent`, guarded by
@@ -1397,10 +1474,7 @@ fn emit_child(
         emit_common_frame(node, out, indent, builders, styles);
     }
     out.push_str(&format!("{indent}{{\n"));
-    out.push_str(&format!(
-        "{indent}    {}.observeComponentCreation2((elmtId, isInitialRender) => {{\n",
-        frame_receiver()
-    ));
+    open_observe_frame(out, indent, "    ");
     out.push_str(&format!("{indent}        if (isInitialRender) {{\n"));
     out.push_str(&format!(
         "{indent}            let componentCall = {head}{parent}, {construct_params}, undefined, elmtId, () => {{ }}, {{ page: \"{page}\", line: {}, col: {} }});\n",
@@ -1434,18 +1508,7 @@ fn emit_child(
     out.push_str(&format!(
         "{indent}            componentCall.paramsGenerator_ = paramsLambda;\n"
     ));
-    out.push_str(&format!("{indent}        }}\n"));
-    out.push_str(&format!("{indent}        else {{\n"));
-    // The update call takes the same receiver the construction did:
-    // `createComponentCreationStatement` writes `a ? (parent ? parent : this) : this` for it
-    // (process_custom_component.js), where `a` is the `isBuilder` flag the builder body set.
-    out.push_str(&format!(
-        "{indent}            {}.{}(elmtId, {});\n",
-        frame_receiver(),
-        UPDATE_STATE_VARS_OF_CHIND_BY_ELMTID,
-        state_vars_object(node, meta)
-    ));
-    out.push_str(&format!("{indent}        }}\n"));
+    emit_child_update_arm(node, meta, out, indent);
     // The frame's name is the innermost identifier: a component reached through a namespace
     // import constructs as `new Names.Card(…)` but registers the frame as `{ name: "Card" }`
     // (`process_component_class.js`: `isAsPageImport ? e.getText() : e.name.escapedText` decides
@@ -1478,10 +1541,7 @@ fn emit_common_frame(
     styles: &[StyleFn],
 ) {
     let name = &node.component;
-    out.push_str(&format!(
-        "{indent}{}.observeComponentCreation2((elmtId, isInitialRender) => {{\n",
-        frame_receiver()
-    ));
+    open_observe_frame(out, indent, "");
     out.push_str(&format!("{indent}    __Common__.create();\n"));
     for attribute in &node.attributes {
         if attribute.name == "animation" {
@@ -1496,28 +1556,7 @@ fn emit_common_frame(
         }
         // `bindComponentAttr` runs the same attribute paths on this receiver a built-in gets,
         // so `.gesture(G)` opens the gesture frame instead of calling `__Common__.gesture`.
-        // `.gesture()` / `.priorityGesture()` / `.parallelGesture()` differ only in the priority
-        // the generated frame opens: Low, High and Parallel (measured on
-        // /tmp/hvroot/fixtures/gesture-{low,priority,parallel}/golden/Index.ts).
-        if matches!(
-            attribute.name.as_str(),
-            "gesture" | "priorityGesture" | "parallelGesture"
-        ) {
-            let mode = match attribute.name.as_str() {
-                "priorityGesture" => "High",
-                "parallelGesture" => "Parallel",
-                _ => "Low",
-            };
-            emit_gesture(&attribute.args, mode, out, indent, builders);
-            continue;
-        }
-        // `.stateStyles({ pressed: { .opacity(0.62) } })` is not an attribute write: the reference
-        // opens the visual state, writes that state's attributes, and closes it (measured on
-        // fixtures/state-style-lowering `Index.ts`: `ViewStackProcessor.visualState("pressed")`,
-        // `Text.opacity(0.62)`, `ViewStackProcessor.visualState()`).
-        if attribute.name == "stateStyles"
-            && emit_state_styles(&attribute.args, name, out, indent, styles, builders)
-        {
+        if emit_attribute_own_frame(attribute, name, out, indent, builders, styles) {
             continue;
         }
         out.push_str(&format!(
@@ -1547,15 +1586,7 @@ fn emit_recyclable_child(
 ) {
     let name = &node.component;
     let page = crate::build::ets_compile::source_page().unwrap_or_default();
-    let view_class = match meta.protocol {
-        crate::build::compile::component_index::Protocol::V2 => "ViewV2",
-        crate::build::compile::component_index::Protocol::V1 => "ViewPU",
-    };
-    let parent = if in_local_builder() {
-        BUILDER_PARENT_EXPR
-    } else {
-        "this"
-    };
+    let (view_class, parent) = child_view_class_and_parent(meta);
     // Which spelling of the recycle frame this project gets. Everything but the pop guard
     // belongs to the point release only; every project whose compatible version predates it keeps
     // the plain frame the older fixtures record (fixtures/reusable-call-site golden against
@@ -1571,10 +1602,7 @@ fn emit_recyclable_child(
     if common {
         emit_common_frame(node, out, indent, builders, styles);
     }
-    out.push_str(&format!(
-        "{indent}{}.observeComponentCreation2((elmtId, isInitialRender) => {{\n",
-        frame_receiver()
-    ));
+    open_observe_frame(out, indent, "");
     out.push_str(&format!("{indent}    __Recycle__.create();\n"));
     out.push_str(&format!("{indent}}}, __Recycle__);\n"));
     out.push_str(&format!("{indent}{{\n"));
@@ -1714,18 +1742,7 @@ fn emit_recyclable_child(
             "{indent}            componentCall.paramsGenerator_ = paramsLambda;\n"
         ));
     }
-    out.push_str(&format!("{indent}        }}\n"));
-    out.push_str(&format!("{indent}        else {{\n"));
-    // The update call takes the same receiver the construction did:
-    // `createComponentCreationStatement` writes `a ? (parent ? parent : this) : this` for it
-    // (process_custom_component.js), where `a` is the `isBuilder` flag the builder body set.
-    out.push_str(&format!(
-        "{indent}            {}.{}(elmtId, {});\n",
-        frame_receiver(),
-        UPDATE_STATE_VARS_OF_CHIND_BY_ELMTID,
-        state_vars_object(node, meta)
-    ));
-    out.push_str(&format!("{indent}        }}\n"));
+    emit_child_update_arm(node, meta, out, indent);
     out.push_str(&format!(
         "{indent}        ViewStackProcessor.StopGetAccessRecording();\n"
     ));
@@ -1865,6 +1882,20 @@ impl BuilderScope<'_> {
     }
 }
 
+/// Parse `text` as TypeScript and hand its statement list to `f` while the allocator and the
+/// source text are alive. A parse error — or a panic recorded by the parser — is `None`.
+fn parse_ts_block<T>(
+    text: &str,
+    f: impl for<'a, 'b> FnOnce(&'a [Statement<'b>]) -> Option<T>,
+) -> Option<T> {
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
+    if ret.panicked || !ret.errors.is_empty() {
+        return None;
+    }
+    f(&ret.program.body)
+}
+
 /// Read `text` as one expression and hand the node to `f` together with the byte offset the
 /// parse added. The text is written inside parentheses so that a leading `{` stays an object
 /// literal rather than becoming a block.
@@ -1873,19 +1904,16 @@ fn with_expression<T>(
     f: impl for<'a, 'b> FnOnce(&'a Expression<'b>, usize) -> T,
 ) -> Option<T> {
     let wrapped = format!("({text})");
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, &wrapped, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    let statement = ret.program.body.first()?;
-    let Statement::ExpressionStatement(statement) = statement else {
-        return None;
-    };
-    let Expression::ParenthesizedExpression(paren) = &statement.expression else {
-        return None;
-    };
-    Some(f(&paren.expression, 1))
+    parse_ts_block(&wrapped, |body| {
+        let statement = body.first()?;
+        let Statement::ExpressionStatement(statement) = statement else {
+            return None;
+        };
+        let Expression::ParenthesizedExpression(paren) = &statement.expression else {
+            return None;
+        };
+        Some(f(&paren.expression, 1))
+    })
 }
 
 /// Run `f` over a statement list, or hand back `None` when the text does not parse.
@@ -1971,7 +1999,23 @@ fn builder_callee<'a>(
 /// `CUSTOM_BUILDER_CONSTRUCTORS` create call to `parseBuilderNode`; the node is a call whose
 /// callee is a property access on `this`, and the arguments become the binding's parameters
 /// (measured: `fixtures/property-access-this`, `header` and `footer` on `ListItemGroup`).
+#[cfg(feature = "syntax")]
 fn bound_builder_call(text: &str, scope: &BuilderScope<'_>) -> Option<String> {
+    either_arm(
+        || typed_expr::bound_builder_call(text, scope),
+        || bound_builder_call_oxc(text, scope),
+    )
+}
+
+/// [`bound_builder_call`] on the default build: the `oxc` reading only.
+#[cfg(not(feature = "syntax"))]
+fn bound_builder_call(text: &str, scope: &BuilderScope<'_>) -> Option<String> {
+    bound_builder_call_oxc(text, scope)
+}
+
+/// The `oxc` body of [`bound_builder_call`] — the default build's reading and the typed arm's
+/// refusal fallback (function body 0 行改动).
+fn bound_builder_call_oxc(text: &str, scope: &BuilderScope<'_>) -> Option<String> {
     with_expression(text, |expression, shift| {
         let Expression::CallExpression(call) = expression else {
             return None;
@@ -1994,7 +2038,23 @@ fn bound_builder_call(text: &str, scope: &BuilderScope<'_>) -> Option<String> {
 /// (`process_component_build.js`) walks the object's members instead. `builder:` members are
 /// already in their final spelling by the time this runs, so neither `this.X.bind(this)` nor
 /// `this.X.call(this, …)` is matched again.
+#[cfg(feature = "syntax")]
 fn bind_builder_method_calls(text: &str, scope: &BuilderScope<'_>) -> String {
+    either_arm(
+        || typed_expr::bind_builder_method_calls(text, scope),
+        || bind_builder_method_calls_oxc(text, scope),
+    )
+}
+
+/// [`bind_builder_method_calls`] on the default build: the `oxc` reading only.
+#[cfg(not(feature = "syntax"))]
+fn bind_builder_method_calls(text: &str, scope: &BuilderScope<'_>) -> String {
+    bind_builder_method_calls_oxc(text, scope)
+}
+
+/// The `oxc` body of [`bind_builder_method_calls`] — the default build's reading and the typed
+/// arm's refusal fallback (function body 0 行改动).
+fn bind_builder_method_calls_oxc(text: &str, scope: &BuilderScope<'_>) -> String {
     let mut collector = BuilderCallCollector {
         source: text,
         scope,
@@ -2051,6 +2111,589 @@ impl<'a> oxc_ast_visit::Visit<'a> for BuilderCallCollector<'_, '_> {
             return;
         }
         walk::walk_call_expression(self, call);
+    }
+}
+
+/// Answer a residual expression read with one arm: the typed reading, or — when the text has
+/// no typed reading at all — the `oxc` body, counted as a fallback.
+#[cfg(feature = "syntax")]
+fn either_arm<T>(typed: impl FnOnce() -> Option<T>, oxc: impl FnOnce() -> T) -> T {
+    match crate::build::stage::utils::expr_arm() {
+        crate::build::stage::utils::ExprArm::Oxc => oxc(),
+        crate::build::stage::utils::ExprArm::Typed => match typed() {
+            Some(value) => value,
+            None => crate::build::stage::utils::fall_back(oxc),
+        },
+    }
+}
+
+/// Which arm a residual expression read answers with, and the typed bodies of those reads.
+///
+/// Every function here is the typed answer to one `oxc` body above it; the `oxc` body stays as
+/// the default build's implementation and as this arm's refusal fallback
+/// (`utils::fall_back`). `None` means the text has no typed reading at all (a parse failure or a
+/// recovered tree, counted by `utils::typed_parse`), never "read and found nothing": the
+/// `Option<Option<…>>` reads distinguish the two.
+#[cfg(feature = "syntax")]
+mod typed_expr {
+    use super::{
+        custom_builder_properties_without_key, is_component_name, BuilderScope, EXPRESSION_WRAPPER,
+    };
+    use crate::build::ets::Builder;
+    use crate::build::stage::utils::typed_core::{
+        arguments_text, block_arrow, call_arguments, callee_identifier, callee_member_name,
+        chain_suffixes, text_at, this_member_name, whole_call,
+    };
+    use crate::build::stage::utils::typed_parse;
+    use crate::syntax::ast::{
+        Argument, ArrowBody, ArrowParts, AtomKind, Expr, ExprTree, Items, LiteralValue,
+        ObjectEntryKind, ObjectKey, StatementShape, SuffixExpression, SuffixOp,
+    };
+    use crate::syntax::query::walk::{
+        walk as typed_walk, ContainerKind, WalkNode, WalkStack, WalkVisitor,
+    };
+
+    /// `with_expression` on the typed tree: the inner expression of the `( … )` wrapper, handed
+    /// to `f` with the wrapper's one-byte shift.
+    fn with_expression<T>(text: &str, f: impl FnOnce(&Expr, usize) -> T) -> Option<T> {
+        let wrapped = format!("({text})");
+        let tree = typed_parse(&wrapped)?;
+        let item = tree.items().next()?;
+        let StatementShape::Expression(statement) = item.statement_shape()? else {
+            return None;
+        };
+        let expression = statement.expression()?;
+        let atom = expression.tree().atom()?;
+        if atom.kind() != Some(AtomKind::Parenthesized) {
+            return None;
+        }
+        let inner = atom.parenthesized()?;
+        Some(f(&inner, 1))
+    }
+
+    /// `with_statements` on the typed tree: the body's statement list, directive prologue
+    /// excluded (`oxc`'s `Program::body` is the same list).
+    fn with_statements<T>(body: &str, f: impl FnOnce(Items) -> T) -> Option<T> {
+        let tree = typed_parse(body)?;
+        Some(f(tree.body()))
+    }
+
+    /// `bound_builder_call`: `this.<builder>(args)` written where a partial application is
+    /// expected.
+    pub(super) fn bound_builder_call(
+        text: &str,
+        scope: &BuilderScope<'_>,
+    ) -> Option<Option<String>> {
+        with_expression(text, |expression, shift| {
+            let tree = expression.tree();
+            let call = whole_call(&tree)?;
+            let name = this_member_name(call.base())?;
+            if !scope.names(&name) {
+                return None;
+            }
+            let arguments = arguments_text(call, text, shift);
+            Some(if arguments.is_empty() {
+                format!("this.{name}.bind(this)")
+            } else {
+                format!("this.{name}.bind(this, {arguments})")
+            })
+        })
+    }
+
+    /// The callee a builder call names — `builder_callee` on the typed tree: `this.<name>` or a
+    /// bare name the emission knows as a builder.
+    fn builder_callee(callee: &ExprTree, scope: &BuilderScope<'_>) -> Option<(String, String)> {
+        if let Some(name) = this_member_name(callee) {
+            // `this_builder_name` answers `None` for a member that is not in the builder table,
+            // not the bare name: a `this.<method>()` that is not a builder is not a builder
+            // call, and the identifier branch below cannot rescue a member access.
+            return scope.names(&name).then(|| (format!("this.{name}"), name));
+        }
+        let name = callee.atom()?.identifier()?;
+        scope.names(&name).then(|| (name.clone(), name))
+    }
+
+    /// The arguments a builder call forwards — `forwarded_builder_arguments` on the typed tree.
+    fn forwarded_builder_arguments(
+        name: &str,
+        call: &SuffixExpression,
+        source: &str,
+        shift: usize,
+    ) -> String {
+        let arguments = call_arguments(call);
+        if arguments.len() == 1 {
+            if let Argument::Expression(value) = &arguments[0] {
+                if value.tree().atom().and_then(|atom| atom.kind()) == Some(AtomKind::Object) {
+                    let text = text_at(source, value.span(), shift);
+                    if let Some(proxy) =
+                        crate::build::stage::process_custom_component::builder_param_proxy(
+                            name, &text,
+                        )
+                    {
+                        return format!(", {proxy}");
+                    }
+                }
+            }
+        }
+        let arguments = arguments_text(call, source, shift);
+        if arguments.is_empty() {
+            String::new()
+        } else {
+            format!(", {arguments}")
+        }
+    }
+
+    /// `builder_value`: the builder-value spelling of one expression — `{ builder: … }` around a
+    /// reference, or the arrow that calls the builder with `this` fixed.
+    fn builder_value(
+        tree: &ExprTree,
+        source: &str,
+        attribute: &str,
+        scope: &BuilderScope<'_>,
+        shift: usize,
+    ) -> Option<String> {
+        let without_key = custom_builder_properties_without_key(attribute);
+        if let Some(call) = whole_call(tree) {
+            let (callee, name) = builder_callee(call.base(), scope)?;
+            let arguments = forwarded_builder_arguments(&name, call, source, shift);
+            let call_text = format!("{callee}.call(this{arguments})");
+            return Some(if without_key {
+                format!("() => {{ {call_text} }}")
+            } else {
+                format!("{{ builder: () => {{ {call_text} }} }}")
+            });
+        }
+        if let Some(name) = this_member_name(tree) {
+            if !scope.names(&name) {
+                return None;
+            }
+            return Some(if without_key {
+                format!("this.{name}.bind(this)")
+            } else {
+                format!("{{ builder: this.{name}.bind(this) }}")
+            });
+        }
+        let name = tree.atom()?.identifier()?;
+        if !scope.names(&name) {
+            return None;
+        }
+        Some(if without_key {
+            format!("{name}.bind(this)")
+        } else {
+            format!("{{ builder: {name}.bind(this) }}")
+        })
+    }
+
+    /// `conditional_value`: each arm goes through `parseBuilderNode` on its own.
+    fn conditional_value(
+        tree: &ExprTree,
+        source: &str,
+        attribute: &str,
+        scope: &BuilderScope<'_>,
+        shift: usize,
+    ) -> Option<String> {
+        let ExprTree::Ternary(conditional) = tree else {
+            return None;
+        };
+        let mut changed = false;
+        let mut arm = |node: &ExprTree| -> String {
+            match builder_value(node, source, attribute, scope, shift) {
+                Some(value) => {
+                    changed = true;
+                    value
+                }
+                None => text_at(source, node.span(), shift),
+            }
+        };
+        let when_true = arm(conditional.consequence());
+        let when_false = arm(conditional.alternative());
+        let test = text_at(source, conditional.condition().span(), shift);
+        changed.then(|| format!("{test} ? {when_true} : {when_false}"))
+    }
+
+    /// `builder_argument_value`: a builder argument whose text is the whole expression.
+    pub(super) fn builder_argument_value(
+        text: &str,
+        attribute: &str,
+        builders: &[Builder],
+    ) -> Option<Option<String>> {
+        let scope = BuilderScope {
+            builders,
+            locals: None,
+        };
+        with_expression(text, |expression, shift| {
+            let tree = expression.tree();
+            conditional_value(&tree, text, attribute, &scope, shift)
+                .or_else(|| builder_value(&tree, text, attribute, &scope, shift))
+        })
+    }
+
+    /// `rewrite_conditional_builder`: the arms of a conditional, each through `parseBuilderNode`.
+    pub(super) fn rewrite_conditional_builder(
+        text: &str,
+        attribute: &str,
+        builders: &[Builder],
+    ) -> Option<Option<String>> {
+        let scope = BuilderScope {
+            builders,
+            locals: None,
+        };
+        with_expression(text, |expression, shift| {
+            conditional_value(&expression.tree(), text, attribute, &scope, shift)
+        })
+    }
+
+    /// The UI-body arrows of one construction call — `ui_body_arrows` on the typed tree: the
+    /// `Repeat` chain's `.each` / `.template` callbacks, a `ForEach`'s item generator, and a
+    /// component construction's trailing block arrow.
+    fn ui_body_arrows(tree: &ExprTree, scope: &BuilderScope<'_>) -> Vec<ArrowParts> {
+        let mut arrows = Vec::new();
+        let chain = chain_suffixes(tree);
+        for (call, _) in &chain {
+            if call.operator() != SuffixOp::Call {
+                continue;
+            }
+            let Some(name) = callee_member_name(call) else {
+                continue;
+            };
+            if name != "each" && name != "template" {
+                continue;
+            }
+            let arguments = call_arguments(call);
+            if let Some(arrow) = arguments.iter().find_map(block_arrow) {
+                arrows.push(arrow);
+            }
+        }
+        // The innermost call of a member chain is the construction itself.
+        let Some((root, _)) = chain
+            .iter()
+            .rev()
+            .find(|(call, _)| call.operator() == SuffixOp::Call)
+        else {
+            return arrows;
+        };
+        let root_arguments = call_arguments(root);
+        let trailing = root_arguments.last().and_then(block_arrow);
+        if let Some(name) = callee_identifier(root) {
+            if name == "ForEach" || name == "LazyForEach" {
+                if let Some(arrow) = root_arguments.get(1).and_then(block_arrow) {
+                    arrows.push(arrow);
+                }
+                return arrows;
+            }
+            if !is_component_name(&name) && !scope.names(&name) {
+                return arrows;
+            }
+        } else if this_member_name(root.base()).is_none_or(|name| !scope.names(&name)) {
+            // `this_builder_name` is required: a member callee that is not a builder names no UI
+            // body either.
+            return arrows;
+        }
+        if let Some(arrow) = trailing {
+            arrows.push(arrow);
+        }
+        arrows
+    }
+
+    /// The statements of one UI body, walked the way `bind_ui_statements` walks them: expression
+    /// statements, `if` branches and bare blocks.
+    fn bind_ui_statements(
+        items: Items,
+        body: &str,
+        scope: &BuilderScope<'_>,
+        edits: &mut Vec<(usize, usize, String)>,
+    ) {
+        for item in items {
+            match item.statement_shape() {
+                Some(StatementShape::Expression(statement)) => {
+                    if let Some(expression) = statement.expression() {
+                        bind_ui_expression(&expression, body, scope, edits);
+                    }
+                }
+                Some(StatementShape::If(node)) => {
+                    if let Some(consequent) = node.consequent() {
+                        bind_ui_statements(
+                            std::iter::once(consequent).collect(),
+                            body,
+                            scope,
+                            edits,
+                        );
+                    }
+                    if let Some(alternate) = node.alternate() {
+                        bind_ui_statements(
+                            std::iter::once(alternate).collect(),
+                            body,
+                            scope,
+                            edits,
+                        );
+                    }
+                }
+                Some(StatementShape::Block(block)) => {
+                    bind_ui_statements(block.items(), body, scope, edits);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// One statement expression — `bind_ui_expression`: a builder call takes the bound form, a
+    /// construction opens its UI bodies.
+    fn bind_ui_expression(
+        expression: &Expr,
+        body: &str,
+        scope: &BuilderScope<'_>,
+        edits: &mut Vec<(usize, usize, String)>,
+    ) {
+        let tree = expression.tree();
+        let Some(call) = whole_call(&tree) else {
+            return;
+        };
+        if let Some(name) = this_member_name(call.base()) {
+            if scope.names(&name) {
+                let insert = call.base().span().1;
+                edits.push((insert, insert, ".bind(this)".to_string()));
+                let arguments = call_arguments(call);
+                if arguments.len() == 1 {
+                    if let Argument::Expression(value) = &arguments[0] {
+                        if value.tree().atom().and_then(|atom| atom.kind())
+                            == Some(AtomKind::Object)
+                        {
+                            let (start, end) = value.span();
+                            let text = text_at(body, (start, end), 0);
+                            if let Some(proxy) =
+                                crate::build::stage::process_custom_component::builder_param_proxy(
+                                    &name, &text,
+                                )
+                            {
+                                edits.push((start, end, proxy));
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        for arrow in ui_body_arrows(&tree, scope) {
+            if let Some(ArrowBody::Block(block)) = arrow.body() {
+                bind_ui_statements(block.items(), body, scope, edits);
+            }
+        }
+    }
+
+    /// `bind_ui_builder_statements`: every statement-level builder call of one UI body.
+    pub(super) fn bind_ui_builder_statements(
+        body: &str,
+        scope: &BuilderScope<'_>,
+    ) -> Option<String> {
+        let mut edits = Vec::new();
+        with_statements(body, |items| {
+            bind_ui_statements(items, body, scope, &mut edits)
+        })?;
+        Some(crate::build::ets_assemble::apply_replacements(body, &edits))
+    }
+
+    /// The collector `BuilderCallCollector` is: every call the walk reaches, `this.<builder>`
+    /// ones recorded, arrows and recorded calls not entered.
+    struct Collector<'a, 'b> {
+        scope: &'b BuilderScope<'a>,
+        /// The text the argument slices are cut from — the **unwrapped** text, exactly the
+        /// `source` `BuilderCallCollector` carries (the spans are the wrapped text's, so the
+        /// one-argument read takes the wrapper back off).
+        source: &'b str,
+        edits: Vec<(usize, usize, String)>,
+    }
+
+    impl WalkVisitor for Collector<'_, '_> {
+        fn enter(&mut self, node: &WalkNode, stack: &WalkStack<'_>) {
+            // `visit_arrow_function_expression` is empty in the `oxc` collector: nothing inside
+            // an arrow is read.
+            if stack
+                .containers()
+                .any(|frame| frame.container() == Some(ContainerKind::Arrow))
+            {
+                return;
+            }
+            let Some(expression) = node.expr() else {
+                return;
+            };
+            let (start, end) = expression.span();
+            // A recorded call is not entered either (`visit_call_expression` records and
+            // returns), so nothing inside its written range is read.
+            if self
+                .edits
+                .iter()
+                .any(|(recorded, recorded_end, _)| start >= *recorded && end <= *recorded_end)
+            {
+                return;
+            }
+            for (call, span) in chain_suffixes(&expression.tree()) {
+                if call.operator() != SuffixOp::Call {
+                    continue;
+                }
+                let Some(name) = this_member_name(call.base()) else {
+                    continue;
+                };
+                if !self.scope.names(&name) {
+                    continue;
+                }
+                let arguments = arguments_text(call, self.source, EXPRESSION_WRAPPER.len());
+                let replacement = if arguments.is_empty() {
+                    format!("this.{name}.bind(this)")
+                } else {
+                    format!("this.{name}.bind(this, {arguments})")
+                };
+                self.edits.push((span.0, span.1, replacement));
+                // The outermost builder call of a chain is recorded first; the calls inside it
+                // are inside this span and the guard above skips them.
+                break;
+            }
+        }
+    }
+
+    /// `bind_builder_method_calls`: bind every builder-method call written inside an attribute
+    /// object.
+    pub(super) fn bind_builder_method_calls(
+        text: &str,
+        scope: &BuilderScope<'_>,
+    ) -> Option<String> {
+        let wrapped = format!("{EXPRESSION_WRAPPER}{text});");
+        let tree = typed_parse(&wrapped)?;
+        let mut collector = Collector {
+            scope,
+            source: text,
+            edits: Vec::new(),
+        };
+        typed_walk(&tree, &mut collector);
+        let shift = EXPRESSION_WRAPPER.len();
+        let edits: Vec<(usize, usize, String)> = collector
+            .edits
+            .into_iter()
+            .map(|(start, end, replacement)| (start - shift, end - shift, replacement))
+            .collect();
+        Some(crate::build::ets_assemble::apply_replacements(text, &edits))
+    }
+
+    /// `rewrite_drag_start_returns`: the callback's returned builder calls become the
+    /// `{ builder: … }` object.
+    pub(super) fn rewrite_drag_start_returns(
+        args: &str,
+        attribute: &str,
+        builders: &[Builder],
+    ) -> Option<Option<String>> {
+        let scope = BuilderScope {
+            builders,
+            locals: None,
+        };
+        let shift = EXPRESSION_WRAPPER.len();
+        let wrapped = format!("{EXPRESSION_WRAPPER}{args})");
+        let tree = typed_parse(&wrapped)?;
+        let Some(item) = tree.items().next() else {
+            return Some(None);
+        };
+        let Some(StatementShape::Expression(statement)) = item.statement_shape() else {
+            return Some(None);
+        };
+        let Some(expression) = statement.expression() else {
+            return Some(None);
+        };
+        let expression_tree = expression.tree();
+        let Some(call) = whole_call(&expression_tree) else {
+            return Some(None);
+        };
+        let arguments = call_arguments(call);
+        let Some(arrow) = arguments.first().and_then(block_arrow) else {
+            return Some(None);
+        };
+        let Some(ArrowBody::Block(block)) = arrow.body() else {
+            return Some(None);
+        };
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        for item in block.items() {
+            let Some(StatementShape::Return(statement)) = item.statement_shape() else {
+                continue;
+            };
+            let Some(argument) = statement.argument() else {
+                continue;
+            };
+            if let Some(replacement) =
+                builder_value(&argument.tree(), args, attribute, &scope, shift)
+            {
+                let (start, end) = argument.span();
+                edits.push((start - shift, end - shift, replacement));
+            }
+        }
+        if edits.is_empty() {
+            return Some(None);
+        }
+        Some(Some(crate::build::ets_assemble::apply_replacements(
+            args, &edits,
+        )))
+    }
+
+    /// `xcomponent_container_type`: the `type` initializer spellings `isXComponentContainer`
+    /// accepts, compared as written.
+    fn container_type(value: &ExprTree, source: &str) -> bool {
+        let (start, end) = value.span();
+        let text = source.get(start..end).unwrap_or_default().trim();
+        match value {
+            ExprTree::Atom(_) => match value.atom().and_then(|atom| atom.kind()) {
+                Some(AtomKind::Literal(LiteralValue::String(_))) => {
+                    text == "'component'" || text == "\"component\""
+                }
+                Some(AtomKind::Literal(LiteralValue::Number { .. })) => text == "1",
+                _ => false,
+            },
+            ExprTree::Suffix(member) => {
+                member.operator() == SuffixOp::Member && text == "XComponentType.COMPONENT"
+            }
+            _ => false,
+        }
+    }
+
+    /// `xcomponent_container`: whether an `XComponent`'s first argument carries the `type`
+    /// initializer that makes it a container.
+    pub(super) fn xcomponent_container(create_args: &str) -> Option<bool> {
+        let source = format!("f({create_args});");
+        let tree = typed_parse(&source)?;
+        let Some(item) = tree.items().next() else {
+            return Some(false);
+        };
+        let Some(StatementShape::Expression(statement)) = item.statement_shape() else {
+            return Some(false);
+        };
+        let Some(expression) = statement.expression() else {
+            return Some(false);
+        };
+        let expression_tree = expression.tree();
+        let Some(call) = whole_call(&expression_tree) else {
+            return Some(false);
+        };
+        let arguments = call_arguments(call);
+        let Some(Argument::Expression(first)) = arguments.first() else {
+            return Some(false);
+        };
+        let value_tree = first.tree();
+        let Some(atom) = value_tree.atom() else {
+            return Some(false);
+        };
+        if atom.kind() != Some(AtomKind::Object) {
+            return Some(false);
+        }
+        Some(atom.object_entries().iter().any(|entry| {
+            if entry.kind() != ObjectEntryKind::Pair {
+                return false;
+            }
+            let Some(ObjectKey::Identifier(key)) = entry.key() else {
+                return false;
+            };
+            if key != super::XCOMPONENT_TYPE_PROPERTY {
+                return false;
+            }
+            let Some(value) = entry.value() else {
+                return false;
+            };
+            container_type(&value.tree(), &source)
+        }))
     }
 }
 
@@ -2140,7 +2783,23 @@ fn block_arrow<'a, 'b>(argument: &'a Argument<'b>) -> Option<&'a ArrowFunctionEx
 /// `transferBuilderCall` (`process_component_build.js`) is reached from `processComponentChild`
 /// for `ComponentType.customBuilderMethod` / `builderParamMethod`, which is why the walk follows
 /// the UI-body arrows [`ui_body_arrows`] reports and nothing else.
+#[cfg(feature = "syntax")]
 fn bind_ui_builder_statements(body: &str, scope: &BuilderScope<'_>) -> String {
+    either_arm(
+        || typed_expr::bind_ui_builder_statements(body, scope),
+        || bind_ui_builder_statements_oxc(body, scope),
+    )
+}
+
+/// [`bind_ui_builder_statements`] on the default build: the `oxc` reading only.
+#[cfg(not(feature = "syntax"))]
+fn bind_ui_builder_statements(body: &str, scope: &BuilderScope<'_>) -> String {
+    bind_ui_builder_statements_oxc(body, scope)
+}
+
+/// The `oxc` body of [`bind_ui_builder_statements`] — the default build's reading and the
+/// typed arm's refusal fallback (function body 0 行改动).
+fn bind_ui_builder_statements_oxc(body: &str, scope: &BuilderScope<'_>) -> String {
     let mut edits = Vec::new();
     with_statements(body, |statements| {
         bind_ui_statements(statements, body, scope, &mut edits)
@@ -2301,46 +2960,63 @@ fn forwarded_builder_arguments(
 /// `processDragStartBuilder` (`process_component_build.js`) walks the arrow's statements and
 /// hands every returned expression to `parseBuilderNode` — `checkStatement` → `processInitializer`
 /// — so a returned builder call becomes `{ builder: () => { this.X.call(this, …) } }`.
+#[cfg(feature = "syntax")]
 fn rewrite_drag_start_returns(args: &str, attribute: &str, builders: &[Builder]) -> Option<String> {
+    either_arm(
+        || typed_expr::rewrite_drag_start_returns(args, attribute, builders),
+        || rewrite_drag_start_returns_oxc(args, attribute, builders),
+    )
+}
+
+/// [`rewrite_drag_start_returns`] on the default build: the `oxc` reading only.
+#[cfg(not(feature = "syntax"))]
+fn rewrite_drag_start_returns(args: &str, attribute: &str, builders: &[Builder]) -> Option<String> {
+    rewrite_drag_start_returns_oxc(args, attribute, builders)
+}
+
+/// The `oxc` body of [`rewrite_drag_start_returns`] — the default build's reading and the typed
+/// arm's refusal fallback (function body 0 行改动).
+fn rewrite_drag_start_returns_oxc(
+    args: &str,
+    attribute: &str,
+    builders: &[Builder],
+) -> Option<String> {
     let scope = BuilderScope {
         builders,
         locals: None,
     };
     let shift = EXPRESSION_WRAPPER.len();
     let wrapped = format!("{EXPRESSION_WRAPPER}{args})");
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, &wrapped, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    let statement = ret.program.body.first()?;
-    let Statement::ExpressionStatement(statement) = statement else {
-        return None;
-    };
-    let Expression::CallExpression(call) = &statement.expression else {
-        return None;
-    };
-    let arrow = block_arrow(call.arguments.first()?)?;
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for statement in &arrow.body.statements {
-        let Statement::ReturnStatement(statement) = statement else {
-            continue;
+    parse_ts_block(&wrapped, |body| {
+        let statement = body.first()?;
+        let Statement::ExpressionStatement(statement) = statement else {
+            return None;
         };
-        let Some(argument) = &statement.argument else {
-            continue;
+        let Expression::CallExpression(call) = &statement.expression else {
+            return None;
         };
-        if let Some(replacement) = builder_value(argument, args, attribute, &scope, shift) {
-            edits.push((
-                argument.span().start as usize - shift,
-                argument.span().end as usize - shift,
-                replacement,
-            ));
+        let arrow = block_arrow(call.arguments.first()?)?;
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        for statement in &arrow.body.statements {
+            let Statement::ReturnStatement(statement) = statement else {
+                continue;
+            };
+            let Some(argument) = &statement.argument else {
+                continue;
+            };
+            if let Some(replacement) = builder_value(argument, args, attribute, &scope, shift) {
+                edits.push((
+                    argument.span().start as usize - shift,
+                    argument.span().end as usize - shift,
+                    replacement,
+                ));
+            }
         }
-    }
-    if edits.is_empty() {
-        return None;
-    }
-    Some(crate::build::ets_assemble::apply_replacements(args, &edits))
+        if edits.is_empty() {
+            return None;
+        }
+        Some(crate::build::ets_assemble::apply_replacements(args, &edits))
+    })
 }
 
 /// `$$expr` written as a property value: `{ value: expr, changeEvent: newValue => { expr = newValue; } }`.
@@ -2668,21 +3344,28 @@ pub(crate) fn rewrite_builder_properties(
     // there is bound the same way a `builder:` member is. `preview:` does the same and was the
     // one left unbound (fixtures/r01-preview-member golden reads
     // `preview: this.previewBuilder.bind(this)` while hvolt emitted the bare reference).
-    let out = rewrite_title_builders(&out, builders);
-    rewrite_preview_builders(&out, builders)
+    let out = rewrite_member_named_builders(&out, "title:", builders);
+    rewrite_member_named_builders(&out, "preview:", builders)
 }
 
-/// `preview:` takes a builder reference exactly as `title:` does.
+/// A `title:` / `preview:` member whose value names a builder takes the `.bind(this)` form.
 ///
-/// `processObjectPropertyBuilder` lists `preview` among the member keys that expect a builder;
-/// the `builder:` walk does not reach it because it only looks for that one key.
-fn rewrite_preview_builders(text: &str, builders: &[Builder]) -> String {
+/// `processObjectPropertyBuilder` lists the member keys that expect a builder; the `builder:` walk
+/// does not reach `preview` because it only looks for that one key (`fixtures/r01-preview-member`
+/// golden reads `preview: this.previewBuilder.bind(this)` while hvolt emitted the bare reference).
+///
+/// Only a builder reference is rewritten: an inline arrow, a string, and an options object
+/// (`title: { title: $r(…) }`) are values that have no receiver to bind
+/// (measured: `fixtures/bind-sheet-title`).
+///
+/// `needle` is the member key together with its colon (`"title:"`, `"preview:"`).
+fn rewrite_member_named_builders(text: &str, needle: &str, builders: &[Builder]) -> String {
     let mut out = String::new();
     let mut copied = 0;
     let mut from = 0;
-    while let Some(found) = text[from..].find("preview:") {
+    while let Some(found) = text[from..].find(needle) {
         let at = from + found;
-        let after = at + "preview:".len();
+        let after = at + needle.len();
         let rest = text[after..].trim_start();
         let start = text.len() - rest.len();
         let end = property_value_end(text, start);
@@ -2734,33 +3417,20 @@ fn bound_global_builder_member(value: &str) -> Option<String> {
     Some(format!("{name}.bind(this, {forwarded})"))
 }
 
-/// A `title:` member whose value names a builder takes the `.bind(this)` form.
-///
-/// Only a builder reference is rewritten: an inline arrow, a string, and an options object
-/// (`title: { title: $r(…) }`) are values that have no receiver to bind
-/// (measured: `fixtures/bind-sheet-title`).
-fn rewrite_title_builders(text: &str, builders: &[Builder]) -> String {
-    let mut out = String::new();
-    let mut copied = 0;
-    let mut from = 0;
-    while let Some(found) = text[from..].find("title:") {
-        let at = from + found;
-        let after = at + "title:".len();
-        let rest = text[after..].trim_start();
-        let start = text.len() - rest.len();
-        let end = property_value_end(text, start);
-        let value = text[start..end].trim_end();
-        if named_builder(value).is_some_and(|name| in_builder_scope(name, builders)) {
-            out.push_str(&text[copied..start]);
-            out.push_str(&format!("{value}.bind(this)"));
-            copied = start + value.len();
-            from = copied;
-            continue;
-        }
-        from = after;
+/// One step of a quoted-text scan: while inside a quote, consume `ch` and keep the escape state
+/// up to date. Returns whether the caller was inside a quote and must not read `ch` as syntax.
+fn inside_quoted_span(quote: &mut Option<char>, escaped: &mut bool, ch: char) -> bool {
+    let Some(open) = *quote else {
+        return false;
+    };
+    if *escaped {
+        *escaped = false;
+    } else if ch == '\\' {
+        *escaped = true;
+    } else if ch == open {
+        *quote = None;
     }
-    out.push_str(&text[copied..]);
-    out
+    true
 }
 
 /// The end of the property value that begins at `start`: the next top-level `,`, or the `}`
@@ -2773,14 +3443,7 @@ fn property_value_end(text: &str, start: usize) -> usize {
     let mut quote: Option<char> = None;
     let mut escaped = false;
     for (offset, ch) in text[start..].char_indices() {
-        if let Some(open) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == open {
-                quote = None;
-            }
+        if inside_quoted_span(&mut quote, &mut escaped, ch) {
             continue;
         }
         match ch {
@@ -2888,14 +3551,7 @@ fn is_function_expression(argument: &str) -> bool {
     let mut escaped = false;
     let mut previous = '\0';
     for ch in argument.chars() {
-        if let Some(open) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == open {
-                quote = None;
-            }
+        if inside_quoted_span(&mut quote, &mut escaped, ch) {
             previous = ch;
             continue;
         }
@@ -2962,29 +3618,46 @@ fn with_builder_params(mut builders: Vec<Builder>, comp: &ComponentInfo) -> Vec<
         if name.is_empty() || builders.iter().any(|builder| builder.name == name) {
             continue;
         }
-        builders.push(Builder {
-            name,
-            params: Vec::new(),
-            body: String::new(),
-            is_export: false,
-            order: 0,
-            comment: Vec::new(),
-        });
+        push_builder_name(&mut builders, name);
     }
     for field in &comp.fields {
         if !field.has("BuilderParam") || builders.iter().any(|builder| builder.name == field.name) {
             continue;
         }
-        builders.push(Builder {
-            name: field.name.clone(),
-            params: Vec::new(),
-            body: String::new(),
-            is_export: false,
-            order: 0,
-            comment: Vec::new(),
-        });
+        push_builder_name(&mut builders, field.name.clone());
     }
     builders
+}
+
+/// Register `name` as a plain builder: no parameters, no body, not exported.
+fn push_builder_name(builders: &mut Vec<Builder>, name: String) {
+    builders.push(Builder {
+        name,
+        params: Vec::new(),
+        body: String::new(),
+        is_export: false,
+        order: 0,
+        comment: Vec::new(),
+    });
+}
+
+/// Register the struct's `@BuilderParam` fields as builder names and bind every statement-level
+/// builder call in `prepared_body` against the extended table.
+fn bind_component_builders(
+    prepared_body: String,
+    builders: Vec<Builder>,
+    comp: &ComponentInfo,
+    local: &FileFacts,
+) -> (String, Vec<Builder>) {
+    let builders = with_builder_params(builders, comp);
+    let prepared_body = bind_ui_builder_statements(
+        &prepared_body,
+        &BuilderScope {
+            builders: &builders,
+            locals: Some(&local.names),
+        },
+    );
+    (prepared_body, builders)
 }
 
 /// Whether `attribute`'s builder argument is written without the `builder:` key
@@ -3147,7 +3820,23 @@ fn xcomponent_module_argument(name: &str, create: &str) -> String {
 /// (`XCOMPONENT_DOUBLE_QUOTATION`), the numeric literal `1`, and `XComponentType.COMPONENT`
 /// (`XCOMPONENTTYPE` + `XCOMPONENTTYPE_CONTAINER`). The reference compares the initializer's
 /// *text*, which is why both quote styles are two separate constants there.
+#[cfg(feature = "syntax")]
 fn xcomponent_container(create_args: &str) -> bool {
+    either_arm(
+        || typed_expr::xcomponent_container(create_args),
+        || xcomponent_container_oxc(create_args),
+    )
+}
+
+/// [`xcomponent_container`] on the default build: the `oxc` reading only.
+#[cfg(not(feature = "syntax"))]
+fn xcomponent_container(create_args: &str) -> bool {
+    xcomponent_container_oxc(create_args)
+}
+
+/// The `oxc` body of [`xcomponent_container`] — the default build's reading and the typed arm's
+/// refusal fallback (function body 0 行改动).
+fn xcomponent_container_oxc(create_args: &str) -> bool {
     let source = format!("f({create_args});");
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, &source, SourceType::ts()).parse();
@@ -3221,23 +3910,49 @@ fn emit_gesture(args: &str, mode: &str, out: &mut String, indent: &str, builders
         }
         out.push_str(&format!("{indent}    GestureGroup.pop();\n"));
     } else {
-        match create_arguments(root_call, &source) {
-            Some(arguments) => out.push_str(&format!(
-                "{indent}    {root}.create({});\n",
-                rewrite_arguments(&arguments, &root, "create", builders)
-            )),
-            None => out.push_str(&format!("{indent}    {root}.create();\n")),
-        }
-        for attribute in &attributes {
-            out.push_str(&format!(
-                "{indent}    {root}.{}({});\n",
-                attribute.name,
-                rewrite_arguments(&attribute.args, &root, &attribute.name, builders)
-            ));
-        }
-        out.push_str(&format!("{indent}    {root}.pop();\n"));
+        emit_gesture_frame(
+            &root,
+            root_call,
+            &attributes,
+            &source,
+            out,
+            indent,
+            builders,
+        );
     }
     out.push_str(&format!("{indent}    globalThis.Gesture.pop();\n"));
+}
+
+/// One frame of a gesture chain: `X.create(…); X.attr(…); X.pop();`.
+///
+/// A `GestureGroup`'s child is written by the same frame without the
+/// `globalThis.Gesture.create/pop` pair around it — the group opened that frame and closes it
+/// after the last child (`process_component_build.js` `processGestureType`), which is why this is
+/// the shared body of both call sites.
+fn emit_gesture_frame(
+    root: &str,
+    root_call: &CallExpression<'_>,
+    attributes: &[UiAttribute],
+    source: &str,
+    out: &mut String,
+    indent: &str,
+    builders: &[Builder],
+) {
+    match create_arguments(root_call, source) {
+        Some(arguments) => out.push_str(&format!(
+            "{indent}    {root}.create({});\n",
+            rewrite_arguments(&arguments, root, "create", builders)
+        )),
+        None => out.push_str(&format!("{indent}    {root}.create();\n")),
+    }
+    for attribute in attributes {
+        out.push_str(&format!(
+            "{indent}    {root}.{}({});\n",
+            attribute.name,
+            rewrite_arguments(&attribute.args, root, &attribute.name, builders)
+        ));
+    }
+    out.push_str(&format!("{indent}    {root}.pop();\n"));
 }
 
 /// One child of a `GestureGroup`, written as its own frame: `X.create(); X.attr(…); X.pop();`.
@@ -3260,21 +3975,7 @@ fn emit_gesture_child(
     let Some((root, root_call, attributes)) = component_chain(call, source) else {
         return;
     };
-    match create_arguments(root_call, source) {
-        Some(arguments) => out.push_str(&format!(
-            "{indent}    {root}.create({});\n",
-            rewrite_arguments(&arguments, &root, "create", builders)
-        )),
-        None => out.push_str(&format!("{indent}    {root}.create();\n")),
-    }
-    for attribute in &attributes {
-        out.push_str(&format!(
-            "{indent}    {root}.{}({});\n",
-            attribute.name,
-            rewrite_arguments(&attribute.args, &root, &attribute.name, builders)
-        ));
-    }
-    out.push_str(&format!("{indent}    {root}.pop();\n"));
+    emit_gesture_frame(&root, root_call, &attributes, source, out, indent, builders);
 }
 
 /// The retake id of a node: the string literal it hands to `.id(…)`.
@@ -3309,10 +4010,7 @@ fn emit_if(
     extends: &[ExtendFn],
     styles: &[StyleFn],
 ) {
-    out.push_str(&format!(
-        "{indent}{}.observeComponentCreation2((elmtId, isInitialRender) => {{\n",
-        frame_receiver()
-    ));
+    open_observe_frame(out, indent, "");
     out.push_str(&format!("{indent}    If.create();\n"));
     // The comment above the `if` lands between `If.create();` and the condition, not above the
     // `create` call (`fixtures/comment-leading`, marker `IF_START`).
@@ -3548,10 +4246,7 @@ fn emit_for_each(
     extends: &[ExtendFn],
     styles: &[StyleFn],
 ) {
-    out.push_str(&format!(
-        "{indent}{}.observeComponentCreation2((elmtId, isInitialRender) => {{\n",
-        frame_receiver()
-    ));
+    open_observe_frame(out, indent, "");
     push_comments(out, &loop_.comment, &format!("{indent}    "));
     out.push_str(&format!("{indent}    ForEach.create();\n"));
     // The attributes written on the loop itself come next, before the item generator — the
@@ -3978,7 +4673,23 @@ fn parse_builder_node(text: &str, attribute: &str, builders: &[Builder]) -> Opti
 }
 
 /// [`parse_builder_node`] for a value whose text is the whole expression.
+#[cfg(feature = "syntax")]
 fn builder_argument_value(text: &str, attribute: &str, builders: &[Builder]) -> Option<String> {
+    either_arm(
+        || typed_expr::builder_argument_value(text, attribute, builders),
+        || builder_argument_value_oxc(text, attribute, builders),
+    )
+}
+
+/// [`builder_argument_value`] on the default build: the `oxc` reading only.
+#[cfg(not(feature = "syntax"))]
+fn builder_argument_value(text: &str, attribute: &str, builders: &[Builder]) -> Option<String> {
+    builder_argument_value_oxc(text, attribute, builders)
+}
+
+/// The `oxc` body of [`builder_argument_value`] — the default build's reading and the typed
+/// arm's refusal fallback (function body 0 行改动).
+fn builder_argument_value_oxc(text: &str, attribute: &str, builders: &[Builder]) -> Option<String> {
     let scope = BuilderScope {
         builders,
         locals: None,
@@ -4022,7 +4733,31 @@ fn conditional_value(
 }
 
 /// [`conditional_value`] for a value whose text is the whole expression.
+#[cfg(feature = "syntax")]
 fn rewrite_conditional_builder(
+    text: &str,
+    attribute: &str,
+    builders: &[Builder],
+) -> Option<String> {
+    either_arm(
+        || typed_expr::rewrite_conditional_builder(text, attribute, builders),
+        || rewrite_conditional_builder_oxc(text, attribute, builders),
+    )
+}
+
+/// [`rewrite_conditional_builder`] on the default build: the `oxc` reading only.
+#[cfg(not(feature = "syntax"))]
+fn rewrite_conditional_builder(
+    text: &str,
+    attribute: &str,
+    builders: &[Builder],
+) -> Option<String> {
+    rewrite_conditional_builder_oxc(text, attribute, builders)
+}
+
+/// The `oxc` body of [`rewrite_conditional_builder`] — the default build's reading and the
+/// typed arm's refusal fallback (function body 0 行改动).
+fn rewrite_conditional_builder_oxc(
     text: &str,
     attribute: &str,
     builders: &[Builder],
@@ -4077,6 +4812,51 @@ fn emit_attribute_list(
     }
 }
 
+/// Write the `@Extend` helper call an attribute names (`__Comp__name(args)`), returning whether
+/// one was written.
+fn emit_extend_call(
+    extends: &[ExtendFn],
+    attribute: &UiAttribute,
+    name: &str,
+    out: &mut String,
+    indent: &str,
+) -> bool {
+    let Some(extend) = extends
+        .iter()
+        .find(|candidate| candidate.name == attribute.name && candidate.comp == *name)
+    else {
+        return false;
+    };
+    out.push_str(&format!(
+        "{indent}    __{}__{}({});\n",
+        extend.comp, extend.name, attribute.args
+    ));
+    true
+}
+
+/// The source line of one attribute write: `.bind(this)` when the attribute takes a builder
+/// reference, and its arguments reprinted at the write's own indentation.
+fn attribute_write_line(
+    name: &str,
+    attribute: &UiAttribute,
+    builders: &[Builder],
+    prefix: &str,
+) -> String {
+    format!(
+        "{prefix}{name}.{}{}({});\n",
+        attribute.name,
+        if binds_attribute_function(&attribute.name) {
+            ".bind(this)"
+        } else {
+            ""
+        },
+        reprint_attribute_arguments(
+            &rewrite_arguments(&attribute.args, name, &attribute.name, builders),
+            prefix,
+        )
+    )
+}
+
 /// The attribute writes of a component that is not `@Reusable`: every write, in source order,
 /// with no guard.
 #[allow(clippy::too_many_arguments)] // Each parameter is a distinct table the list needs.
@@ -4110,28 +4890,7 @@ fn emit_attribute_writes_in_order(
         // A `gesture(…)` call is not an attribute write: the comment is not repeated above it
         // (measured: `fixtures/node-comment`, whose golden keeps three copies and none before
         // `globalThis.Gesture.create(…)`).
-        // `.gesture()` / `.priorityGesture()` / `.parallelGesture()` differ only in the priority
-        // the generated frame opens: Low, High and Parallel (measured on
-        // /tmp/hvroot/fixtures/gesture-{low,priority,parallel}/golden/Index.ts).
-        if matches!(
-            attribute.name.as_str(),
-            "gesture" | "priorityGesture" | "parallelGesture"
-        ) {
-            let mode = match attribute.name.as_str() {
-                "priorityGesture" => "High",
-                "parallelGesture" => "Parallel",
-                _ => "Low",
-            };
-            emit_gesture(&attribute.args, mode, out, indent, builders);
-            continue;
-        }
-        // `.stateStyles({ pressed: { .opacity(0.62) } })` is not an attribute write: the reference
-        // opens the visual state, writes that state's attributes, and closes it (measured on
-        // fixtures/state-style-lowering `Index.ts`: `ViewStackProcessor.visualState("pressed")`,
-        // `Text.opacity(0.62)`, `ViewStackProcessor.visualState()`).
-        if attribute.name == "stateStyles"
-            && emit_state_styles(&attribute.args, name, out, indent, styles, builders)
-        {
+        if emit_attribute_own_frame(attribute, name, out, indent, builders, styles) {
             continue;
         }
         // An `@Extend` / `@AnimatableExtend` call is not an attribute write either: the comment is
@@ -4151,14 +4910,7 @@ fn emit_attribute_writes_in_order(
         }
         // An `@Extend` helper is a free function; a `@Styles` function is inlined at its call
         // site; anything else is an ordinary attribute write on the component.
-        if let Some(extend) = extends
-            .iter()
-            .find(|candidate| candidate.name == attribute.name && candidate.comp == *name)
-        {
-            out.push_str(&format!(
-                "{indent}    __{}__{}({});\n",
-                extend.comp, extend.name, attribute.args
-            ));
+        if emit_extend_call(extends, attribute, name, out, indent) {
             continue;
         }
         if let Some(style) = styles
@@ -4175,21 +4927,50 @@ fn emit_attribute_writes_in_order(
             emit_animatable_call(attribute, &format!("{indent}    "), out);
             continue;
         }
-        out.push_str(&format!(
-            "{attribute_indent}    {name}.{}{}({});\n",
-            attribute.name,
-            if binds_attribute_function(&attribute.name) {
-                ".bind(this)"
-            } else {
-                ""
-            },
-            reprint_attribute_arguments(
-                &rewrite_arguments(&attribute.args, name, &attribute.name, builders),
-                &format!("{attribute_indent}    "),
-            )
+        out.push_str(&attribute_write_line(
+            name,
+            attribute,
+            builders,
+            &format!("{attribute_indent}    "),
         ));
     }
     animation_closed
+}
+
+/// The two attribute shapes that are not attribute writes: a gesture call and a `stateStyles`
+/// write, each of which opens (and closes) its own frame in the output.
+///
+/// `.gesture()` / `.priorityGesture()` / `.parallelGesture()` differ only in the priority the
+/// generated frame opens: Low, High and Parallel (measured on
+/// fixtures/gesture-{low,priority,parallel}/golden/Index.ts). A `.stateStyles({…})` is not an
+/// attribute write either: the reference opens the visual state, writes that state's attributes,
+/// and closes it (measured on fixtures/state-style-lowering `Index.ts`: `ViewStackProcessor.
+/// visualState("pressed")`, `Text.opacity(0.62)`, `ViewStackProcessor.visualState()`).
+///
+/// Returns whether the attribute was consumed here. A `stateStyles` whose argument is not a state
+/// list is not consumed, so the caller keeps printing it as an ordinary write.
+fn emit_attribute_own_frame(
+    attribute: &UiAttribute,
+    name: &str,
+    out: &mut String,
+    indent: &str,
+    builders: &[Builder],
+    styles: &[StyleFn],
+) -> bool {
+    if matches!(
+        attribute.name.as_str(),
+        "gesture" | "priorityGesture" | "parallelGesture"
+    ) {
+        let mode = match attribute.name.as_str() {
+            "priorityGesture" => "High",
+            "parallelGesture" => "Parallel",
+            _ => "Low",
+        };
+        emit_gesture(&attribute.args, mode, out, indent, builders);
+        return true;
+    }
+    attribute.name == "stateStyles"
+        && emit_state_styles(&attribute.args, name, out, indent, styles, builders)
 }
 
 /// One `@Styles` call's body, written where the call stood.
@@ -4258,36 +5039,50 @@ enum StateBody {
     StyleRef(String),
 }
 
+/// The next `name:` key of a comma-separated member list, or `None` when the list ends or the
+/// shape is not a `name:` pair.
+///
+/// `index` is advanced past the separators, the key, its colon and the whitespace after it. Both
+/// callers stop scanning on `None` and return the members read so far, which is what they did at
+/// these points before the scan was shared (`break` for the end of the list, `return out` for a
+/// malformed member — the loop is the last statement, so the two exits produced the same value).
+fn next_member_key(chars: &[char], index: &mut usize) -> Option<String> {
+    while *index < chars.len() && (chars[*index].is_whitespace() || chars[*index] == ',') {
+        *index += 1;
+    }
+    if *index >= chars.len() {
+        return None;
+    }
+    let start = *index;
+    while *index < chars.len() && (chars[*index].is_alphanumeric() || chars[*index] == '_') {
+        *index += 1;
+    }
+    if *index == start {
+        return None;
+    }
+    let name: String = chars[start..*index].iter().collect();
+    while *index < chars.len() && chars[*index].is_whitespace() {
+        *index += 1;
+    }
+    if *index >= chars.len() || chars[*index] != ':' {
+        return None;
+    }
+    *index += 1;
+    while *index < chars.len() && chars[*index].is_whitespace() {
+        *index += 1;
+    }
+    Some(name)
+}
+
 /// `pressed: { opacity: (.62) }, disabled: { … }` as `(state, [(attribute, value)])`.
 fn state_blocks(body: &str) -> Vec<(String, StateBody)> {
     let chars: Vec<char> = body.chars().collect();
     let mut out = Vec::new();
     let mut index = 0usize;
     while index < chars.len() {
-        while index < chars.len() && (chars[index].is_whitespace() || chars[index] == ',') {
-            index += 1;
-        }
-        if index >= chars.len() {
+        let Some(state) = next_member_key(&chars, &mut index) else {
             break;
-        }
-        let start = index;
-        while index < chars.len() && (chars[index].is_alphanumeric() || chars[index] == '_') {
-            index += 1;
-        }
-        if index == start {
-            return out;
-        }
-        let state: String = chars[start..index].iter().collect();
-        while index < chars.len() && chars[index].is_whitespace() {
-            index += 1;
-        }
-        if index >= chars.len() || chars[index] != ':' {
-            return out;
-        }
-        index += 1;
-        while index < chars.len() && chars[index].is_whitespace() {
-            index += 1;
-        }
+        };
         // `state: this.styleName` -- a `@Styles` member inlined at the state.
         if index + 4 < chars.len() && chars[index..index + 4] == ['t', 'h', 'i', 's'] {
             let rest: String = chars[index..].iter().collect();
@@ -4337,30 +5132,9 @@ fn attribute_pairs(inner: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut index = 0usize;
     while index < chars.len() {
-        while index < chars.len() && (chars[index].is_whitespace() || chars[index] == ',') {
-            index += 1;
-        }
-        if index >= chars.len() {
+        let Some(name) = next_member_key(&chars, &mut index) else {
             break;
-        }
-        let start = index;
-        while index < chars.len() && (chars[index].is_alphanumeric() || chars[index] == '_') {
-            index += 1;
-        }
-        if index == start {
-            return out;
-        }
-        let name: String = chars[start..index].iter().collect();
-        while index < chars.len() && chars[index].is_whitespace() {
-            index += 1;
-        }
-        if index >= chars.len() || chars[index] != ':' {
-            return out;
-        }
-        index += 1;
-        while index < chars.len() && chars[index].is_whitespace() {
-            index += 1;
-        }
+        };
         let value_start = index;
         let mut depth = 0usize;
         while index < chars.len() {
@@ -4466,15 +5240,7 @@ fn emit_guarded_attribute_writes(
     // An `@Extend` helper is a free function, so the reference emits it **before** the guard and
     // leaves the guard to the attribute writes (`fixtures/proxy-node-item/golden/Index.ts:218`).
     for attribute in attributes {
-        if let Some(extend) = extends
-            .iter()
-            .find(|candidate| candidate.name == attribute.name && candidate.comp == *name)
-        {
-            out.push_str(&format!(
-                "{indent}    __{}__{}({});\n",
-                extend.comp, extend.name, attribute.args
-            ));
-        }
+        emit_extend_call(extends, attribute, name, out, indent);
     }
     // An `@AnimatableExtend` call keeps the same position for the same reason.
     for attribute in attributes {
@@ -4491,30 +5257,14 @@ fn emit_guarded_attribute_writes(
         if attribute.name == "animation" {
             continue;
         }
-        if matches!(
-            attribute.name.as_str(),
-            "gesture" | "priorityGesture" | "parallelGesture"
-        ) {
-            let mode = match attribute.name.as_str() {
-                "priorityGesture" => "High",
-                "parallelGesture" => "Parallel",
-                _ => "Low",
-            };
-            let mut line = String::new();
-            emit_gesture(&attribute.args, mode, &mut line, &outside, builders);
-            dynamic.push(line);
-            continue;
-        }
         // A `@Reusable` component's own attribute list goes through this guarded path, so it needs
         // the same state handling the ordinary path has: without it a `.stateStyles(…)` stayed in
         // the output as an attribute write and every state was lost (measured on
         // fixtures/reusable-state-styles).
-        if attribute.name == "stateStyles" {
-            let mut line = String::new();
-            if emit_state_styles(&attribute.args, name, &mut line, &outside, styles, builders) {
-                dynamic.push(line);
-                continue;
-            }
+        let mut line = String::new();
+        if emit_attribute_own_frame(attribute, name, &mut line, &outside, builders, styles) {
+            dynamic.push(line);
+            continue;
         }
         // Already written above the guard.
         if extends
@@ -4548,19 +5298,7 @@ fn emit_guarded_attribute_writes(
         }
         let static_write = attribute_is_static(&attribute.args, ctx);
         let prefix = if static_write { &inside } else { &outside };
-        let line = format!(
-            "{prefix}{name}.{}{}({});\n",
-            attribute.name,
-            if binds_attribute_function(&attribute.name) {
-                ".bind(this)"
-            } else {
-                ""
-            },
-            reprint_attribute_arguments(
-                &rewrite_arguments(&attribute.args, name, &attribute.name, builders),
-                prefix,
-            )
-        );
+        let line = attribute_write_line(name, attribute, builders, prefix);
         let line = with_leading_comment(line, prefix, comments);
         if static_write {
             statics.push(line);
@@ -5061,17 +5799,14 @@ fn emit_list_item(
         .attributes
         .iter()
         .find(|attribute| attribute.name == "animation");
-    let animation_opens = node
-        .attributes
-        .iter()
-        .position(|attribute| attribute.name == "animation")
-        .is_some_and(|position| position > 0);
-    if let (true, Some(animation)) = (animation_opens, &animation) {
-        out.push_str(&format!(
-            "{indent}    globalThis.Context.animation({});\n",
-            rewrite_arguments(&animation.args, "ListItem", "animation", builders)
-        ));
-    }
+    emit_animation_open(
+        &node.attributes,
+        "ListItem",
+        animation,
+        out,
+        indent,
+        builders,
+    );
     let animation_closed = emit_attributes(
         node,
         "ListItem",
@@ -5082,11 +5817,7 @@ fn emit_list_item(
         styles,
         animation.is_some(),
     );
-    if animation.is_some() && !animation_closed {
-        out.push_str(&format!(
-            "{indent}    globalThis.Context.animation(null);\n"
-        ));
-    }
+    emit_animation_close(animation, animation_closed, out, indent);
     out.push_str(&format!("{indent}}};\n"));
     out.push_str(&format!(
         "{indent}const deepRenderFunction = (elmtId, isInitialRender) => {{\n"
@@ -5212,14 +5943,7 @@ pub(crate) fn emit_struct_builder_method(
     for other in &comp.struct_builder_methods {
         let name = struct_builder_name(&other.signature);
         if !name.is_empty() && !builders.iter().any(|b| b.name == name) {
-            builders.push(crate::build::ets_compile::Builder {
-                name,
-                params: Vec::new(),
-                body: String::new(),
-                is_export: false,
-                order: 0,
-                comment: Vec::new(),
-            });
+            push_builder_name(&mut builders, name);
         }
     }
     // The block written above the declaration goes directly above the emitted method, one
@@ -5239,14 +5963,7 @@ pub(crate) fn emit_struct_builder_method(
             with_parent_param(&method.signature)
         ));
     }
-    let builders = with_builder_params(builders, comp);
-    let prepared_body = bind_ui_builder_statements(
-        &prepared_body,
-        &BuilderScope {
-            builders: &builders,
-            locals: Some(&local.names),
-        },
-    );
+    let (prepared_body, builders) = bind_component_builders(prepared_body, builders, comp, local);
     let scope = is_local.then(LocalBuilderScope::enter);
     emit_builder_body(out, comp, method, &prepared_body, &builders);
     drop(scope);
@@ -5320,6 +6037,37 @@ pub(crate) fn emit_initial_render(
         if bracketed {
             out.push_str(&format!("        {CONTEXT_STACK_PUSH}\n"));
         }
+        // The typed tree answers this body (`typed_ui`): a child block is a rule of the
+        // grammar, so there is no widening to undo, and the two text rewrites the body would
+        // otherwise go through (`wrap_raw_object_reads`, the builder binding) are answered on
+        // the tree instead. The typed reading is byte-identical to the text one
+        // (`typed_ui_gate::the_wired_initial_render_answers_the_text_initial_render`), so the
+        // switch moves no product.
+        #[cfg(feature = "syntax")]
+        if comp.typed_render.is_none() {
+            TYPED_RENDER_FALLBACKS.with(|slot| slot.set(slot.get() + 1));
+        }
+        #[cfg(feature = "syntax")]
+        if let Some(render) = &comp.typed_render {
+            let mut ui = String::new();
+            emit(
+                &render.items,
+                &mut ui,
+                "        ",
+                &render.builders,
+                &comp.extends,
+                &comp.styles,
+            );
+            for line in ui.lines() {
+                out.push_str(line);
+                out.push('\n');
+            }
+            if bracketed {
+                out.push_str(&format!("        {CONTEXT_STACK_POP}\n"));
+            }
+            out.push_str("    }\n");
+            return Ok(());
+        }
         // The raw-object wrap runs on the body the source wrote, before any builder call is
         // bound: `isNeedGetRawObject` (`process_component_class.js`) requires the argument's
         // parent to be a call whose callee is a property access, which `this.titleText(this.title)`
@@ -5333,18 +6081,8 @@ pub(crate) fn emit_initial_render(
         // body loses its position (`ForEach` item scope, child blocks) and leaves a call
         // whose arguments are undefined at that point.
         let (prepared_body, builders) = prepare_build_body(&prepared_body, comp);
-        let builders = with_builder_params(builders, comp);
-        // Every statement-level builder call in the body — a `@Builder` method, a
-        // `@BuilderParam`, a `@LocalBuilder` — takes the bound form, including the ones inside
-        // a `ForEach` / `Repeat` generator or a component's child block
-        // ([`bind_ui_builder_statements`]).
-        let prepared_body = bind_ui_builder_statements(
-            &prepared_body,
-            &BuilderScope {
-                builders: &builders,
-                locals: Some(&local.names),
-            },
-        );
+        let (prepared_body, builders) =
+            bind_component_builders(prepared_body, builders, comp, local);
         let types = collect_array_types(comp);
         let nodes =
             crate::build::ets_compile::parse_build_at(&prepared_body, &types, comp.build_body_line)
@@ -6276,5 +7014,1519 @@ mod child_component_tests {
         );
         assert!(!out.contains("setController"), "{out}");
         assert!(!out.contains("jsDialog"), "{out}");
+    }
+}
+
+// ── the typed build-body reader (P4 batch 3; wired into the emitter in batch 4) ──────
+//
+// `parse` (`:294`) reads a `build()` body with `oxc`, and the text it is handed is the
+// **masked and widened** one: `mask_builder_decorators_with_locals` blanks the declarations a
+// TypeScript parser rejects, `preprocess` spells `struct` `class`, and
+// `rewrite_builders_with_shifts` spells every declarative child `Column(...) { … }` as the
+// trailing arrow callback `oxc` accepts. That last rewrite is not a detail of the text: the
+// child construction is a rule of the typed grammar (`builder_statement`,
+// `typescript.abnf:1314`), and the arrow callback exists only because nothing upstream of this
+// file could say so.
+//
+// This reader says it. It walks the same body off the typed tree (`Item::statement_shape`,
+// `BuilderStatement`), cuts every text field from the **source** (so no blanking and no
+// widening is involved) and reports every position in source coordinates — which is also what
+// `parse` reports once `column_shift` takes the widening back.
+//
+// Two of the three text rewrites that run on the body *before* `parse` are answered here as
+// **operations on the tree**, not as edits to the body text (batch 3 measured both against the
+// production path, batch 4 wired them in):
+//
+// * `wrap_raw_object_reads` → [`wrap_text`], applied to the text field that owns the read
+//   (`create_args`, an attribute's arguments, a `Repeat` link, a statement kept as written);
+// * `utils::prepare_build_body` + `bind_component_builders` → [`bind_statement`], applied to a
+//   statement kept as written when the tree says the statement is `this.<builder>(…)`;
+// * `rewrite_builders_with_shifts` needs no answer at all: the child block is a
+//   `BuilderStatement`, so the reader never sees the widened spelling.
+//
+// `read_context` supplies what those two operations read: the members
+// `ObservedObject.GetRawObject` wraps (`stateObjectCollection`) and the names a statement-level
+// call binds (`builderLikeCollection`, plus the file's `@LocalBuilder` names).
+#[cfg(feature = "syntax")]
+#[allow(dead_code)] // `build_bodies` (the context-free read) is read by the gate only
+pub(crate) mod typed_ui {
+    use super::{
+        comments_between, strip_trailing_line_comments, UiAttribute, UiBranch, UiItem, UiLoop,
+        UiNode, UiRepeat, UiRepeatLink,
+    };
+    use crate::build::ets_compile::Builder;
+    use crate::build::lex::Kind;
+    use crate::build::stage::process_component_class::FileFacts;
+    use crate::build::stage::utils::ComponentInfo;
+    use crate::syntax::ast::{
+        Argument, ArrowParts, BuilderAttribute, BuilderStatement, Expr, ExprTail, ExprTailKind,
+        IfStatement, Item, ItemKind, Items, StatementShape, SyntaxTree,
+    };
+    use crate::syntax::query::decl::Declarations;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// What one struct's body reading needs beyond the tree itself.
+    pub(crate) struct ReadCtx {
+        /// `stateObjectCollection` when this struct is emitted ([`super::object_state_members`]).
+        pub(crate) objects: BTreeSet<String>,
+        /// The builder table the emission reads, registered the way
+        /// [`super::bind_component_builders`] registers it (`@Builder` functions, the struct's
+        /// own `@Builder` methods, its `@BuilderParam` fields).
+        pub(crate) builders: Vec<Builder>,
+        /// The file's `@LocalBuilder` names (`storedFileInfo.builderLikeCollection`'s third set).
+        pub(crate) locals: BTreeSet<String>,
+    }
+
+    /// The reading context for one struct.
+    pub(crate) fn read_context(comp: &ComponentInfo, local: &FileFacts) -> ReadCtx {
+        ReadCtx {
+            objects: super::object_state_members(comp, local),
+            builders: super::with_builder_params(comp.builders.clone(), comp),
+            locals: local.names.clone(),
+        }
+    }
+
+    /// One component's `build()` body, as the typed tree spells it.
+    pub(crate) struct TypedBuild {
+        /// The struct's declaration start in the source (decorators included), the same offset
+        /// `ComponentInfo::declaration_offset` carries. The readers match a body to its struct by
+        /// this position, not by name: `fixtures/struct-unnamed` declares a `struct` without one,
+        /// and a name-keyed table cannot hold it.
+        pub(crate) offset: usize,
+        /// The struct's name (`""` for the anonymous `struct`).
+        pub(crate) name: String,
+        pub(crate) items: Vec<UiItem>,
+        /// The body's own bytes, cut the way the component reader cuts
+        /// `ComponentInfo::build_body` (braces and surrounding trivia off). The gate compares
+        /// the two to count the bodies the masking pass moved.
+        pub(crate) body_text: String,
+        /// The builder table this reading was made under, empty for a context-free read.
+        pub(crate) builders: Vec<Builder>,
+    }
+
+    /// Every top-level component's `build()` body in `source`, in declaration order, read
+    /// **without** a struct's tables: no `GetRawObject` wrap and no builder binding.
+    ///
+    /// A file the grammar cannot read without recovery answers an empty list: the reader then
+    /// stays on the masked text, the same way it already refuses such a file there.
+    pub(crate) fn build_bodies(source: &str) -> Vec<TypedBuild> {
+        build_bodies_inner(source, None)
+    }
+
+    /// The same read with each struct's context, i.e. the bodies `emit_initial_render` emits.
+    pub(crate) fn build_bodies_with(
+        source: &str,
+        contexts: &BTreeMap<usize, ReadCtx>,
+    ) -> Vec<TypedBuild> {
+        build_bodies_inner(source, Some(contexts))
+    }
+
+    fn build_bodies_inner(
+        source: &str,
+        contexts: Option<&BTreeMap<usize, ReadCtx>>,
+    ) -> Vec<TypedBuild> {
+        let Ok(tree) = SyntaxTree::parse(source) else {
+            return Vec::new();
+        };
+        if !tree.errors().is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for entry in Declarations::of(&tree).entries() {
+            if entry.kind() != ItemKind::Component || entry.depth() != 0 {
+                continue;
+            }
+            // A struct without a name still has a `build()` body (`fixtures/struct-unnamed`);
+            // its declaration offset is what both readers identify it by.
+            let offset = entry
+                .decorators()
+                .next()
+                .map_or_else(|| entry.item().start(), |decorator| decorator.start());
+            let name = entry.name().unwrap_or_default();
+            let ctx = contexts.and_then(|map| map.get(&offset));
+            for member in entry.members() {
+                if member.name().as_deref() != Some("build") {
+                    continue;
+                }
+                let Some(body) = member.block_body() else {
+                    continue;
+                };
+                let (_, end) = body.span();
+                let text = body.text();
+                let inner = text
+                    .trim()
+                    .strip_prefix('{')
+                    .and_then(|inner| inner.strip_suffix('}'))
+                    .unwrap_or(text.trim())
+                    .to_string();
+                let build = TypedBuild {
+                    offset,
+                    name: name.to_string(),
+                    items: read_items(body.items(), source, end, ctx),
+                    body_text: inner,
+                    builders: ctx.map(|ctx| ctx.builders.clone()).unwrap_or_default(),
+                };
+                // A struct may declare `build()` twice (`fixtures/ui-build-duplicate`,
+                // `fixtures/ui-two-build-methods`); the reader that walks `oxc`'s class body
+                // overwrites its `build_body` as it goes, so the **last** one is the body it
+                // answers. Same rule here: the entry is replaced, not appended.
+                match out
+                    .iter_mut()
+                    .find(|existing: &&mut TypedBuild| existing.offset == build.offset)
+                {
+                    Some(existing) => *existing = build,
+                    None => out.push(build),
+                }
+            }
+        }
+        out
+    }
+
+    /// `ObservedObject.GetRawObject(…)` around a read of an object-typed member handed to a
+    /// method call, applied to **one text field of the tree**.
+    ///
+    /// `wrap_raw_object_reads` runs the same scan over the whole body; here the scan is bounded
+    /// by the field that owns the read, so no byte outside the node is touched. `whole` says the
+    /// field's own bytes are a complete argument list of a call whose callee is a property
+    /// access (`isPropertyAccessExpression(e.parent.expression)`): that call is not part of the
+    /// field, so the scan is handed a synthetic callee. The closing paren sits on a new line so a
+    /// trailing `//` comment in the field cannot swallow it.
+    fn wrap_text(text: &str, whole: bool, ctx: Option<&ReadCtx>) -> String {
+        let Some(ctx) = ctx else {
+            return text.to_string();
+        };
+        if ctx.objects.is_empty() {
+            return text.to_string();
+        }
+        if !whole {
+            let mut edits = Vec::new();
+            super::collect_raw_object_wraps(text, &ctx.objects, 0, &mut edits);
+            return crate::build::ets_assemble::apply_replacements(text, &edits);
+        }
+        let prefix = "x.y(";
+        let wrapped = format!("{prefix}{text}\n)");
+        let mut edits = Vec::new();
+        super::collect_raw_object_wraps(&wrapped, &ctx.objects, 0, &mut edits);
+        // Every edit is an insertion (the wrap adds two `)`/`(` pairs and removes nothing), and
+        // only the ones inside the field belong to it.
+        let shifted: Vec<(usize, usize, String)> = edits
+            .into_iter()
+            .filter(|(start, end, _)| *start >= prefix.len() && *end <= prefix.len() + text.len())
+            .map(|(start, end, replacement)| {
+                (start - prefix.len(), end - prefix.len(), replacement)
+            })
+            .collect();
+        crate::build::ets_assemble::apply_replacements(text, &shifted)
+    }
+
+    /// `this.<builder>(…)` written as a whole statement: the bound form the reference writes,
+    /// `this.<builder>.bind(this)(…)`, with a lone object-literal argument carried as the
+    /// reference's proxy call (`makeBuilderParameterProxy`).
+    ///
+    /// `bind_ui_builder_statements` decides this on the `oxc` statement walk. Here the decision
+    /// is read off the statement's own bytes, because a statement kept as written is a
+    /// `UiItem::Raw`: the whole text is `this . <name> ( … )` and `<name>` is in the scope
+    /// `builderLikeCollection` names. The spec's `.bind(this)` insertion point is the callee's
+    /// end (`call.callee.span().end`), which is the name token's end here.
+    fn bind_statement(text: &str, ctx: Option<&ReadCtx>) -> String {
+        let Some(ctx) = ctx else {
+            return text.to_string();
+        };
+        let trimmed = text.trim_end();
+        let tokens = crate::build::lex::tokenize(trimmed);
+        if tokens.len() < 5 {
+            return text.to_string();
+        }
+        let (this, dot, name, open) = (&tokens[0], &tokens[1], &tokens[2], &tokens[3]);
+        if this.kind != Kind::Ident || this.text != "this" || !dot.is_punct('.') {
+            return text.to_string();
+        }
+        if name.kind != Kind::Ident || !open.is_punct('(') {
+            return text.to_string();
+        }
+        if !super::in_builder_scope(name.text, &ctx.builders) && !ctx.locals.contains(name.text) {
+            return text.to_string();
+        }
+        let Some(close) = crate::build::lex::matching_delimiter(trimmed, open.start) else {
+            return text.to_string();
+        };
+        // The statement is the call and nothing else: `this.<name>(…)` (a chain suffix, a second
+        // statement or a terminator puts bytes after the `)`).
+        if close + 1 != trimmed.len() {
+            return text.to_string();
+        }
+        let inner = &trimmed[open.start + 1..close];
+        let arguments =
+            crate::build::stage::process_custom_component::builder_param_proxy(name.text, inner)
+                .unwrap_or_else(|| inner.to_string());
+        let mut out = String::with_capacity(text.len() + 12);
+        out.push_str(&trimmed[..name.end]);
+        out.push_str(".bind(this)");
+        out.push('(');
+        out.push_str(&arguments);
+        out.push(')');
+        out
+    }
+
+    /// One statement list, with the comments a last-standing `if` carries after it.
+    fn read_items(items: Items, source: &str, end: usize, ctx: Option<&ReadCtx>) -> Vec<UiItem> {
+        let statements: Vec<Item> = items.collect();
+        let mut out: Vec<UiItem> = statements
+            .iter()
+            .map(|statement| read_statement(statement, source, ctx))
+            .collect();
+        if let (Some(last), Some(UiItem::If(branches))) = (statements.last(), out.last_mut()) {
+            let tail = comments_between(source, last.span().1, end);
+            if let Some(branch) = branches.last_mut() {
+                branch.tail = tail;
+            }
+        }
+        out
+    }
+
+    fn read_block(item: &Item, source: &str, ctx: Option<&ReadCtx>) -> Vec<UiItem> {
+        match item.statement_shape() {
+            Some(StatementShape::Block(block)) => {
+                read_items(block.items(), source, block.span().1, ctx)
+            }
+            _ => vec![read_statement(item, source, ctx)],
+        }
+    }
+
+    fn read_statement(item: &Item, source: &str, ctx: Option<&ReadCtx>) -> UiItem {
+        match item.statement_shape() {
+            Some(StatementShape::If(statement)) => read_if(&statement, item.start(), source, ctx),
+            Some(StatementShape::Expression(statement)) => {
+                let Some(expression) = statement.expression() else {
+                    return UiItem::Raw(wrap_text(&item.text(), false, ctx));
+                };
+                let start = item.start();
+                match read_expression(&expression, source, ctx) {
+                    UiItem::Raw(text) => {
+                        // The wrapped read comes first and the binding second, the order the
+                        // production path runs them in: a `this.<builder>(this.member)` body has
+                        // to read `this.<builder>.bind(this)(ObservedObject.GetRawObject(…))`,
+                        // and the bound callee is not a property access the wrap would take.
+                        let text = bind_statement(&text, ctx);
+                        let comment = leading_comments(source, start);
+                        if comment.is_empty() {
+                            UiItem::Raw(text)
+                        } else {
+                            UiItem::Raw(format!("{}\n{text}", comment.join("\n")))
+                        }
+                    }
+                    other => other,
+                }
+            }
+            Some(StatementShape::Builder(statement)) => read_builder(&statement, item, source, ctx),
+            _ => UiItem::Raw(wrap_text(&item.text(), false, ctx)),
+        }
+    }
+
+    fn read_if(
+        statement: &IfStatement,
+        start: usize,
+        source: &str,
+        ctx: Option<&ReadCtx>,
+    ) -> UiItem {
+        let mut branches = Vec::new();
+        read_if_branch(
+            statement,
+            leading_comments(source, start),
+            source,
+            ctx,
+            &mut branches,
+        );
+        UiItem::If(branches)
+    }
+
+    fn read_if_branch(
+        statement: &IfStatement,
+        comment: Vec<String>,
+        source: &str,
+        ctx: Option<&ReadCtx>,
+        branches: &mut Vec<UiBranch>,
+    ) {
+        let condition = statement
+            .test()
+            .map(|test| wrap_text(test.text().trim(), false, ctx));
+        let body = statement
+            .consequent()
+            .map(|consequent| read_block(&consequent, source, ctx))
+            .unwrap_or_default();
+        branches.push(UiBranch {
+            tail: Vec::new(),
+            keyword_trailing: Vec::new(),
+            comment,
+            condition,
+            body,
+        });
+        let Some(alternate) = statement.alternate() else {
+            return;
+        };
+        // `else if (…)`: the alternate is the nested `if` statement itself.
+        if let Some(StatementShape::If(nested)) = alternate.statement_shape() {
+            let comment = super::else_branch_comments(source, alternate.start());
+            read_if_branch(&nested, comment, source, ctx, branches);
+            return;
+        }
+        let start = alternate.start();
+        branches.push(UiBranch {
+            tail: Vec::new(),
+            keyword_trailing: super::else_keyword_trailing_comment(source, start),
+            comment: super::else_branch_comments(source, start),
+            condition: None,
+            body: read_block(&alternate, source, ctx),
+        });
+    }
+
+    fn read_builder(
+        statement: &BuilderStatement,
+        item: &Item,
+        source: &str,
+        ctx: Option<&ReadCtx>,
+    ) -> UiItem {
+        let Some(component) = statement.name() else {
+            return UiItem::Raw(wrap_text(&item.text(), false, ctx));
+        };
+        let (start, _) = statement.span();
+        let (line, col) = line_column_of(source, start);
+        let attributes = statement
+            .attributes()
+            .iter()
+            .map(|attribute| UiAttribute {
+                name: attribute.name().to_string(),
+                args: attribute_arguments(source, attribute, ctx),
+            })
+            .collect();
+        let create_args =
+            create_arguments_of_expressions(&statement.arguments(), component.contains('.'), ctx);
+        let (has_block, children) = match statement.block() {
+            Some(block) => (
+                true,
+                read_items(block.statements(), source, block.span().1, ctx),
+            ),
+            None => (false, Vec::new()),
+        };
+        UiItem::Node(UiNode {
+            component,
+            line,
+            col,
+            create_args,
+            has_block,
+            attributes,
+            children,
+            comment: leading_comments(source, start),
+        })
+    }
+
+    /// One expression statement: a `Repeat` chain, a loop, a construction without a block, or
+    /// text kept as written.
+    fn read_expression(expression: &Expr, source: &str, ctx: Option<&ReadCtx>) -> UiItem {
+        if let Some(repeat_) = read_repeat(expression, source, ctx) {
+            return UiItem::Repeat(repeat_);
+        }
+        let Some(chain) = component_chain(expression, ctx) else {
+            return UiItem::Raw(wrap_text(&expression.text(), false, ctx));
+        };
+        match chain.component.as_str() {
+            "ForEach" => read_loop(chain, false, source, ctx),
+            "LazyForEach" => read_loop(chain, true, source, ctx),
+            _ => {
+                let (line, col) = line_column_of(source, chain.start);
+                // A construction written **without** a block is an expression statement, so
+                // the block-shaped answer of the masked text (a trailing arrow) is read here
+                // off the expression's own last argument.
+                let generator = chain.arguments.last().and_then(arrow_of);
+                let has_block = generator
+                    .as_ref()
+                    .is_some_and(|parts| body_block(parts).is_some());
+                let children = match &generator {
+                    Some(parts) => arrow_items(parts, source, ctx),
+                    None => Vec::new(),
+                };
+                UiItem::Node(UiNode {
+                    component: chain.component,
+                    line,
+                    col,
+                    create_args: create_arguments(&chain.arguments, false, ctx),
+                    has_block,
+                    attributes: chain.attributes,
+                    children,
+                    comment: leading_comments(source, chain.start),
+                })
+            }
+        }
+    }
+
+    /// A call chain, read the way `component_chain` reads the `oxc` one: outward-in from the
+    /// last call, each `.name(args)` link an attribute, the innermost callee the component.
+    struct Chain {
+        component: String,
+        /// The root call's own arguments, in source order.
+        arguments: Vec<Argument>,
+        attributes: Vec<UiAttribute>,
+        /// Byte offset of the head — the position the reference reports for the construction.
+        start: usize,
+        /// Byte offset just past the root call's `)`, for the one answer that reports a call's
+        /// own text.
+        end: usize,
+    }
+
+    fn component_chain(expression: &Expr, ctx: Option<&ReadCtx>) -> Option<Chain> {
+        let tails = expression.tails();
+        let start = expression.start();
+        let head = expression.identifier();
+        let mut attributes: Vec<UiAttribute> = Vec::new();
+        let mut index = tails.len();
+        loop {
+            if index == 0 {
+                return None;
+            }
+            // `.name(args)`: a member call. Its own argument list belongs to the attribute
+            // unless it turns out to be the root call.
+            if index >= 2 && tails[index - 2].kind() == ExprTailKind::Member {
+                let call = &tails[index - 1];
+                if call.kind() != ExprTailKind::Call {
+                    return None;
+                }
+                let property = tails[index - 2].member_name()?;
+                if attributes.is_empty() && index == 2 {
+                    // `Names.Card({ … })`: a child reached through a namespace import. The
+                    // qualified name is the component and the call is the construction
+                    // (`fixtures/_namespace-import-child`).
+                    return Some(Chain {
+                        component: format!("{}.{}", head?, property),
+                        arguments: call.arguments(),
+                        attributes,
+                        start,
+                        end: call_end(call, expression),
+                    });
+                }
+                attributes.push(UiAttribute {
+                    name: property,
+                    args: arguments_text(call, ctx),
+                });
+                index -= 2;
+                continue;
+            }
+            if index == 1 {
+                let call = &tails[0];
+                if call.kind() != ExprTailKind::Call {
+                    return None;
+                }
+                attributes.reverse();
+                return Some(Chain {
+                    component: head?,
+                    arguments: call.arguments(),
+                    attributes,
+                    start,
+                    end: call_end(call, expression),
+                });
+            }
+            return None;
+        }
+    }
+
+    fn call_end(call: &ExprTail, expression: &Expr) -> usize {
+        call.call_arguments_node()
+            .map(|node| usize::from(node.text_range().end()))
+            .unwrap_or_else(|| expression.span().1)
+    }
+
+    fn arguments_text(call: &ExprTail, ctx: Option<&ReadCtx>) -> String {
+        let text = call
+            .arguments()
+            .iter()
+            .map(argument_text)
+            .collect::<Vec<_>>()
+            .join(", ");
+        wrap_text(&text, true, ctx)
+    }
+
+    fn argument_text(argument: &Argument) -> String {
+        match argument {
+            Argument::Expression(expression) => expression.text().trim().to_string(),
+            Argument::Spread(spread) => spread.text().trim().to_string(),
+        }
+    }
+
+    /// The `create(…)` arguments of a construction written **with** a block
+    /// (`BuilderStatement::arguments` answers expressions: a spread is not one).
+    fn create_arguments_of_expressions(
+        arguments: &[Expr],
+        qualified: bool,
+        ctx: Option<&ReadCtx>,
+    ) -> Option<String> {
+        let mut parts = Vec::new();
+        for (index, argument) in arguments.iter().enumerate() {
+            let is_last = index + 1 == arguments.len();
+            if is_last && arrow_of_expression(argument).is_some() {
+                continue;
+            }
+            parts.push(strip_trailing_line_comments(argument.text().trim()));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(wrap_text(&parts.join(", "), qualified, ctx))
+        }
+    }
+
+    /// The `create(…)` arguments of a call chain: every argument but a trailing callback.
+    fn create_arguments(
+        arguments: &[Argument],
+        qualified: bool,
+        ctx: Option<&ReadCtx>,
+    ) -> Option<String> {
+        let mut parts = Vec::new();
+        for (index, argument) in arguments.iter().enumerate() {
+            let is_last = index + 1 == arguments.len();
+            if is_last && arrow_of(argument).is_some() {
+                continue;
+            }
+            parts.push(strip_trailing_line_comments(&argument_text(argument)));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(wrap_text(&parts.join(", "), qualified, ctx))
+        }
+    }
+
+    fn arrow_of(argument: &Argument) -> Option<ArrowParts> {
+        match argument {
+            Argument::Expression(expression) => arrow_of_expression(expression),
+            Argument::Spread(_) => None,
+        }
+    }
+
+    /// A function expression's arrow parts: `f(x => …)` and `x => …` both answer, through the
+    /// restored tree's leaf (the facade keeps the arrow as a rule, not a chain suffix).
+    fn arrow_of_expression(expression: &Expr) -> Option<ArrowParts> {
+        expression.tree().atom().and_then(|atom| atom.arrow_parts())
+    }
+
+    fn body_block(parts: &ArrowParts) -> Option<()> {
+        parts.body().and_then(|body| body.block().map(|_| ()))
+    }
+
+    fn arrow_items(parts: &ArrowParts, source: &str, ctx: Option<&ReadCtx>) -> Vec<UiItem> {
+        let Some(body) = parts.body() else {
+            return Vec::new();
+        };
+        let Some(block) = body.block() else {
+            return Vec::new();
+        };
+        read_items(block.items(), source, block.span().1, ctx)
+    }
+
+    fn arrow_params_text(parts: &ArrowParts, source: &str) -> String {
+        let params = parts.params();
+        let (Some(first), Some(last)) = (params.first(), params.last()) else {
+            return String::new();
+        };
+        source
+            .get(first.span().0..last.span().1)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+
+    /// `ForEach` / `LazyForEach`: source array, item generator, optional key generator.
+    fn read_loop(chain: Chain, lazy: bool, source: &str, ctx: Option<&ReadCtx>) -> UiItem {
+        let source_text = chain
+            .arguments
+            .first()
+            .map(|argument| wrap_text(&argument_text(argument), false, ctx))
+            .unwrap_or_default();
+        let generator = chain.arguments.iter().find_map(arrow_of);
+        let Some(generator) = generator else {
+            return UiItem::Raw(wrap_text(
+                source
+                    .get(chain.start..chain.end)
+                    .unwrap_or_default()
+                    .trim(),
+                false,
+                ctx,
+            ));
+        };
+        let params = generator.params();
+        let item = params
+            .first()
+            .map(|param| {
+                param
+                    .name()
+                    .unwrap_or_else(|| param.text().trim().to_string())
+            })
+            .unwrap_or_else(|| "_item".to_string());
+        let item_uses_index = params.len() > 1;
+        let index_parameter = params.get(1).map(|param| param.text().trim().to_string());
+        let key = chain.arguments.get(2).map(|argument| {
+            let uses_index = arrow_of(argument).is_some_and(|parts| parts.params().len() > 1);
+            (wrap_text(&argument_text(argument), false, ctx), uses_index)
+        });
+        let body = arrow_items(&generator, source, ctx);
+        let loop_ = UiLoop {
+            comment: leading_comments(source, chain.start),
+            source: source_text,
+            item,
+            key,
+            item_uses_index,
+            attributes: chain.attributes,
+            index_parameter,
+            body,
+        };
+        if lazy {
+            UiItem::LazyForEach(loop_)
+        } else {
+            UiItem::ForEach(loop_)
+        }
+    }
+
+    /// `Repeat<T>(source).each(…)`: the head call gains `this`, and `.each` / `.template` have
+    /// their callback body read as a build body.
+    fn read_repeat(expression: &Expr, source: &str, ctx: Option<&ReadCtx>) -> Option<UiRepeat> {
+        if expression.identifier().as_deref() != Some("Repeat") {
+            return None;
+        }
+        let tails = expression.tails();
+        if tails.first().map(ExprTail::kind) != Some(ExprTailKind::Call) {
+            return None;
+        }
+        let mut links: Vec<(String, Vec<Argument>)> = Vec::new();
+        let mut index = 1usize;
+        while index < tails.len() {
+            if tails[index].kind() != ExprTailKind::Member {
+                return None;
+            }
+            let name = tails[index].member_name()?;
+            let call = tails.get(index + 1)?;
+            if call.kind() != ExprTailKind::Call {
+                return None;
+            }
+            links.push((name, call.arguments()));
+            index += 2;
+        }
+        let head_arguments = tails[0].arguments();
+        let head_end = head_arguments
+            .first()
+            .map(|argument| match argument {
+                Argument::Expression(expression) => expression.start(),
+                Argument::Spread(spread) => spread.span().0,
+            })
+            .unwrap_or_else(|| call_end(&tails[0], expression));
+        let head = source
+            .get(expression.start()..head_end)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let call = match head_arguments.last() {
+            Some(last) => format!(
+                "{head}{}, this)",
+                wrap_text(&argument_text(last), false, ctx)
+            ),
+            None => format!("{head}this)"),
+        };
+        let mut out_links = Vec::new();
+        for (name, arguments) in links {
+            let generator = if name == "each" || name == "template" {
+                match arguments.last().and_then(arrow_of) {
+                    Some(parts) if body_block(&parts).is_some() => {
+                        let params = arrow_params_text(&parts, source);
+                        let body = arrow_items(&parts, source, ctx);
+                        Some((params, body))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let args = if generator.is_some() {
+                None
+            } else {
+                let text = arguments
+                    .iter()
+                    .map(argument_text)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (!text.trim().is_empty()).then(|| wrap_text(&text, true, ctx))
+            };
+            out_links.push(UiRepeatLink {
+                name,
+                generator,
+                args,
+            });
+        }
+        Some(UiRepeat {
+            call,
+            links: out_links,
+        })
+    }
+
+    /// One attribute link's argument list, split the way `call_arguments` splits a call's.
+    ///
+    /// The link is written `.name(…)`, a call whose callee is a property access, so the field's
+    /// own bytes are an argument list of such a call and the wrap is told `whole`.
+    fn attribute_arguments(
+        source: &str,
+        attribute: &BuilderAttribute,
+        ctx: Option<&ReadCtx>,
+    ) -> String {
+        let (start, end) = attribute.span();
+        let Some(text) = source.get(start..end) else {
+            return String::new();
+        };
+        let Some(offset) = text.find('(') else {
+            return String::new();
+        };
+        let open = start + offset;
+        let Some(close) = crate::build::lex::matching_delimiter(source, open) else {
+            return String::new();
+        };
+        let joined = crate::build::lex::split_top_level_commas(&source[open + 1..close])
+            .into_iter()
+            .map(|argument| argument.trim().to_string())
+            .filter(|argument| !argument.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        wrap_text(&joined, true, ctx)
+    }
+
+    fn leading_comments(source: &str, offset: usize) -> Vec<String> {
+        crate::build::ets::comments::leading_comments_before(source, offset)
+    }
+
+    /// One-based line and column in the **source**, with no shift to take back: nothing was
+    /// inserted before the offset.
+    fn line_column_of(source: &str, offset: usize) -> (usize, usize) {
+        let position = crate::build::compile::ets_source_map::line_column(source, offset);
+        (position.line, position.column)
+    }
+}
+/// The typed reader against the body `emit_initial_render` hand `parse`, over the corpus.
+///
+/// What is compared is the **emitted text** (`emit`'s framer on both trees): the two trees are
+/// one product when every field the emitter reads is the same, and the emitter is the reader's
+/// only consumer.
+///
+/// * `moved` — bodies whose **source** bytes differ from the masked slice the `oxc` parse is
+///   handed, i.e. bodies the masking pass and the child-block widening actually moved.
+/// * `equal` / `differences` — the reader itself, over every body the `oxc` parse accepts.
+/// * `typed-absent` / `oxc-refused` — bodies one side has no answer for.
+#[cfg(all(test, feature = "syntax"))]
+mod typed_ui_gate {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    fn ets_files() -> Vec<PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                // `symlink_metadata`, not `is_dir()`: `fixtures/configuration-page/project`
+                // holds a link that points at itself, and following it counts 2519 files.
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if metadata.is_dir() {
+                    walk(&path, out);
+                } else if metadata.is_file()
+                    && path.extension().and_then(|extension| extension.to_str()) == Some("ets")
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures"),
+            &mut out,
+        );
+        out.sort();
+        out
+    }
+
+    /// The first line the two renderings disagree on, short enough to print and specific
+    /// enough to name the construct.
+    fn first_difference(left: &str, right: &str) -> String {
+        for (left, right) in left.lines().zip(right.lines()) {
+            if left != right {
+                let left: String = left.chars().take(72).collect();
+                let right: String = right.chars().take(72).collect();
+                return format!("oxc `{left}` / typed `{right}`");
+            }
+        }
+        "line count".to_string()
+    }
+
+    #[test]
+    fn the_typed_reader_answers_what_the_masked_parse_answers() {
+        let mut components = 0usize;
+        let mut bodies = 0usize;
+        let mut moved = 0usize;
+        let mut oxc_refused = 0usize;
+        let mut typed_absent = 0usize;
+        let mut equal = 0usize;
+        let mut differences: BTreeMap<String, (usize, String)> = BTreeMap::new();
+        let mut absent_examples: Vec<String> = Vec::new();
+        let mut refused_examples: Vec<String> = Vec::new();
+        for path in ets_files() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
+            else {
+                continue;
+            };
+            let typed = super::typed_ui::build_bodies(&source);
+            for component in &file.components {
+                components += 1;
+                let Some(body) = &component.build_body else {
+                    continue;
+                };
+                bodies += 1;
+                let types = super::collect_array_types(component);
+                let Ok(oxc_items) = super::parse(body, &types, component.build_body_line) else {
+                    oxc_refused += 1;
+                    if refused_examples.len() < 8 {
+                        refused_examples.push(format!("{} / {}", path.display(), component.name));
+                    }
+                    continue;
+                };
+                let Some(typed_build) = typed
+                    .iter()
+                    .find(|typed_build| typed_build.offset == component.declaration_offset)
+                else {
+                    typed_absent += 1;
+                    if absent_examples.len() < 8 {
+                        absent_examples.push(format!("{} / {}", path.display(), component.name));
+                    }
+                    continue;
+                };
+                if typed_build.body_text != *body {
+                    moved += 1;
+                }
+                let mut left = String::new();
+                super::emit(
+                    &oxc_items,
+                    &mut left,
+                    "  ",
+                    &component.builders,
+                    &component.extends,
+                    &component.styles,
+                );
+                let mut right = String::new();
+                super::emit(
+                    &typed_build.items,
+                    &mut right,
+                    "  ",
+                    &component.builders,
+                    &component.extends,
+                    &component.styles,
+                );
+                if left == right {
+                    equal += 1;
+                    continue;
+                }
+                let key = first_difference(&left, &right);
+                let entry = differences.entry(key).or_insert((0, String::new()));
+                entry.0 += 1;
+                if entry.1.is_empty() {
+                    entry.1 = format!("{} / {}", path.display(), component.name);
+                }
+            }
+        }
+        let differing: usize = differences.values().map(|(count, _)| count).sum();
+        println!(
+            "TYPED-BODY components={components} bodies={bodies} moved={moved} \
+             oxc-refused={oxc_refused} typed-absent={typed_absent} equal={equal} \
+             differences={differing}"
+        );
+        for (kind, (count, example)) in &differences {
+            println!("  DIFF {count}× {kind} (first: {example})");
+        }
+        for example in &refused_examples {
+            println!("  OXC-REFUSED {example}");
+        }
+        for example in &absent_examples {
+            println!("  TYPED-ABSENT {example}");
+        }
+        assert_eq!(components, 1352, "every component, not a subset");
+        assert_eq!(bodies, 1346, "every component that declares a build body");
+    }
+
+    /// The wired reading against the body the text path hands `parse`.
+    ///
+    /// The text path runs the three rewrites in the reference's order — `wrap_raw_object_reads`,
+    /// `utils::prepare_build_body`, `bind_component_builders` — and then parses. The wired
+    /// reading (`build_bodies_with`) answers the same body off the tree, with the two operations
+    /// [`super::typed_ui::wrap_text`] and [`super::typed_ui::bind_statement`] standing in for the
+    /// three rewrites.
+    ///
+    /// `rewrites-changed` counts the bodies the three rewrites move at the text level;
+    /// `typed-vs-production-differences = 0` is the gate that lets `emit_initial_render` switch:
+    /// every body they move, the tree says already.
+    #[test]
+    fn the_wired_reading_answers_what_the_three_rewrites_say() {
+        let mut bodies = 0usize;
+        let mut rewrites_changed = 0usize;
+        let mut equal = 0usize;
+        let mut typed_absent = 0usize;
+        let mut typed_differs = 0usize;
+        let mut examples: Vec<String> = Vec::new();
+        for path in ets_files() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
+            else {
+                continue;
+            };
+            let mut local = crate::build::stage::process_component_class::file_facts(&source);
+            crate::build::lower::ets_component::accumulate_object_members(
+                &file.components,
+                &mut local,
+            );
+            let contexts: BTreeMap<usize, super::typed_ui::ReadCtx> = file
+                .components
+                .iter()
+                .map(|component| {
+                    (
+                        component.declaration_offset,
+                        super::typed_ui::read_context(component, &local),
+                    )
+                })
+                .collect();
+            let typed = super::typed_ui::build_bodies_with(&source, &contexts);
+            for component in &file.components {
+                let Some(body) = &component.build_body else {
+                    continue;
+                };
+                bodies += 1;
+                let types = super::collect_array_types(component);
+                let Ok(raw_items) = super::parse(body, &types, component.build_body_line) else {
+                    continue;
+                };
+                let mut raw = String::new();
+                super::emit(
+                    &raw_items,
+                    &mut raw,
+                    "  ",
+                    &component.builders,
+                    &component.extends,
+                    &component.styles,
+                );
+                let wrapped = super::wrap_raw_object_reads(body, component, &local);
+                let (prepared, builders) =
+                    crate::build::stage::utils::prepare_build_body(&wrapped, component);
+                let (prepared, builders): (String, Vec<crate::build::ets_compile::Builder>) =
+                    super::bind_component_builders(prepared, builders, component, &local);
+                let Ok(production_items) =
+                    super::parse(&prepared, &types, component.build_body_line)
+                else {
+                    continue;
+                };
+                let mut production = String::new();
+                super::emit(
+                    &production_items,
+                    &mut production,
+                    "  ",
+                    &builders,
+                    &component.extends,
+                    &component.styles,
+                );
+                if production != raw {
+                    rewrites_changed += 1;
+                }
+                let Some(typed_build) = typed
+                    .iter()
+                    .find(|typed_build| typed_build.offset == component.declaration_offset)
+                else {
+                    typed_absent += 1;
+                    continue;
+                };
+                let mut typed_text = String::new();
+                super::emit(
+                    &typed_build.items,
+                    &mut typed_text,
+                    "  ",
+                    &typed_build.builders,
+                    &component.extends,
+                    &component.styles,
+                );
+                if typed_text == production {
+                    equal += 1;
+                    continue;
+                }
+                typed_differs += 1;
+                if examples.len() < 8 {
+                    examples.push(format!(
+                        "{} / {} — {}",
+                        path.display(),
+                        component.name,
+                        first_difference(&production, &typed_text)
+                    ));
+                }
+            }
+        }
+        println!(
+            "TYPED-BODY-REWRITES bodies={bodies} rewrites-changed={rewrites_changed} \
+             equal={equal} typed-absent={typed_absent} \
+             typed-vs-production-differences={typed_differs}"
+        );
+        for example in &examples {
+            println!("  TYPED-VS-PRODUCTION {example}");
+        }
+        assert_eq!(bodies, 1346, "every component that declares a build body");
+        assert_eq!(
+            typed_differs, 0,
+            "the wired reading must answer every body the text rewrites move"
+        );
+    }
+
+    /// The wired `emit_initial_render` against the text one, component by component.
+    ///
+    /// This is the switch itself: the same `ComponentInfo` is rendered twice — once with
+    /// `typed_render` absent (the production text path with its three rewrites), once with the
+    /// tree attached — and the two texts must be byte-identical. `text-errors` counts the bodies
+    /// the `oxc` parse refuses today (`fixtures/ui-build-return`, `fixtures/ui-build-with-return`);
+    /// they have no text answer to compare against.
+    #[test]
+    fn the_wired_initial_render_answers_the_text_initial_render() {
+        let mut components = 0usize;
+        let mut compared = 0usize;
+        let mut text_errors = 0usize;
+        let mut wired_errors = 0usize;
+        let mut absent = 0usize;
+        let mut typed_fallbacks = 0usize;
+        let mut differences: Vec<String> = Vec::new();
+        for path in ets_files() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(mut file) =
+                crate::build::lower::ets_component::read_component_file(&source, &[])
+            else {
+                continue;
+            };
+            let mut local = crate::build::stage::process_component_class::file_facts(&source);
+            crate::build::lower::ets_component::accumulate_object_members(
+                &file.components,
+                &mut local,
+            );
+            let contexts: BTreeMap<usize, super::typed_ui::ReadCtx> = file
+                .components
+                .iter()
+                .map(|component| {
+                    (
+                        component.declaration_offset,
+                        super::typed_ui::read_context(component, &local),
+                    )
+                })
+                .collect();
+            let mut bodies = super::typed_ui::build_bodies_with(&source, &contexts);
+            for component in &mut file.components {
+                components += 1;
+                if component.build_body.is_none() {
+                    continue;
+                }
+                let mut text = String::new();
+                let text_read = super::emit_initial_render(&mut text, component, &local);
+                // The text arm's fallback is not the subject of the count: discard it.
+                super::take_typed_render_fallbacks();
+                let Some(index) = bodies
+                    .iter()
+                    .position(|build| build.offset == component.declaration_offset)
+                else {
+                    absent += 1;
+                    continue;
+                };
+                let build = bodies.swap_remove(index);
+                component.typed_render = Some(crate::build::stage::utils::TypedRender {
+                    items: build.items,
+                    builders: build.builders,
+                });
+                let mut wired = String::new();
+                let wired_read = super::emit_initial_render(&mut wired, component, &local);
+                typed_fallbacks += super::take_typed_render_fallbacks();
+                component.typed_render = None;
+                if text_read.is_err() {
+                    text_errors += 1;
+                    if wired_read.is_err() {
+                        wired_errors += 1;
+                    }
+                    continue;
+                }
+                if wired_read.is_err() {
+                    wired_errors += 1;
+                    continue;
+                }
+                compared += 1;
+                if text != wired && differences.len() < 8 {
+                    differences.push(format!(
+                        "{} / {} — {}",
+                        path.display(),
+                        component.name,
+                        first_difference(&text, &wired)
+                    ));
+                }
+            }
+        }
+        println!(
+            "TYPED-WIRED components={components} compared={compared} text-errors={text_errors} \
+             wired-errors={wired_errors} typed-absent={absent} typed-fallbacks={typed_fallbacks} \
+             differences={}",
+            differences.len()
+        );
+        for example in &differences {
+            println!("  WIRED-DIFF {example}");
+        }
+        assert_eq!(components, 1352, "every component, not a subset");
+        // Coverage, not a subset: every body the text arm reads is answered by the typed render
+        // (`text_errors` are the four `oxc` refusals the typed reader answers; `absent` is bodies
+        // with no typed entry), and the emitter counts every body it had to fall back for.
+        assert_eq!(
+            absent, 0,
+            "every build body is identified by its declaration offset, named or not"
+        );
+        assert_eq!(
+            typed_fallbacks, 0,
+            "the typed render answers every emitted build body"
+        );
+        assert_eq!(
+            text_errors, 4,
+            "the four bodies `oxc` refuses, which the typed render answers"
+        );
+        assert_eq!(
+            wired_errors, 0,
+            "the wired reading answers every build body"
+        );
+        assert_eq!(
+            differences.len(),
+            0,
+            "the wired render must not move a byte"
+        );
+    }
+}
+
+/// C5's same-text comparison: the `oxc` arm and the typed arm run on every text the residual
+/// expression reads see in `fixtures/`.
+///
+/// The arm is forced per run (`utils::force_expr_arm`), so both readings are handed the **same
+/// bytes** and a difference is a product difference. The corpus is the masked reader's own
+/// component model (`read_component_file`), i.e. the texts production hands these functions:
+/// every `build()` body, every attribute argument list, every construction's create arguments
+/// and the individual arguments they split into.
+///
+/// `typed-refusals` counts the texts the typed arm had no reading for (a parse failure or a
+/// recovered tree); those reads fall back to `oxc` and are **counted**, never read as "no
+/// finding". `skipped` counts the bodies `oxc` itself refuses to parse (they contribute no
+/// corpus and are counted apart).
+#[cfg(all(test, feature = "syntax"))]
+mod c5_expr_gate {
+    use super::{
+        bind_builder_method_calls, bind_ui_builder_statements, bound_builder_call,
+        builder_argument_value, parse, prepare_build_body, rewrite_conditional_builder,
+        rewrite_drag_start_returns, with_builder_params, xcomponent_container, BuilderScope,
+        UiItem, DRAG_START_ATTRIBUTES,
+    };
+    use crate::build::stage::utils::{force_expr_arm, take_refusals, ExprArm};
+    use std::path::{Path, PathBuf};
+
+    fn ets_files() -> Vec<PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                // `symlink_metadata`, not `is_dir()`: `fixtures/configuration-page/project`
+                // holds a link that points at itself.
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if metadata.is_dir() {
+                    walk(&path, out);
+                } else if metadata.is_file()
+                    && path.extension().and_then(|extension| extension.to_str()) == Some("ets")
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures"),
+            &mut out,
+        );
+        out.sort();
+        out
+    }
+
+    /// One comparison's counts.
+    #[derive(Default)]
+    struct Tally {
+        compared: usize,
+        /// Texts the arm answered *with a finding* (a rewritten text / a `Some` / `true`) —
+        /// the number that tells a vacuous corpus from a real one.
+        positives: usize,
+        differing: usize,
+        typed_refusals: usize,
+        examples: Vec<String>,
+    }
+
+    /// Run one read under both arms on the same closure input and compare the products.
+    fn compare<T: PartialEq + std::fmt::Debug>(
+        tally: &mut Tally,
+        label: impl FnOnce() -> String,
+        read: impl Fn() -> T,
+        positive: impl Fn(&T) -> bool,
+    ) {
+        // Clear what earlier texts recorded, so `after` is this text's typed pass alone.
+        let _ = take_refusals();
+        force_expr_arm(Some(ExprArm::Oxc));
+        let oxc = read();
+        force_expr_arm(Some(ExprArm::Typed));
+        let typed = read();
+        force_expr_arm(None);
+        let refusals = take_refusals();
+        tally.compared += 1;
+        tally.typed_refusals += refusals.parse_failures + refusals.recovery_regions;
+        if positive(&oxc) {
+            tally.positives += 1;
+        }
+        if oxc != typed {
+            tally.differing += 1;
+            if tally.examples.len() < 6 {
+                let oxc = format!("{oxc:?}");
+                let typed = format!("{typed:?}");
+                tally.examples.push(format!(
+                    "{} — oxc {} / typed {}",
+                    label(),
+                    limited(&oxc),
+                    limited(&typed)
+                ));
+            }
+        }
+    }
+
+    fn limited(text: &str) -> String {
+        text.chars().take(140).collect()
+    }
+
+    fn report(name: &str, tally: &Tally) {
+        println!(
+            "C5-EXPR {name} compared={} positives={} differing={} typed-refusals={}",
+            tally.compared, tally.positives, tally.differing, tally.typed_refusals
+        );
+        for example in &tally.examples {
+            println!("  DIFF {name} {example}");
+        }
+    }
+
+    /// Every attribute argument list and construction create-argument list the masked tree
+    /// carries, in source order, as `(attribute, args)` and `(create args)`.
+    #[derive(Default)]
+    struct Harvest {
+        attributes: Vec<(String, String)>,
+        create_args: Vec<String>,
+    }
+
+    fn harvest(items: &[UiItem], out: &mut Harvest) {
+        for item in items {
+            match item {
+                UiItem::Node(node) => {
+                    for attribute in &node.attributes {
+                        out.attributes
+                            .push((attribute.name.clone(), attribute.args.clone()));
+                    }
+                    if let Some(create_args) = &node.create_args {
+                        out.create_args.push(create_args.clone());
+                    }
+                    harvest(&node.children, out);
+                }
+                UiItem::If(branches) => {
+                    for branch in branches {
+                        harvest(&branch.body, out);
+                    }
+                }
+                UiItem::ForEach(loop_) | UiItem::LazyForEach(loop_) => {
+                    for attribute in &loop_.attributes {
+                        out.attributes
+                            .push((attribute.name.clone(), attribute.args.clone()));
+                    }
+                    harvest(&loop_.body, out);
+                }
+                UiItem::Repeat(repeat) => {
+                    for link in &repeat.links {
+                        if let Some(args) = &link.args {
+                            out.create_args.push(args.clone());
+                        }
+                        if let Some((_, body)) = &link.generator {
+                            harvest(body, out);
+                        }
+                    }
+                }
+                UiItem::Raw(_) => {}
+            }
+        }
+    }
+
+    #[test]
+    fn the_typed_arm_answers_the_oxc_arm_on_every_residual_read() {
+        let mut files = 0usize;
+        let mut components = 0usize;
+        let mut bodies = 0usize;
+        let mut skipped = 0usize;
+        let mut builder_calls = Tally::default();
+        let mut prepared = Tally::default();
+        let mut ui_bodies = Tally::default();
+        let mut expressions = Tally::default();
+        let mut xcomponents = Tally::default();
+        for path in ets_files() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
+            else {
+                continue;
+            };
+            files += 1;
+            for component in &file.components {
+                components += 1;
+                let Some(body) = &component.build_body else {
+                    continue;
+                };
+                bodies += 1;
+                let types = super::collect_array_types(component);
+                let Ok(items) = parse(body, &types, component.build_body_line) else {
+                    skipped += 1;
+                    continue;
+                };
+                let label = || format!("{} / {}", path.display(), component.name);
+                // `prepare_build_body`: the arrow-body ranges (the one `oxc` visitor this batch
+                // removes from `utils`).
+                compare(
+                    &mut prepared,
+                    || format!("prepare_build_body {}", label()),
+                    || prepare_build_body(body, component).0,
+                    |prepared| prepared != body,
+                );
+                // `bind_ui_builder_statements`: the `with_statements` reading.
+                let builders = with_builder_params(component.builders.clone(), component);
+                let scope = BuilderScope {
+                    builders: &builders,
+                    locals: None,
+                };
+                compare(
+                    &mut ui_bodies,
+                    || format!("bind_ui_builder_statements {}", label()),
+                    || bind_ui_builder_statements(body, &scope),
+                    |bound| bound != body,
+                );
+                let mut harvested = Harvest::default();
+                harvest(&items, &mut harvested);
+                for (attribute, args) in &harvested.attributes {
+                    if args.trim().is_empty() {
+                        continue;
+                    }
+                    // `BuilderCallCollector`: the attribute object's builder-method calls.
+                    compare(
+                        &mut builder_calls,
+                        || format!("{} .{attribute} args {args}", label()),
+                        || bind_builder_method_calls(args, &scope),
+                        |bound| bound != args,
+                    );
+                    // `xcomponent_container`: the create-argument reading.
+                    compare(
+                        &mut xcomponents,
+                        || format!("{} .{attribute} container {args}", label()),
+                        || xcomponent_container(args),
+                        |container| *container,
+                    );
+                    let arguments = crate::build::lex::split_top_level_commas(args);
+                    for argument in &arguments {
+                        let argument = argument.trim();
+                        if argument.is_empty() {
+                            continue;
+                        }
+                        // `with_expression`: `bound_builder_call`, `builder_argument_value` and
+                        // `rewrite_conditional_builder` all read one expression text.
+                        compare(
+                            &mut expressions,
+                            || format!("{} .{attribute} bound {argument}", label()),
+                            || bound_builder_call(argument, &scope),
+                            |bound| bound.is_some(),
+                        );
+                        compare(
+                            &mut expressions,
+                            || format!("{} .{attribute} argument {argument}", label()),
+                            || builder_argument_value(argument, attribute, &builders),
+                            |value| value.is_some(),
+                        );
+                        compare(
+                            &mut expressions,
+                            || format!("{} .{attribute} conditional {argument}", label()),
+                            || rewrite_conditional_builder(argument, attribute, &builders),
+                            |value| value.is_some(),
+                        );
+                        if DRAG_START_ATTRIBUTES.contains(&attribute.as_str()) {
+                            compare(
+                                &mut expressions,
+                                || format!("{} .{attribute} drag {argument}", label()),
+                                || rewrite_drag_start_returns(argument, attribute, &builders),
+                                |value| value.is_some(),
+                            );
+                        }
+                    }
+                }
+                for create_args in &harvested.create_args {
+                    if create_args.trim().is_empty() {
+                        continue;
+                    }
+                    compare(
+                        &mut builder_calls,
+                        || format!("{} create args {create_args}", label()),
+                        || bind_builder_method_calls(create_args, &scope),
+                        |bound| bound != create_args,
+                    );
+                    compare(
+                        &mut xcomponents,
+                        || format!("{} create container {create_args}", label()),
+                        || xcomponent_container(create_args),
+                        |container| *container,
+                    );
+                }
+            }
+        }
+        println!("C5-EXPR files={files} components={components} bodies={bodies} skipped={skipped}");
+        let tallies = [
+            ("builder-calls", &builder_calls),
+            ("prepare-body", &prepared),
+            ("ui-bodies", &ui_bodies),
+            ("with-expression", &expressions),
+            ("xcomponent", &xcomponents),
+        ];
+        for (name, tally) in tallies {
+            report(name, tally);
+        }
+        for (name, tally) in tallies {
+            assert_eq!(
+                tally.differing,
+                0,
+                "{name}: the two arms differ on {} texts ({})",
+                tally.differing,
+                tally.examples.join(" | ")
+            );
+            assert!(
+                tally.compared > 0 && tally.positives > 0,
+                "{name}: the corpus must contain texts the arm answers (compared={}, positives={})",
+                tally.compared,
+                tally.positives
+            );
+        }
     }
 }

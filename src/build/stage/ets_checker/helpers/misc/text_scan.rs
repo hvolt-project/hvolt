@@ -1064,6 +1064,7 @@ pub(in crate::build::stage::ets_checker) fn required_not_initialized_violations(
 
 /// A property of an object literal whose literal value disagrees with the declared member type:
 /// `{ count: "s" }` against `interface Holder { count: number }`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn object_literal_violations(
     literal: &oxc_ast::ast::ObjectExpression<'_>,
     expected: &std::collections::HashMap<String, String>,

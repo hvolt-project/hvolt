@@ -5,6 +5,9 @@
 //!
 //! Same contract as the parent: `source: &str` and/or `&Program` in, byte offsets out.
 
+// Only the gated `oxc` reference-arm detectors name the parent scope; the live
+// `extend_target_violations` below needs nothing from it.
+#[cfg(any(test, not(feature = "typed-checker")))]
 use super::super::super::*;
 
 /// `@LocalBuilder` 标在 static 方法上的锚点（10905104），**按 AST 定位**。
@@ -21,6 +24,7 @@ use super::super::super::*;
 ///
 /// 只判 struct：参考侧只在 `processComponentClass` 的成员路上走这个函数，普通 `class` 里的
 /// `@LocalBuilder static m()` 不报 10905104（它只会撞上成员装饰器那几条）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn static_local_builder_violations(
     program: &Program<'_>,
     source: &str,
@@ -69,6 +73,7 @@ pub(in crate::build::stage::ets_checker) fn static_local_builder_violations(
 /// 链根的组件名 —— 原来靠「同一括号深度里最后一次组件调用」推出来的归属，树里是现成的父子
 /// 关系（`fixtures/ui-attributes`：块内的 `Text(…).notARealAttribute(1)` 属 `Text`，块后的
 /// `.alsoNotAReal(2)` 属 `Column`）。锚点取属性名自己的 offset，消息仍是 `{owner}Attribute`。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn attribute_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -133,6 +138,7 @@ pub(in crate::build::stage::ets_checker) fn attribute_violations(
 /// 父组件块在树里就是「尾随回调」那个参数：`rewrite_builders` 把 `Text(…) { … }` 写成
 /// `Text(…, () => { … })`，所以父名是 `callee`、直接子组件是那个回调体第一层的调用语句。
 /// 原来靠括号深度扫块内文本，`ForEach` 还要单独跳过；树里 `ForEach` 不是组件块，自然不在栈上。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn restricted_children_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -218,6 +224,7 @@ pub(in crate::build::stage::ets_checker) fn restricted_children_violations(
 /// 字段名取 `key`，值必须是 `this.<路径>`，`local` 就是这条路径的文本，深度取路径段数
 /// （参考侧对超过 `MAX_LINK_SOURCE_DATA_NESTING_LEVEL` 的链路另报 10905364 + 一条 WARN）。
 /// `build()` 体在 `parser_view` 里是空的，所以这份树只能来自 [`UiView`]。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn object_link_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -330,6 +337,7 @@ pub(in crate::build::stage::ets_checker) fn object_link_violations(
 /// 即 `@`+1，实测 `fixtures/track-in-struct` 4:4、`fixtures/observe-class-with-computed` 5:4）。
 /// 树里「容器」就是外层 `Class`：`struct`（`declared_as_struct`）与非 `@ObservedV2` class 是
 /// 两种不同措辞的来源，`@ObservedV2` 直接从类装饰器读。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn track_trace_violations(
     program: &Program<'_>,
     source: &str,
@@ -429,6 +437,7 @@ pub(in crate::build::stage::ets_checker) fn track_trace_violations(
 /// `fixtures/image-with-child` 与 `fixtures/refresh-with-two` 都是 6:7）。
 /// `Toggle` 的 `ToggleType.X` 从第一个实参对象里读（实测 `toggle-switch-one-child` 6:7、
 /// `toggle-button-two-children` 6:7）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn child_count_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -524,6 +533,7 @@ pub(in crate::build::stage::ets_checker) fn child_count_violations(
 /// **按 AST 定位**：父组件是正在处理的 struct，子组件是它 `build()` 体里的 struct 调用
 /// （`UiView` 保留了 `build()` 体，`Child(…) { … }` 被改写成尾随回调，所以在 `build` 方法体
 /// 的整棵子树里找）。锚点 = 子组件表达式起点（实测参考侧 `n.getStart()`）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn nested_component_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -617,6 +627,7 @@ pub(in crate::build::stage::ets_checker) fn nested_component_violations(
 /// **按 AST 定位**：`@ComponentV2` 的 struct 的 `build()` 体里，同一条子组件构造的参数对象
 /// 内：值为 `X!!` 的属性名集合与 `$X` 形式的属性名集合，凡 `$name` 对上 `name!!` 就报一条；
 /// 锚点 = 子组件表达式起点（参考侧 `checkIfNeedDollarEvent` 的 `n.getStart()`）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn dollar_event_violations(
     program: &Program<'_>,
     view: &UiView,
@@ -714,13 +725,16 @@ pub(in crate::build::stage::ets_checker) fn dollar_event_violations(
 ///
 /// `10905113`（`@Extend` / `@AnimatableExtend` 后面不是 `function`）**不在这里**：那种源要么被
 /// `mask` 整段抹掉、要么根本解析不了，树里没有节点可判，见 [`extend_scope_violations`]。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn declaration_decorator_violations(
     program: &Program<'_>,
     source: &str,
 ) -> Vec<(usize, &'static str, String)> {
     const COMPONENT_ONLY: [&str; 3] = ["Component", "Reusable", "CustomDialog"];
     // 本文件声明的 `@Styles` 名也算内建属性名（参考侧的 `collectStyles`）；为什么按文件取、
-    // 为什么与声明顺序无关，见 [`declaration_decorator_violations_text`] 上的长注释。
+    // 为什么与声明顺序无关：参考侧先 `checkComponentDecorator`、后 `collectStyles`，同一文件
+    // 要跑两遍 `validateUISyntax` 文件自己的 `@Styles` 才生效；整份文件采集等价。
+    // （原长注释随文本版于 2026-11-30 拆除。）
     let local_styles: std::collections::HashSet<String> =
         if mask_literals(source).contains("@Styles") {
             crate::build::stage::process_ui_syntax::mask_builder_decorators(source)
@@ -831,6 +845,7 @@ pub(in crate::build::stage::ets_checker) fn declaration_decorator_violations(
 ///
 /// 方法（`MethodDefinition`）不判：逐行扫描用「成员名后面紧跟 `(`」把方法挡在外面，树里
 /// `PropertyDefinition` 与 `MethodDefinition` 本来就是两种节点。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn member_multi_decorator_violations(
     program: &Program<'_>,
     source: &str,
@@ -899,6 +914,7 @@ pub(in crate::build::stage::ets_checker) fn member_multi_decorator_violations(
         found: Vec<(usize, &'static str, &'static str, String)>,
     }
     impl Collect<'_> {
+        #[cfg(any(test, not(feature = "typed-checker")))]
         fn judge(&mut self, member: Member<'_>) {
             let Member {
                 at,

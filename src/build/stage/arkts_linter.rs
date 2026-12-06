@@ -78,11 +78,12 @@
 //! string survives (spec §4.1). They live in [`NO_FAULT_RULES`] so the table covers the whole
 //! 1..184 ref range instead of quietly skipping three numbers.
 
-#![allow(dead_code)] // the module is not called from the pipeline yet; see the header note.
-
+#[cfg(any(test, not(feature = "typed-checker")))]
 use std::collections::HashSet;
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 use oxc_allocator::Allocator;
+#[cfg(any(test, not(feature = "typed-checker")))]
 use oxc_ast::ast::{
     ArrowFunctionExpression, BinaryOperator, BindingPattern, BindingPatternKind, CatchClause,
     Class, ClassElement, ClassType, Declaration, Decorator, Expression, FormalParameter, Function,
@@ -93,10 +94,21 @@ use oxc_ast::ast::{
     TSType, TSTypeAssertion, TSTypeName, UnaryOperator, VariableDeclarationKind,
     VariableDeclarator,
 };
-use oxc_ast_visit::{walk, Visit};
+#[cfg(any(test, not(feature = "typed-checker")))]
+use oxc_ast_visit::walk;
+#[cfg(any(test, not(feature = "typed-checker")))]
+use oxc_ast_visit::Visit;
+#[cfg(any(test, not(feature = "typed-checker")))]
 use oxc_parser::Parser;
+#[cfg(any(test, not(feature = "typed-checker")))]
 use oxc_span::{GetSpan, SourceType, Span};
+#[cfg(any(test, not(feature = "typed-checker")))]
 use oxc_syntax::scope::ScopeFlags;
+
+mod rules_table;
+pub(crate) use rules_table::*;
+#[cfg(any(test, not(feature = "typed-checker")))]
+mod sendable;
 
 /// `LINTER_SUBSYSTEM_CODE` (`lib/hvigor_error_code/hvigor_error_info.js:1`).
 pub(crate) const LINTER_SUBSYSTEM_CODE: &str = "106";
@@ -108,12 +120,15 @@ pub(crate) const LINTER_EXTENSION_CODE: &str = "999";
 pub(crate) const STRICT_MODE_MIN_CODE: u32 = 1000;
 
 /// `SUBSYSTEM_CODE` of the TSC namespace (`typescript.js:42320`), the sibling of `"106"`.
+// Provenance: only the gate test spells `10505001` out of these two halves.
+#[allow(dead_code)]
 pub(crate) const TSC_SUBSYSTEM_CODE: &str = "105";
 /// `EXTENSION_CODE` of the TSC namespace (`typescript.js:42322`). `10505001` — the code hvolt
 /// already prints next to `Type 'string' is not assignable to type 'number'.` — is
 /// `TSC_SUBSYSTEM_CODE + ERROR_TYPE_CODE + TSC_EXTENSION_CODE`: the fallback `getErrorCode()`
 /// returns for every TSC diagnostic that is not one of the two entries in `newTscCodeMap`
 /// (`typescript.js:42334-42348`). It is **not** an ArkTS fault, so no appendix row owns it.
+#[allow(dead_code)] // same provenance pair as `TSC_SUBSYSTEM_CODE`.
 pub(crate) const TSC_EXTENSION_CODE: &str = "001";
 
 /// The reference's diagnostic severity (`faultsAttrs[faultId].warning ? WARNING : ERROR`).
@@ -148,12 +163,19 @@ pub(crate) enum Criterion {
 
 impl Criterion {
     /// Whether [`lint`] can emit this fault.
+    #[allow(dead_code)] // reached only from `Rule::implemented`, whose only reader is the gate test.
     pub(crate) fn implemented(self) -> bool {
         matches!(self, Criterion::Kind | Criterion::Syntax(_))
     }
 }
 
 /// One row of the appendix: ref + fault + level + message + how it is produced.
+///
+/// The `fault` / `tag_line` / `attrs_line` / `criterion` / `note` fields and the readers that
+/// index them (`implemented_rules`, `semantic_rules`, `rule_for_code`, `Rule::implemented`) are
+/// the table's provenance: the gate tests read them, the pipeline does not. They stay declared
+/// because the table is audited against `typescript.js` through them.
+#[allow(dead_code)]
 pub(crate) struct Rule {
     /// The `FaultID2` value (`typescript.js:162301-162417`). Internal only — see the header.
     pub(crate) fault_id: u8,
@@ -178,6 +200,7 @@ pub(crate) struct Rule {
     pub(crate) note: &'static str,
 }
 
+#[allow(dead_code)] // the provenance readers are test-only; `code` and `semantic_lite` are not.
 impl Rule {
     /// `formatNumber(cookBookRef)`: `"106" + "05" + pad3(ref)`, or `10605999` above 1000.
     pub(crate) fn code(&self) -> String {
@@ -194,9 +217,9 @@ impl Rule {
     /// count test compares it against the rows in both directions, so a renumbered `fault_id` turns
     /// into a red test instead of a silently dead pass.
     pub(crate) fn semantic_lite(&self) -> bool {
-        SEMANTIC_LITE_RULES.iter().any(|(cook_book_ref, fault_id)| {
-            *cook_book_ref == self.cook_book_ref && *fault_id == self.fault_id
-        })
+        SEMANTIC_LITE_RULES
+            .iter()
+            .any(|rule| rule.cook_book_ref == self.cook_book_ref && rule.fault_id == self.fault_id)
     }
 
     /// Whether [`lint`] can emit this fault: a syntax row, or one the semantic-lite pass judges.
@@ -216,1562 +239,8 @@ pub(crate) fn code_of(cook_book_ref: u16) -> String {
     format!("{LINTER_SUBSYSTEM_CODE}{ERROR_TYPE_CODE}{body}")
 }
 
-/// A `cookBookTag2` entry with no fault and no producing site (spec §4.1).
-pub(crate) struct NoFaultRule {
-    pub(crate) cook_book_ref: u16,
-    pub(crate) rule_name: &'static str,
-    pub(crate) message: &'static str,
-    pub(crate) tag_line: u32,
-    pub(crate) reason: &'static str,
-}
-
-/// The whole ArkTS 1.1 table — the appendix of `work/spec/ets_checker_rules.md`, in code order.
-pub(crate) const RULES: [Rule; 113] = [
-    Rule {
-        fault_id: 4,
-        fault: "ComputedPropertyName",
-        cook_book_ref: 1,
-        level: Level::Error,
-        rule_name: "arkts-identifiers-as-prop-names",
-        message: r##"Objects with property names that are not identifiers are not supported (arkts-identifiers-as-prop-names)"##,
-        tag_line: 159791,
-        attrs_line: 162427,
-        criterion: Criterion::Semantic(
-            r##"trueSymbolAtLocation(expression) 是否为 Symbol.iterator（1.0 159197）；1.1 产出点：`handlePropertyDeclaration`（`typescript.js:163487`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 5,
-        fault: "LiteralAsPropertyName",
-        cook_book_ref: 1,
-        level: Level::Error,
-        rule_name: "arkts-identifiers-as-prop-names",
-        message: r##"Objects with property names that are not identifiers are not supported (arkts-identifiers-as-prop-names)"##,
-        tag_line: 159791,
-        attrs_line: 162426,
-        criterion: Criterion::Semantic(
-            r##"P4 上下文类型：`isRecordObjectInitializer` / `isLibraryType2` / `isDynamicLiteralInitializer2` 读对象字面量的上下文类型（1.0 158296）；1.1 产出点：`handlePropertyDeclaration`（`typescript.js:163487`）、`handlePropertySignature`（`:163590`）、`handlePropertyAssignment`（`:163567`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 1,
-        fault: "SymbolType",
-        cook_book_ref: 2,
-        level: Level::Error,
-        rule_name: "arkts-no-symbol",
-        message: r##""Symbol()" API is not supported (arkts-no-symbol)"##,
-        tag_line: 159792,
-        attrs_line: 162428,
-        criterion: Criterion::Kind,
-        note: r##"另有属性访问处的 Symbol API 产生点（1.0 158278），未实现"##,
-    },
-    Rule {
-        fault_id: 38,
-        fault: "PrivateIdentifier",
-        cook_book_ref: 3,
-        level: Level::Error,
-        rule_name: "arkts-no-private-identifiers",
-        message: r##"Private "#" identifiers are not supported (arkts-no-private-identifiers)"##,
-        tag_line: 159793,
-        attrs_line: 162429,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 31,
-        fault: "DeclWithDuplicateName",
-        cook_book_ref: 4,
-        level: Level::Error,
-        rule_name: "arkts-unique-names",
-        message: r##"Use unique names for types and namespaces. (arkts-unique-names)"##,
-        tag_line: 159794,
-        attrs_line: 162430,
-        criterion: Criterion::Semantic(
-            r##"按符号的声明表统计重名（1.0 158029）；1.1 产出点：`countDeclarationsWithDuplicateName`（`typescript.js:163104`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 28,
-        fault: "VarDeclaration",
-        cook_book_ref: 5,
-        level: Level::Error,
-        rule_name: "arkts-no-var",
-        message: r##"Use "let" instead of "var" (arkts-no-var)"##,
-        tag_line: 159795,
-        attrs_line: 162431,
-        criterion: Criterion::Syntax(
-            r##"VariableDeclarationKind::Var（1.0 158595）；1.1 产出点：`handleVariableDeclarationList`（`typescript.js:163848`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 0,
-        fault: "AnyType",
-        cook_book_ref: 8,
-        level: Level::Error,
-        rule_name: "arkts-no-any-unknown",
-        message: r##"Use explicit types instead of "any", "unknown" (arkts-no-any-unknown)"##,
-        tag_line: 159798,
-        attrs_line: 162432,
-        criterion: Criterion::Kind,
-        note: r##"另有 validateDeclInferredType 的类型推断产生点（1.0 159264），未实现"##,
-    },
-    Rule {
-        fault_id: 17,
-        fault: "UnknownType",
-        cook_book_ref: 8,
-        level: Level::Error,
-        rule_name: "arkts-no-any-unknown",
-        message: r##"Use explicit types instead of "any", "unknown" (arkts-no-any-unknown)"##,
-        tag_line: 159798,
-        attrs_line: 162433,
-        criterion: Criterion::Kind,
-        note: r##"另有 validateDeclInferredType 的类型推断产生点（1.0 159264），未实现"##,
-    },
-    Rule {
-        fault_id: 36,
-        fault: "CallSignature",
-        cook_book_ref: 14,
-        level: Level::Error,
-        rule_name: "arkts-no-call-signatures",
-        message: r##"Use "class" instead of a type with call signature (arkts-no-call-signatures)"##,
-        tag_line: 159804,
-        attrs_line: 162434,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 33,
-        fault: "ConstructorType",
-        cook_book_ref: 15,
-        level: Level::Error,
-        rule_name: "arkts-no-ctor-signatures-type",
-        message: r##"Use "class" instead of a type with constructor signature (arkts-no-ctor-signatures-type)"##,
-        tag_line: 159805,
-        attrs_line: 162435,
-        criterion: Criterion::Syntax(
-            r##"类型字面量里的构造签名（1.0 159158）；1.1 产出点：`handleConstructSignature`（`typescript.js:164619`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 52,
-        fault: "MultipleStaticBlocks",
-        cook_book_ref: 16,
-        level: Level::Error,
-        rule_name: "arkts-no-multiple-static-blocks",
-        message: r##"Only one static block is supported (arkts-no-multiple-static-blocks)"##,
-        tag_line: 159806,
-        attrs_line: 162436,
-        criterion: Criterion::Syntax(
-            r##"同一 class 里第二个 static 块（1.0 158665）；1.1 产出点：`processClassStaticBlocks`（`typescript.js:164071`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 13,
-        fault: "IndexMember",
-        cook_book_ref: 17,
-        level: Level::Error,
-        rule_name: "arkts-no-indexed-signatures",
-        message: r##"Indexed signatures are not supported (arkts-no-indexed-signatures)"##,
-        tag_line: 159807,
-        attrs_line: 162437,
-        criterion: Criterion::Syntax(
-            r##"1.1 由 `handleIndexSignature` 的 `isAllowedIndexSignature` 守卫（本模块只按 kind 判，未实现该守卫）；1.1 产出点：`handleIndexSignature`（`typescript.js:164812`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 21,
-        fault: "IntersectionType",
-        cook_book_ref: 19,
-        level: Level::Error,
-        rule_name: "arkts-no-intersection-types",
-        message: r##"Use inheritance instead of intersection types (arkts-no-intersection-types)"##,
-        tag_line: 159809,
-        attrs_line: 162438,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 53,
-        fault: "ThisType",
-        cook_book_ref: 21,
-        level: Level::Error,
-        rule_name: "arkts-no-typing-with-this",
-        message: r##"Type notation using "this" is not supported (arkts-no-typing-with-this)"##,
-        tag_line: 159811,
-        attrs_line: 162439,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 40,
-        fault: "ConditionalType",
-        cook_book_ref: 22,
-        level: Level::Error,
-        rule_name: "arkts-no-conditional-types",
-        message: r##"Conditional types are not supported (arkts-no-conditional-types)"##,
-        tag_line: 159812,
-        attrs_line: 162440,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 59,
-        fault: "ParameterProperties",
-        cook_book_ref: 25,
-        level: Level::Error,
-        rule_name: "arkts-no-ctor-prop-decls",
-        message: r##"Declaring fields in "constructor" is not supported (arkts-no-ctor-prop-decls)"##,
-        tag_line: 159815,
-        attrs_line: 162441,
-        criterion: Criterion::Syntax(
-            r##"构造参数带 public/private/protected/readonly（1.0 158186）；1.1 产出点：`handleParameter`（`typescript.js:163331`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 34,
-        fault: "ConstructorIface",
-        cook_book_ref: 27,
-        level: Level::Error,
-        rule_name: "arkts-no-ctor-signatures-iface",
-        message: r##"Construct signatures are not supported in interfaces (arkts-no-ctor-signatures-iface)"##,
-        tag_line: 159817,
-        attrs_line: 162442,
-        criterion: Criterion::Syntax(
-            r##"接口里的构造签名（1.0 159158）；1.1 产出点：`handleConstructSignature`（`typescript.js:164619`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 16,
-        fault: "IndexedAccessType",
-        cook_book_ref: 28,
-        level: Level::Error,
-        rule_name: "arkts-no-aliases-by-index",
-        message: r##"Indexed access types are not supported (arkts-no-aliases-by-index)"##,
-        tag_line: 159818,
-        attrs_line: 162443,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 47,
-        fault: "PropertyAccessByIndex",
-        cook_book_ref: 29,
-        level: Level::Error,
-        rule_name: "arkts-no-props-by-index",
-        message: r##"Indexed access is not supported for fields (arkts-no-props-by-index)"##,
-        tag_line: 159819,
-        attrs_line: 162444,
-        criterion: Criterion::Semantic(
-            r##"基座表达式的类型是否 class/interface/对象字面量（1.0 158870）；1.1 产出点：`handleElementAccessExpression`（`typescript.js:164272`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 55,
-        fault: "StructuralIdentity",
-        cook_book_ref: 30,
-        level: Level::Error,
-        rule_name: "arkts-no-structural-typing",
-        message: r##"Structural typing is not supported (arkts-no-structural-typing)"##,
-        tag_line: 159820,
-        attrs_line: 162445,
-        criterion: Criterion::Semantic(
-            r##"needToDeduceStructuralIdentity 比较两侧类型（1.0 158104）；1.1 产出点：`checkAssignmentMatching`（`typescript.js:164891`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 58,
-        fault: "GenericCallNoTypeArgs",
-        cook_book_ref: 34,
-        level: Level::Error,
-        rule_name: "arkts-no-inferred-generic-params",
-        message: r##"Type inference in case of generic function calls is limited (arkts-no-inferred-generic-params)"##,
-        tag_line: 159824,
-        attrs_line: 162446,
-        criterion: Criterion::Semantic(
-            r##"getResolvedSignature 才能知道泛型实参（1.0 158965）；1.1 产出点：`handleGenericCallWithNoTypeArgs`（`typescript.js:164382`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 2,
-        fault: "ObjectLiteralNoContextType",
-        cook_book_ref: 38,
-        level: Level::Error,
-        rule_name: "arkts-no-untyped-obj-literals",
-        message: r##"Object literal must correspond to some explicitly declared class or interface (arkts-no-untyped-obj-literals)"##,
-        tag_line: 159828,
-        attrs_line: 162447,
-        criterion: Criterion::Semantic(
-            r##"getContextualType + isExpressionAssignableToType（1.0 158156）；1.1 产出点：`handleObjectLiteralExpression`（`typescript.js:163236`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 22,
-        fault: "ObjectTypeLiteral",
-        cook_book_ref: 40,
-        level: Level::Error,
-        rule_name: "arkts-no-obj-literals-as-types",
-        message: r##"Object literals cannot be used as type declarations (arkts-no-obj-literals-as-types)"##,
-        tag_line: 159830,
-        attrs_line: 162448,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 3,
-        fault: "ArrayLiteralNoContextType",
-        cook_book_ref: 43,
-        level: Level::Error,
-        rule_name: "arkts-no-noninferrable-arr-literals",
-        message: r##"Array literals must contain elements of only inferrable types (arkts-no-noninferrable-arr-literals)"##,
-        tag_line: 159833,
-        attrs_line: 162449,
-        criterion: Criterion::Semantic(
-            r##"逐元素的 getContextualType（1.0 158166）；1.1 产出点：`handleArrayLiteralExpression`（`typescript.js:163303`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 20,
-        fault: "FunctionExpression",
-        cook_book_ref: 46,
-        level: Level::Error,
-        rule_name: "arkts-no-func-expressions",
-        message: r##"Use arrow functions instead of function expressions (arkts-no-func-expressions)"##,
-        tag_line: 159836,
-        attrs_line: 162450,
-        criterion: Criterion::Syntax(
-            r##"每个函数表达式都报（1.0 158410）；1.1 产出点：`handleFunctionExpression`（`typescript.js:163651`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 25,
-        fault: "ClassExpression",
-        cook_book_ref: 50,
-        level: Level::Error,
-        rule_name: "arkts-no-class-literals",
-        message: r##"Class literals are not supported (arkts-no-class-literals)"##,
-        tag_line: 159840,
-        attrs_line: 162451,
-        criterion: Criterion::Syntax(
-            r##"类表达式无条件报（1.0 158453）；1.1 由 `LinterConfig2.incrementOnlyTokens` 决定（`typescript.js:162857-162880`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 50,
-        fault: "ImplementsClass",
-        cook_book_ref: 51,
-        level: Level::Error,
-        rule_name: "arkts-implements-only-iface",
-        message: r##"Classes cannot be specified in "implements" clause (arkts-implements-only-iface)"##,
-        tag_line: 159841,
-        attrs_line: 162452,
-        criterion: Criterion::Semantic(
-            r##"implements 子句里的表达式类型是否 class（1.0 158665）；1.1 产出点：`checkClassDeclarationHeritageClause`（`typescript.js:164024`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 51,
-        fault: "MethodReassignment",
-        cook_book_ref: 52,
-        level: Level::Error,
-        rule_name: "arkts-no-method-reassignment",
-        message: r##"Reassigning object methods is not supported (arkts-no-method-reassignment)"##,
-        tag_line: 159842,
-        attrs_line: 162453,
-        criterion: Criterion::Semantic(
-            r##"左值符号 flags 是否 Method（1.0 158530）；1.1 产出点：`handleBinaryExpression`（`typescript.js:163797`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 37,
-        fault: "TypeAssertion",
-        cook_book_ref: 53,
-        level: Level::Error,
-        rule_name: "arkts-as-casts",
-        message: r##"Only "as T" syntax is supported for type casts (arkts-as-casts)"##,
-        tag_line: 159843,
-        attrs_line: 162454,
-        criterion: Criterion::Syntax(
-            r##"尖括号类型断言，且不是 const（1.0 158767）；1.1 产出点：`handleTypeAssertionExpression`（`typescript.js:164146`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 48,
-        fault: "JsxElement",
-        cook_book_ref: 54,
-        level: Level::Error,
-        rule_name: "arkts-no-jsx",
-        message: r##"JSX expressions are not supported (arkts-no-jsx)"##,
-        tag_line: 159844,
-        attrs_line: 162455,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 32,
-        fault: "UnaryArithmNotNumber",
-        cook_book_ref: 55,
-        level: Level::Error,
-        rule_name: "arkts-no-polymorphic-unops",
-        message: r##"Unary operators "+", "-" and "~" work only on numbers (arkts-no-polymorphic-unops)"##,
-        tag_line: 159845,
-        attrs_line: 162456,
-        criterion: Criterion::Semantic(
-            r##"一元运算符操作数是否 number（1.0 158520）；1.1 产出点：`handlePrefixUnaryExpression`（`typescript.js:163784`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 30,
-        fault: "DeleteOperator",
-        cook_book_ref: 59,
-        level: Level::Error,
-        rule_name: "arkts-no-delete",
-        message: r##""delete" operator is not supported (arkts-no-delete)"##,
-        tag_line: 159849,
-        attrs_line: 162457,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 6,
-        fault: "TypeQuery",
-        cook_book_ref: 60,
-        level: Level::Error,
-        rule_name: "arkts-no-type-query",
-        message: r##""typeof" operator is allowed only in expression contexts (arkts-no-type-query)"##,
-        tag_line: 159850,
-        attrs_line: 162458,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 60,
-        fault: "InstanceofUnsupported",
-        cook_book_ref: 65,
-        level: Level::Error,
-        rule_name: "arkts-instanceof-ref-types",
-        message: r##""instanceof" operator is partially supported (arkts-instanceof-ref-types)"##,
-        tag_line: 159855,
-        attrs_line: 162459,
-        criterion: Criterion::Semantic(
-            r##"左操作数是否原始类型/类型符号（1.0 158530）；1.1 产出点：`handleBinaryExpression`（`typescript.js:163797`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 19,
-        fault: "InOperator",
-        cook_book_ref: 66,
-        level: Level::Error,
-        rule_name: "arkts-no-in",
-        message: r##""in" operator is not supported (arkts-no-in)"##,
-        tag_line: 159856,
-        attrs_line: 162460,
-        criterion: Criterion::Syntax(
-            r##"1.1 由 `handleBinaryExpression` 里的 `in` 判定守卫（本模块只按 kind 判，未实现该守卫）；1.1 产出点：`handleBinaryExpression`（`typescript.js:163797`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 26,
-        fault: "DestructuringAssignment",
-        cook_book_ref: 69,
-        level: Level::Error,
-        rule_name: "arkts-no-destruct-assignment",
-        message: r##"Destructuring assignment is not supported (arkts-no-destruct-assignment)"##,
-        tag_line: 159859,
-        attrs_line: 162461,
-        criterion: Criterion::Syntax(
-            r##"赋值左值是数组/对象解构，含 for-in/of 头（1.0 158530、158246）；1.1 产出点：`handleForStatement`（`typescript.js:163394`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 23,
-        fault: "CommaOperator",
-        cook_book_ref: 71,
-        level: Level::Error,
-        rule_name: "arkts-no-comma-outside-loops",
-        message: r##"The comma operator "," is supported only in "for" loops (arkts-no-comma-outside-loops)"##,
-        tag_line: 159861,
-        attrs_line: 162462,
-        criterion: Criterion::Syntax(
-            r##"不算 for 头部的逗号表达式（1.0 158530）；1.1 产出点：`handleBinaryExpression`（`typescript.js:163797`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 27,
-        fault: "DestructuringDeclaration",
-        cook_book_ref: 74,
-        level: Level::Error,
-        rule_name: "arkts-no-destruct-decls",
-        message: r##"Destructuring variable declarations are not supported (arkts-no-destruct-decls)"##,
-        tag_line: 159864,
-        attrs_line: 162463,
-        criterion: Criterion::Syntax(
-            r##"声明名是对象/数组绑定模式（1.0 158601）；1.1 产出点：`handleVariableDeclaration`（`typescript.js:163854`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 29,
-        fault: "CatchWithUnsupportedType",
-        cook_book_ref: 79,
-        level: Level::Error,
-        rule_name: "arkts-no-types-in-catch",
-        message: r##"Type annotation in catch clause is not supported (arkts-no-types-in-catch)"##,
-        tag_line: 159869,
-        attrs_line: 162464,
-        criterion: Criterion::Syntax(
-            r##"catch 参数带类型标注（1.0 158659）；1.1 产出点：`handleCatchClause`（`typescript.js:163905`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 18,
-        fault: "ForInStatement",
-        cook_book_ref: 80,
-        level: Level::Error,
-        rule_name: "arkts-no-for-in",
-        message: r##""for .. in" is not supported (arkts-no-for-in)"##,
-        tag_line: 159870,
-        attrs_line: 162465,
-        criterion: Criterion::Syntax(
-            r##"for-in 语句无条件报（1.0 158246）；1.1 产出点：`handleForInStatement`（`typescript.js:163401`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 41,
-        fault: "MappedType",
-        cook_book_ref: 83,
-        level: Level::Error,
-        rule_name: "arkts-no-mapped-types",
-        message: r##"Mapped type expression is not supported (arkts-no-mapped-types)"##,
-        tag_line: 159873,
-        attrs_line: 162466,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 14,
-        fault: "WithStatement",
-        cook_book_ref: 84,
-        level: Level::Error,
-        rule_name: "arkts-no-with",
-        message: r##""with" statement is not supported (arkts-no-with)"##,
-        tag_line: 159874,
-        attrs_line: 162467,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 15,
-        fault: "ThrowStatement",
-        cook_book_ref: 87,
-        level: Level::Error,
-        rule_name: "arkts-limited-throw",
-        message: r##""throw" statements cannot accept values of arbitrary types (arkts-limited-throw)"##,
-        tag_line: 159877,
-        attrs_line: 162468,
-        criterion: Criterion::Semantic(
-            r##"throw 表达式类型是否 Error（1.0 158232）；1.1 产出点：`handleThrowStatement`（`typescript.js:163387`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 24,
-        fault: "LimitedReturnTypeInference",
-        cook_book_ref: 90,
-        level: Level::Error,
-        rule_name: "arkts-no-implicit-return-types",
-        message: r##"Function return type inference is limited (arkts-no-implicit-return-types)"##,
-        tag_line: 159880,
-        attrs_line: 162469,
-        criterion: Criterion::Semantic(
-            r##"P4 被调签名：`isCallToFunctionWithOmittedReturnType2`（`typescript.js:160709`）= `getResolvedSignature(call).getDeclaration().type`，只判被调声明**有没有**返回类型标注（1.0 用 getSignatureFromDeclaration / getReturnTypeOfSignature，158472）；1.1 产出点：`handleMissingReturnType`（`typescript.js:163717`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 8,
-        fault: "DestructuringParameter",
-        cook_book_ref: 91,
-        level: Level::Error,
-        rule_name: "arkts-no-destruct-params",
-        message: r##"Destructuring parameter declarations are not supported (arkts-no-destruct-params)"##,
-        tag_line: 159881,
-        attrs_line: 162470,
-        criterion: Criterion::Syntax(
-            r##"参数绑定模式是对象/数组（1.0 158186）；1.1 产出点：`handleParameter`（`typescript.js:163331`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 39,
-        fault: "LocalFunction",
-        cook_book_ref: 92,
-        level: Level::Error,
-        rule_name: "arkts-no-nested-funcs",
-        message: r##"Nested functions are not supported (arkts-no-nested-funcs)"##,
-        tag_line: 159882,
-        attrs_line: 162471,
-        criterion: Criterion::Syntax(
-            r##"父节点不是源文件/模块块的函数声明（1.0 158456）；1.1 产出点：`handleFunctionDeclaration`（`typescript.js:163685`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 46,
-        fault: "FunctionContainsThis",
-        cook_book_ref: 93,
-        level: Level::Error,
-        rule_name: "arkts-no-standalone-this",
-        message: r##"Using "this" inside stand-alone functions is not supported (arkts-no-standalone-this)"##,
-        tag_line: 159883,
-        attrs_line: 162472,
-        criterion: Criterion::Syntax(
-            r##"函数体出现 this 且不在 class/interface 内（1.0 158057、158410）；1.1 产出点：`reportThisKeywordsInScope`（`typescript.js:164759`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 9,
-        fault: "YieldExpression",
-        cook_book_ref: 94,
-        level: Level::Error,
-        rule_name: "arkts-no-generators",
-        message: r##"Generator functions are not supported (arkts-no-generators)"##,
-        tag_line: 159884,
-        attrs_line: 162474,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 45,
-        fault: "GeneratorFunction",
-        cook_book_ref: 94,
-        level: Level::Error,
-        rule_name: "arkts-no-generators",
-        message: r##"Generator functions are not supported (arkts-no-generators)"##,
-        tag_line: 159884,
-        attrs_line: 162473,
-        criterion: Criterion::Syntax(
-            r##"function 的 generator 位（1.0 158456、158410、158775）；1.1 产出点：`handleFunctionExpression`（`typescript.js:163651`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 7,
-        fault: "IsOperator",
-        cook_book_ref: 96,
-        level: Level::Error,
-        rule_name: "arkts-no-is",
-        message: r##"Type guarding is supported with "instanceof" and "as" (arkts-no-is)"##,
-        tag_line: 159886,
-        attrs_line: 162475,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 74,
-        fault: "SpreadOperator",
-        cook_book_ref: 99,
-        level: Level::Error,
-        rule_name: "arkts-no-spread",
-        message: r##"It is possible to spread only arrays or classes derived from arrays into the rest parameter or array literals (arkts-no-spread)"##,
-        tag_line: 159889,
-        attrs_line: 162476,
-        criterion: Criterion::Semantic(
-            r##"展开表达式类型是否数组/类数组（1.0 159143）；1.1 产出点：`handleSpreadOp`（`typescript.js:164606`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 54,
-        fault: "IntefaceExtendDifProps",
-        cook_book_ref: 102,
-        level: Level::Error,
-        rule_name: "arkts-no-extend-same-prop",
-        message: r##"Interface can not extend interfaces with the same method (arkts-no-extend-same-prop)"##,
-        tag_line: 159892,
-        attrs_line: 162477,
-        criterion: Criterion::Semantic(
-            r##"父接口成员的类型文本要经符号取成员（1.0 158119）；1.1 产出点：`countInterfaceExtendsDifferentPropertyTypes`（`typescript.js:163093`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 10,
-        fault: "InterfaceMerging",
-        cook_book_ref: 103,
-        level: Level::Error,
-        rule_name: "arkts-no-decl-merging",
-        message: r##"Declaration merging is not supported (arkts-no-decl-merging)"##,
-        tag_line: 159893,
-        attrs_line: 162478,
-        criterion: Criterion::Semantic(
-            r##"按符号的声明表判合并（1.0 158215）；1.1 产出点：`handleInterfaceDeclaration`（`typescript.js:163370`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 12,
-        fault: "InterfaceExtendsClass",
-        cook_book_ref: 104,
-        level: Level::Error,
-        rule_name: "arkts-extends-only-class",
-        message: r##"Interfaces cannot extend classes (arkts-extends-only-class)"##,
-        tag_line: 159894,
-        attrs_line: 162479,
-        criterion: Criterion::Semantic(
-            r##"父接口表达式的类型是否 class（1.0 158215）；1.1 产出点：`interfaceInheritanceLint`（`typescript.js:163184`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 35,
-        fault: "ConstructorFuncs",
-        cook_book_ref: 106,
-        level: Level::Error,
-        rule_name: "arkts-no-ctor-signatures-funcs",
-        message: r##"Constructor function type is not supported (arkts-no-ctor-signatures-funcs)"##,
-        tag_line: 159896,
-        attrs_line: 162480,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 49,
-        fault: "EnumMemberNonConstInit",
-        cook_book_ref: 111,
-        level: Level::Error,
-        rule_name: "arkts-no-enum-mixed-types",
-        message: r##"Enumeration members can be initialized only with compile time expressions of the same type (arkts-no-enum-mixed-types)"##,
-        tag_line: 159901,
-        attrs_line: 162481,
-        criterion: Criterion::Semantic(
-            r##"枚举成员初值类型（1.0 158889）；1.1 产出点：`handleEnumMember`（`typescript.js:164286`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 11,
-        fault: "EnumMerging",
-        cook_book_ref: 113,
-        level: Level::Error,
-        rule_name: "arkts-no-enum-merging",
-        message: r##""enum" declaration merging is not supported (arkts-no-enum-merging)"##,
-        tag_line: 159903,
-        attrs_line: 162482,
-        criterion: Criterion::Semantic(
-            r##"按符号的声明表判合并（1.0 158198）；1.1 产出点：`handleEnumDeclaration`（`typescript.js:163353`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 42,
-        fault: "NamespaceAsObject",
-        cook_book_ref: 114,
-        level: Level::Error,
-        rule_name: "arkts-no-ns-as-obj",
-        message: r##"Namespaces cannot be used as objects (arkts-no-ns-as-obj)"##,
-        tag_line: 159904,
-        attrs_line: 162483,
-        criterion: Criterion::Semantic(
-            r##"标识符符号是否 namespace 且用在值位置（1.0 158838）；1.1 产出点：`handleRestrictedValues`（`typescript.js:164222`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 44,
-        fault: "NonDeclarationInNamespace",
-        cook_book_ref: 116,
-        level: Level::Error,
-        rule_name: "arkts-no-ns-statements",
-        message: r##"Non-declaration statements in namespaces are not supported (single semicolons are considered as empty non-delcaration statements) (arkts-no-ns-statements)"##,
-        tag_line: 159906,
-        attrs_line: 162484,
-        criterion: Criterion::Syntax(
-            r##"namespace 体内非声明语句（1.0 158702）；1.1 产出点：`handleModuleDeclaration`（`typescript.js:164083`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 57,
-        fault: "ImportAssignment",
-        cook_book_ref: 121,
-        level: Level::Error,
-        rule_name: "arkts-no-require",
-        message: r##""require" and "import" assignment are not supported (arkts-no-require)"##,
-        tag_line: 159911,
-        attrs_line: 162485,
-        criterion: Criterion::Kind,
-        note: r##"另有 require(...) 配对 NodeRequire 的产生点（1.0 158957），未实现"##,
-    },
-    Rule {
-        fault_id: 56,
-        fault: "ExportAssignment",
-        cook_book_ref: 126,
-        level: Level::Error,
-        rule_name: "arkts-no-export-assignment",
-        message: r##""export = ..." assignment is not supported (arkts-no-export-assignment)"##,
-        tag_line: 159916,
-        attrs_line: 162486,
-        criterion: Criterion::Syntax(
-            r##"export = …（1.0 158910）；1.1 产出点：`handleExportAssignment`（`typescript.js:164307`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 61,
-        fault: "ShorthandAmbientModuleDecl",
-        cook_book_ref: 128,
-        level: Level::Error,
-        rule_name: "arkts-no-ambient-decls",
-        message: r##"Ambient module declaration is not supported (arkts-no-ambient-decls)"##,
-        tag_line: 159918,
-        attrs_line: 162487,
-        criterion: Criterion::Syntax(
-            r##"declare module 且不是 namespace（1.0 158702）；1.1 产出点：`handleModuleDeclaration`（`typescript.js:164083`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 62,
-        fault: "WildcardsInModuleName",
-        cook_book_ref: 129,
-        level: Level::Error,
-        rule_name: "arkts-no-module-wildcards",
-        message: r##"Wildcards in module names are not supported (arkts-no-module-wildcards)"##,
-        tag_line: 159919,
-        attrs_line: 162488,
-        criterion: Criterion::Syntax(
-            r##"模块名字符串含 *（1.0 158702）；1.1 产出点：`handleModuleDeclaration`（`typescript.js:164083`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 63,
-        fault: "UMDModuleDefinition",
-        cook_book_ref: 130,
-        level: Level::Error,
-        rule_name: "arkts-no-umd",
-        message: r##"Universal module definitions (UMD) are not supported (arkts-no-umd)"##,
-        tag_line: 159920,
-        attrs_line: 162489,
-        criterion: Criterion::Kind,
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 64,
-        fault: "NewTarget",
-        cook_book_ref: 132,
-        level: Level::Error,
-        rule_name: "arkts-no-new-target",
-        message: r##""new.target" is not supported (arkts-no-new-target)"##,
-        tag_line: 159922,
-        attrs_line: 162490,
-        criterion: Criterion::Syntax(
-            r##"new.target（1.0 159131）；1.1 产出点：`handleMetaProperty`（`typescript.js:164600`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 65,
-        fault: "DefiniteAssignment",
-        cook_book_ref: 134,
-        level: Level::Warning,
-        rule_name: "arkts-no-definite-assignment",
-        message: r##"Definite assignment assertions are not supported (arkts-no-definite-assignment)"##,
-        tag_line: 159924,
-        attrs_line: 162491,
-        criterion: Criterion::Syntax(
-            r##"声明带 ! 确定赋值断言（1.0 159247）；1.1 产出点：`handleDefiniteAssignmentAssertion`（`typescript.js:164691`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 66,
-        fault: "Prototype",
-        cook_book_ref: 136,
-        level: Level::Error,
-        rule_name: "arkts-no-prototype-assignment",
-        message: r##"Prototype assignment is not supported (arkts-no-prototype-assignment)"##,
-        tag_line: 159926,
-        attrs_line: 162492,
-        criterion: Criterion::Semantic(
-            r##"isPrototypePropertyAccess 取属性符号与基座类型（1.0 158073）；1.1 产出点：`handlePropertyAccessExpression`（`typescript.js:163450`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 67,
-        fault: "GlobalThis",
-        cook_book_ref: 137,
-        level: Level::Warning,
-        rule_name: "arkts-no-globalthis",
-        message: r##""globalThis" is not supported (arkts-no-globalthis)"##,
-        tag_line: 159927,
-        attrs_line: 162493,
-        criterion: Criterion::Semantic(
-            r##"符号 flags 同时是 Module 与 Transient（1.0 158805）；1.1 产出点：`handleIdentifier`（`typescript.js:164189`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 68,
-        fault: "UtilityType",
-        cook_book_ref: 138,
-        level: Level::Error,
-        rule_name: "arkts-no-utility-types",
-        message: r##"Some of utility types are not supported (arkts-no-utility-types)"##,
-        tag_line: 159928,
-        attrs_line: 162494,
-        criterion: Criterion::Semantic(
-            r##"标准工具类型名单 + Partial 实参是否 class/interface（1.0 159108）；1.1 产出点：`handleTypeReference`（`typescript.js:164564`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 69,
-        fault: "PropertyDeclOnFunction",
-        cook_book_ref: 139,
-        level: Level::Error,
-        rule_name: "arkts-no-func-props",
-        message: r##"Declaring properties on functions is not supported (arkts-no-func-props)"##,
-        tag_line: 159929,
-        attrs_line: 162495,
-        criterion: Criterion::Semantic(
-            r##"左值/基座符号 flags 是否 Function（1.0 158530）；1.1 产出点：`handleBinaryExpression`（`typescript.js:163797`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 71,
-        fault: "FunctionBind",
-        cook_book_ref: 140,
-        level: Level::Warning,
-        rule_name: "arkts-no-func-bind",
-        message: r##"'Function.bind' is not supported (arkts-no-func-bind)"##,
-        tag_line: 159930,
-        attrs_line: 162496,
-        criterion: Criterion::Semantic(
-            r##"callee 的全限定名（1.0 158986）；1.1 产出点：`handleFunctionApplyBindPropCall`（`typescript.js:164395`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 72,
-        fault: "ConstAssertion",
-        cook_book_ref: 142,
-        level: Level::Error,
-        rule_name: "arkts-no-as-const",
-        message: r##""as const" assertions are not supported (arkts-no-as-const)"##,
-        tag_line: 159932,
-        attrs_line: 162497,
-        criterion: Criterion::Syntax(
-            r##"as const / <const>（1.0 158767、159094）；1.1 产出点：`handleTypeAssertionExpression`（`typescript.js:164146`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 73,
-        fault: "ImportAssertion",
-        cook_book_ref: 143,
-        level: Level::Error,
-        rule_name: "arkts-no-import-assertions",
-        message: r##"Import assertions are not supported (arkts-no-import-assertions)"##,
-        tag_line: 159933,
-        attrs_line: 162498,
-        criterion: Criterion::Syntax(
-            r##"import("x", { assert: … })（1.0 158941）；1.1 产出点：`handleImportDeclaration`（`typescript.js:163416`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 75,
-        fault: "LimitedStdLibApi",
-        cook_book_ref: 144,
-        level: Level::Error,
-        rule_name: "arkts-limited-stdlib",
-        message: r##"Usage of standard library is restricted (arkts-limited-stdlib)"##,
-        tag_line: 159934,
-        attrs_line: 162499,
-        criterion: Criterion::Semantic(
-            r##"callee 符号是否命中受限标准库名单（1.0 159019）；1.1 产出点：`handleStdlibAPICall`（`typescript.js:164429`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 77,
-        fault: "StrictDiagnostic",
-        cook_book_ref: 145,
-        level: Level::Error,
-        rule_name: "arkts-strict-typing",
-        message: r##"Strict type checking is enforced (arkts-strict-typing)"##,
-        tag_line: 159935,
-        attrs_line: 162500,
-        criterion: Criterion::Unproduced(
-            r##"faultsAttrs 与 nodeDesc 都在，但 1.0/1.1 都没有 incrementCounters 调用点（spec §4.2）；1.1 同行仍无产出点（`faultsAttrs2` 有 ref、`incrementCounters` 0 处）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 76,
-        fault: "ErrorSuppression",
-        cook_book_ref: 146,
-        level: Level::Error,
-        rule_name: "arkts-strict-typing-required",
-        message: r##"Switching off type checks with in-place comments is not allowed (arkts-strict-typing-required)"##,
-        tag_line: 159936,
-        attrs_line: 162501,
-        criterion: Criterion::Syntax(
-            r##"注释正文以 @ts-ignore/@ts-nocheck/@ts-expect-error 开头（1.0 159205）；1.1 产出点：`processNoCheckEntry`（`typescript.js:164752`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 43,
-        fault: "ClassAsObject",
-        cook_book_ref: 149,
-        level: Level::Warning,
-        rule_name: "arkts-no-classes-as-obj",
-        message: r##"Classes cannot be used as objects (arkts-no-classes-as-obj)"##,
-        tag_line: 159939,
-        attrs_line: 162502,
-        criterion: Criterion::Semantic(
-            r##"符号 flags 命中 Class/Enum/ValueModule（1.0 158838）；1.1 产出点：`handleRestrictedValues`（`typescript.js:164222`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 78,
-        fault: "ImportAfterStatement",
-        cook_book_ref: 150,
-        level: Level::Error,
-        rule_name: "arkts-no-misplaced-imports",
-        message: r##""import" statements after other statements are not allowed (arkts-no-misplaced-imports)"##,
-        tag_line: 159940,
-        attrs_line: 162503,
-        criterion: Criterion::Syntax(
-            r##"同层语句表里 import 之前出现过非 import（1.0 158261）；1.1 产出点：`handleImportDeclaration`（`typescript.js:163416`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 79,
-        fault: "EsObjectType",
-        cook_book_ref: 151,
-        level: Level::Warning,
-        rule_name: "arkts-limited-esobj",
-        message: r##"Usage of 'ESObject' type is restricted (arkts-limited-esobj)"##,
-        tag_line: 159941,
-        attrs_line: 162504,
-        criterion: Criterion::Semantic(
-            r##"九个产生点都围绕 ESObject 扩散，需要符号/类型（1.0 158293…159194）；1.1 产出点：`handleEsObjectAssignment`（`typescript.js:163886`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 70,
-        fault: "FunctionApplyCall",
-        cook_book_ref: 152,
-        level: Level::Error,
-        rule_name: "arkts-no-func-apply-call",
-        message: r##"'Function.apply', 'Function.call' are not supported (arkts-no-func-apply-call)"##,
-        tag_line: 159942,
-        attrs_line: 162505,
-        criterion: Criterion::Semantic(
-            r##"判据本身是语法可判的，但这张码已由 checker 通道产出（`ets_checker.rs` 的 `"10605152"`）；linter 侧再产一遍等于两套锚点算同一个故障，所以只登记、不重复接线；1.1 产出点：`handleFunctionApplyBindPropCall`（`typescript.js:164395`）"##,
-        ),
-        note: r##"锚点由 checker 通道决定；接手这一条时要先把它从 checker 侧摘下来"##,
-    },
-    Rule {
-        fault_id: 80,
-        fault: "SendableClassInheritance",
-        cook_book_ref: 153,
-        level: Level::Error,
-        rule_name: "arkts-sendable-class-inheritance",
-        message: r##"The inheritance for "Sendable" classes is limited (arkts-sendable-class-inheritance)"##,
-        tag_line: 159943,
-        attrs_line: 162506,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType 与继承链上的 Sendable 判定（符号层）；1.1 产出点：`checkClassDeclarationHeritageClause`（`typescript.js:164024`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 81,
-        fault: "SendablePropType",
-        cook_book_ref: 154,
-        level: Level::Error,
-        rule_name: "arkts-sendable-prop-types",
-        message: r##"Properties in "Sendable" classes and interfaces must have a Sendable data type (arkts-sendable-prop-types)"##,
-        tag_line: 159944,
-        attrs_line: 162507,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType(属性声明类型)（类型层）；1.1 产出点：`handleSendableClassProperty`（`typescript.js:163522`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 110,
-        fault: "SendablePropTypeWarning",
-        cook_book_ref: 154,
-        level: Level::Warning,
-        rule_name: "arkts-sendable-prop-types",
-        message: r##"Properties in "Sendable" classes and interfaces must have a Sendable data type (arkts-sendable-prop-types)"##,
-        tag_line: 159944,
-        attrs_line: 162536,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType(属性声明类型)（类型层）；1.1 产出点：`handleSendableClassProperty`（`typescript.js:163522`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 82,
-        fault: "SendableDefiniteAssignment",
-        cook_book_ref: 155,
-        level: Level::Error,
-        rule_name: "arkts-sendable-definite-assignment",
-        message: r##"Definite assignment assertion is not allowed in "Sendable" classes (arkts-sendable-definite-assignment)"##,
-        tag_line: 159945,
-        attrs_line: 162508,
-        criterion: Criterion::Semantic(
-            r##"判据本身是语法可判的，但这张码已由 checker 通道产出（`ets_checker.rs` 的 `"10605155"`）；linter 侧再产一遍等于两套锚点算同一个故障，所以只登记、不重复接线；1.1 产出点：`handleDefiniteAssignmentAssertion`（`typescript.js:164691`）"##,
-        ),
-        note: r##"锚点由 checker 通道决定；接手这一条时要先把它从 checker 侧摘下来"##,
-    },
-    Rule {
-        fault_id: 83,
-        fault: "SendableGenericTypes",
-        cook_book_ref: 156,
-        level: Level::Error,
-        rule_name: "arkts-sendable-generic-types",
-        message: r##"Type arguments of generic "Sendable" type must be a "Sendable" data type (arkts-sendable-generic-types)"##,
-        tag_line: 159946,
-        attrs_line: 162509,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType(类型实参)（类型层）；1.1 产出点：`checkSendableTypeParameter`（`typescript.js:164063`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 84,
-        fault: "SendableCapturedVars",
-        cook_book_ref: 157,
-        level: Level::Error,
-        rule_name: "arkts-sendable-imported-variables",
-        message: r##"Only imported variables can be captured by "Sendable" class (arkts-sendable-imported-variables)"##,
-        tag_line: 159947,
-        attrs_line: 162510,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType(被捕获变量的声明类型)（符号层）；1.1 产出点：`checkNamespaceImportVar`（`typescript.js:164006`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 85,
-        fault: "SendableClassDecorator",
-        cook_book_ref: 158,
-        level: Level::Error,
-        rule_name: "arkts-sendable-class-decorator",
-        message: r##"Only "@Sendable" decorator can be used on "Sendable" class (arkts-sendable-class-decorator)"##,
-        tag_line: 159948,
-        attrs_line: 162511,
-        criterion: Criterion::Semantic(
-            r##"判据本身是语法可判的，但这张码已由 checker 通道产出（`ets_checker.rs` 的 `"10605158"`）；linter 侧再产一遍等于两套锚点算同一个故障，所以只登记、不重复接线；1.1 产出点：`handleSendableClassDecorators`（`typescript.js:163347`）"##,
-        ),
-        note: r##"锚点由 checker 通道决定；接手这一条时要先把它从 checker 侧摘下来"##,
-    },
-    Rule {
-        fault_id: 86,
-        fault: "SendableObjectInitialization",
-        cook_book_ref: 159,
-        level: Level::Error,
-        rule_name: "arkts-sendable-obj-init",
-        message: r##"Objects of "Sendable" type can not be initialized using object literal or array literal (arkts-sendable-obj-init)"##,
-        tag_line: 159949,
-        attrs_line: 162512,
-        criterion: Criterion::Semantic(
-            r##"需要getContextualType(对象字面量) + isSendableType（类型层）；1.1 产出点：`handleObjectLiteralExpression`（`typescript.js:163236`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 87,
-        fault: "SendableComputedPropName",
-        cook_book_ref: 160,
-        level: Level::Error,
-        rule_name: "arkts-sendable-computed-prop-name",
-        message: r##"Computed property names are not allowed in "Sendable" classes and interfaces (arkts-sendable-computed-prop-name)"##,
-        tag_line: 159950,
-        attrs_line: 162513,
-        criterion: Criterion::Semantic(
-            r##"需要trueSymbolAtLocation(计算属性的键)（符号层）；1.1 产出点：`handleComputedPropertyName`（`typescript.js:164638`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 88,
-        fault: "SendableAsExpr",
-        cook_book_ref: 161,
-        level: Level::Error,
-        rule_name: "arkts-sendable-as-expr",
-        message: r##"Casting "Non-sendable" data to "Sendable" type is not allowed (arkts-sendable-as-expr)"##,
-        tag_line: 159951,
-        attrs_line: 162514,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType(断言表达式的类型)（类型层）；1.1 产出点：`handleAsExpression`（`typescript.js:164506`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 89,
-        fault: "SharedNoSideEffectImport",
-        cook_book_ref: 162,
-        level: Level::Error,
-        rule_name: "arkts-no-side-effects-imports",
-        message: r##"Importing a module for side-effects only is not supported in shared module (arkts-no-side-effects-imports)"##,
-        tag_line: 159952,
-        attrs_line: 162515,
-        criterion: Criterion::Syntax(
-            r##"首条非 import 语句是字符串指令 `"use shared"`（`USE_SHARED`，`typescript.js:160032`），且该 `import "…";` 没有 importClause（`handleSharedModuleNoSideEffectImport`，`typescript.js:163435-163440`）；1.1 产出点：`handleSharedModuleNoSideEffectImport`（`typescript.js:163435`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 90,
-        fault: "SharedModuleExports",
-        cook_book_ref: 163,
-        level: Level::Error,
-        rule_name: "arkts-shared-module-exports",
-        message: r##"Only "Sendable" entities can be exported in shared module (arkts-shared-module-exports)"##,
-        tag_line: 159953,
-        attrs_line: 162516,
-        criterion: Criterion::Semantic(
-            r##"判据本身是语法可判的，但这张码已由 checker 通道产出（`ets_checker.rs` 的 `"10605163"`）；linter 侧再产一遍等于两套锚点算同一个故障，所以只登记、不重复接线；1.1 产出点：`handleExportAssignment`（`typescript.js:164307`）"##,
-        ),
-        note: r##"锚点由 checker 通道决定；接手这一条时要先把它从 checker 侧摘下来"##,
-    },
-    Rule {
-        fault_id: 108,
-        fault: "SharedModuleExportsWarning",
-        cook_book_ref: 163,
-        level: Level::Warning,
-        rule_name: "arkts-shared-module-exports",
-        message: r##"Only "Sendable" entities can be exported in shared module (arkts-shared-module-exports)"##,
-        tag_line: 159953,
-        attrs_line: 162534,
-        criterion: Criterion::Semantic(
-            r##"判据本身是语法可判的，但这张码已由 checker 通道产出（`ets_checker.rs` 的 `"10605163"`）；linter 侧再产一遍等于两套锚点算同一个故障，所以只登记、不重复接线；1.1 产出点：`handleExportAssignment`（`typescript.js:164307`）"##,
-        ),
-        note: r##"锚点由 checker 通道决定；接手这一条时要先把它从 checker 侧摘下来"##,
-    },
-    Rule {
-        fault_id: 91,
-        fault: "SharedModuleNoWildcardExport",
-        cook_book_ref: 164,
-        level: Level::Error,
-        rule_name: "arkts-shared-module-no-wildcard-export",
-        message: r##""export * from ..." is not allowed in shared module (arkts-shared-module-no-wildcard-export)"##,
-        tag_line: 159954,
-        attrs_line: 162517,
-        criterion: Criterion::Semantic(
-            r##"需要trueSymbolAtLocation + isSendableType（符号层）；1.1 产出点：`handleExportDeclaration`（`typescript.js:164858`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 92,
-        fault: "NoTsImportEts",
-        cook_book_ref: 165,
-        level: Level::Error,
-        rule_name: "arkts-no-ts-import-ets",
-        message: r##"Only "Sendable" classes and "Sendable" interfaces are allowed for importing from ets into ts file (arkts-no-ts-import-ets)"##,
-        tag_line: 159955,
-        attrs_line: 162518,
-        criterion: Criterion::Semantic(
-            r##"需要checkKitImportClause 的 kit 成员表 + isSendableType（符号层 + 模块解析）；1.1 产出点：`checkKitImportClause`（`typescript.js:165117`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 93,
-        fault: "SendableTypeInheritance",
-        cook_book_ref: 166,
-        level: Level::Error,
-        rule_name: "arkts-no-ts-sendable-type-inheritance",
-        message: r##"In ts files, "Sendable" types cannot be used in implements and extends clauses (arkts-no-ts-sendable-type-inheritance)"##,
-        tag_line: 159956,
-        attrs_line: 162519,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType(heritage 子句里的类型)（类型层）；1.1 产出点：`checkClassOrInterfaceDeclarationHeritageClause`（`typescript.js:165178`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 94,
-        fault: "SendableTypeExported",
-        cook_book_ref: 167,
-        level: Level::Error,
-        rule_name: "arkts-no-dts-sendable-type-export",
-        message: r##"In sdk ts files, "Sendable" class and "Sendable" interface can not be exported (arkts-no-dts-sendable-type-export)"##,
-        tag_line: 159957,
-        attrs_line: 162520,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType + 是否出现在 d.ts 导出（符号层）；1.1 产出点：`handleExportDeclaration`（`typescript.js:165244`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 95,
-        fault: "NoTsReExportEts",
-        cook_book_ref: 168,
-        level: Level::Error,
-        rule_name: "arkts-no-ts-re-export-ets",
-        message: r##"In ts files, entities from ets files can not be re-exported (arkts-no-ts-re-export-ets)"##,
-        tag_line: 159958,
-        attrs_line: 162521,
-        criterion: Criterion::Semantic(
-            r##"需要resolvedModule.extension + 导出表（模块解析）；1.1 产出点：`handleExportDeclaration`（`typescript.js:165244`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 96,
-        fault: "NoNamespaceImportEtsToTs",
-        cook_book_ref: 169,
-        level: Level::Error,
-        rule_name: "arkts-no-namespace-import-in-ts-import-ets",
-        message: r##"Namespace import is not allowed for importing from ets to ts file (arkts-no-namespace-import-in-ts-import-ets)"##,
-        tag_line: 159959,
-        attrs_line: 162522,
-        criterion: Criterion::Semantic(
-            r##"需要checkImportClause 的 ets→ts 判定（模块解析）；1.1 产出点：`checkImportClause`（`typescript.js:165138`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 97,
-        fault: "NoSideEffectImportEtsToTs",
-        cook_book_ref: 170,
-        level: Level::Error,
-        rule_name: "artkts-no-side-effect-import-in-ts-import-ets",
-        message: r##"Side effect import is not allowed for importing from ets to ts file (artkts-no-side-effect-import-in-ts-import-ets)"##,
-        tag_line: 159960,
-        attrs_line: 162523,
-        criterion: Criterion::Semantic(
-            r##"需要resolvedModule.extension（模块解析，单文件 AST 拿不到）；1.1 产出点：`checkSendableClassorISendable`（`typescript.js:165079`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 98,
-        fault: "SendableExplicitFieldType",
-        cook_book_ref: 171,
-        level: Level::Error,
-        rule_name: "arkts-sendable-explicit-field-type",
-        message: r##"Field in sendable class must have type annotation (arkts-sendable-explicit-field-type)"##,
-        tag_line: 159961,
-        attrs_line: 162524,
-        criterion: Criterion::Semantic(
-            r##"需要声明类型缺失 + @Sendable 上下文（类型层）；1.1 产出点：`handleSendableClassProperty`（`typescript.js:163522`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 99,
-        fault: "SendableFunctionImportedVariables",
-        cook_book_ref: 172,
-        level: Level::Error,
-        rule_name: "arkts-sendable-function-imported-variables",
-        message: r##"Only imported variables can be captured by "Sendable" function (arkts-sendable-function-imported-variables)"##,
-        tag_line: 159962,
-        attrs_line: 162525,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType(被捕获变量)（符号层）；1.1 产出点：`handleFunctionDeclaration`（`typescript.js:163685`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 100,
-        fault: "SendableFunctionDecorator",
-        cook_book_ref: 173,
-        level: Level::Error,
-        rule_name: "arkts-sendable-function-decorator",
-        message: r##"Only "@Sendable" decorator can be used on "Sendable" function (arkts-sendable-function-decorator)"##,
-        tag_line: 159963,
-        attrs_line: 162526,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType(函数声明)（类型层）；1.1 产出点：`handleFunctionDeclaration`（`typescript.js:163685`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 101,
-        fault: "SendableTypeAliasDecorator",
-        cook_book_ref: 174,
-        level: Level::Error,
-        rule_name: "arkts-sendable-typealias-decorator",
-        message: r##"Only "@Sendable" decorator can be used on "Sendable" typeAlias (arkts-sendable-typealias-decorator)"##,
-        tag_line: 159964,
-        attrs_line: 162527,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType(typeAlias)（类型层）；1.1 产出点：`handleTypeAliasDeclaration`（`typescript.js:164116`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 102,
-        fault: "SendableTypeAliasDeclaration",
-        cook_book_ref: 175,
-        level: Level::Error,
-        rule_name: "arkts-sendable-typeAlias-declaration",
-        message: r##"Only "FunctionType" can declare "Sendable" typeAlias (arkts-sendable-typeAlias-declaration)"##,
-        tag_line: 159965,
-        attrs_line: 162528,
-        criterion: Criterion::Semantic(
-            r##"需要getTypeFromTypeNode（类型层）；1.1 产出点：`handleTypeAliasDeclaration`（`typescript.js:164116`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 103,
-        fault: "SendableFunctionAssignment",
-        cook_book_ref: 176,
-        level: Level::Error,
-        rule_name: "arkts-sendable-function-assignment",
-        message: r##"Only "Sendable" function or "Sendable" typeAlias object can be assigned to "Sendable" typeAlias (arkts-sendable-function-assignment)"##,
-        tag_line: 159966,
-        attrs_line: 162529,
-        criterion: Criterion::Semantic(
-            r##"需要checkAssignmentMatching 的赋值两侧类型（类型层）；1.1 产出点：`checkAssignmentMatching`（`typescript.js:164891`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 104,
-        fault: "SendableFunctionOverloadDecorator",
-        cook_book_ref: 177,
-        level: Level::Error,
-        rule_name: "arkts-sendable-function-overload-decorator",
-        message: r##"When declaring "@Sendable" overloaded function, needs to add "@Sendable" decorator on each function (arkts-sendable-function-overload-decorator)"##,
-        tag_line: 159967,
-        attrs_line: 162530,
-        criterion: Criterion::Semantic(
-            r##"需要重载签名集合（符号层）；1.1 产出点：`handleFunctionDeclaration`（`typescript.js:163685`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 105,
-        fault: "SendableFunctionProperty",
-        cook_book_ref: 178,
-        level: Level::Error,
-        rule_name: "arkts-sendable-function-property",
-        message: r##"The property of "Sendable" function is limited (arkts-sendable-function-property)"##,
-        tag_line: 159968,
-        attrs_line: 162531,
-        criterion: Criterion::Semantic(
-            r##"需要trueSymbolAtLocation(属性访问)（符号层）；1.1 产出点：`handlePropertyAccessExpression`（`typescript.js:163450`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 106,
-        fault: "SendableFunctionAsExpr",
-        cook_book_ref: 179,
-        level: Level::Error,
-        rule_name: "arkts-sendable-function-as-expr",
-        message: r##"Casting "Non-sendable" function to "Sendable" typeAlias is not allowed (arkts-sendable-function-as-expr)"##,
-        tag_line: 159969,
-        attrs_line: 162532,
-        criterion: Criterion::Semantic(
-            r##"需要isSendableType(断言目标)（类型层）；1.1 产出点：`handleAsExpression`（`typescript.js:164506`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 107,
-        fault: "SendableDecoratorLimited",
-        cook_book_ref: 180,
-        level: Level::Error,
-        rule_name: "arkts-sendable-decorator-limited",
-        message: r##"The "@Sendable" decorator can only be used on "class", "function" and "typeAlias" (arkts-sendable-decorator-limited)"##,
-        tag_line: 159970,
-        attrs_line: 162533,
-        criterion: Criterion::Semantic(
-            r##"判据本身是语法可判的，但这张码已由 checker 通道产出（`ets_checker.rs` 的 `"10605180"`）；linter 侧再产一遍等于两套锚点算同一个故障，所以只登记、不重复接线；1.1 产出点：`handleDecorator`（`typescript.js:164904`）"##,
-        ),
-        note: r##"锚点由 checker 通道决定；接手这一条时要先把它从 checker 侧摘下来"##,
-    },
-    Rule {
-        fault_id: 109,
-        fault: "SendableBetaCompatible",
-        cook_book_ref: 182,
-        level: Level::Error,
-        rule_name: "arkts-sendable-beta-compatible",
-        message: r##"Sendable functions and sendable typealias are not available when compatibleSdkVersionStage is lowering than beta3 of API12 (arkts-sendable-beta-compatible)"##,
-        tag_line: 159972,
-        attrs_line: 162535,
-        criterion: Criterion::Semantic(
-            r##"需要compilerOptions.compatibleSdkVersionStage（构建选项，AST 里没有）；1.1 产出点：`isSendableDecoratorValid`（`typescript.js:164913`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 111,
-        fault: "TaskpoolFunctionArg",
-        cook_book_ref: 183,
-        level: Level::Error,
-        rule_name: "arkts-taskpool-concurrent-function-args",
-        message: r##"The function passed to taskpool must be an ordinary function decorated with "@Concurrent" (arkts-taskpool-concurrent-function-args)"##,
-        tag_line: 159973,
-        attrs_line: 162537,
-        criterion: Criterion::Semantic(
-            r##"需要callee 符号是否为 taskpool 成员 + @Concurrent 装饰器（符号层）；1.1 产出点：`handleTaskpooApiForNewExpression`（`typescript.js:163471`）"##,
-        ),
-        note: r##""##,
-    },
-    Rule {
-        fault_id: 112,
-        fault: "ObjectLiteralAmbiguity",
-        cook_book_ref: 184,
-        level: Level::Error,
-        rule_name: "arkts-no-ambiguity-obj-literal",
-        message: r##"The object literal is ambiguity, the type of 1.2 cannot exist (arkts-no-ambiguity-obj-literal)"##,
-        tag_line: 159974,
-        attrs_line: 162538,
-        criterion: Criterion::Semantic(
-            r##"需要getContextualType(对象字面量)（类型层）；1.1 产出点：`handleUnionTypeObjectLiteral`（`typescript.js:163251`）"##,
-        ),
-        note: r##""##,
-    },
-];
-
 /// The three refs that survive only as `cookBookTag` text (spec §4.1).
+#[allow(dead_code)] // the three-ref coverage record; the table-integrity test reads it.
 pub(crate) const NO_FAULT_RULES: [NoFaultRule; 3] = [
     NoFaultRule {
         cook_book_ref: 118,
@@ -1796,93 +265,165 @@ pub(crate) const NO_FAULT_RULES: [NoFaultRule; 3] = [
     },
 ];
 
-/// The row for a `FaultID` value.
-pub(crate) fn rule_for_fault(fault_id: u8) -> Option<&'static Rule> {
-    RULES.iter().find(|rule| rule.fault_id == fault_id)
+/// One row [`SemanticLite`] judges: the ref the console prints and the row's key in [`RULES`].
+///
+/// Two named fields rather than a `(u16, u8)` pair: a tuple cannot say which half is the rule code
+/// and which is the internal fault id, and swapping them would still compile. It is the same
+/// standard the module already uses for its code arithmetic ([`LINTER_SUBSYSTEM_CODE`],
+/// [`ERROR_TYPE_CODE`], [`STRICT_MODE_MIN_CODE`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SemanticLiteRule {
+    /// `faultsAttrs2[fault_id].cookBookRef`; the printed code is `formatNumber(cook_book_ref)`.
+    pub(crate) cook_book_ref: u16,
+    /// `FaultID2` value, the row's key inside [`RULES`]; it disambiguates the one code two rows
+    /// share (`10605001`).
+    pub(crate) fault_id: u8,
 }
 
-/// The first row that prints `code` (`10605001`, `10605008` and `10605094` have two rows each).
-pub(crate) fn rule_for_code(code: &str) -> Option<&'static Rule> {
-    RULES.iter().find(|rule| rule.code() == code)
-}
-
-/// The rows [`lint`] can produce.
-pub(crate) fn implemented_rules() -> impl Iterator<Item = &'static Rule> {
-    RULES.iter().filter(|rule| rule.implemented())
-}
-
-/// The rows that need the type checker or the symbol table.
-pub(crate) fn semantic_rules() -> impl Iterator<Item = &'static Rule> {
-    RULES
-        .iter()
-        .filter(|rule| matches!(rule.criterion, Criterion::Semantic(_)) && !rule.semantic_lite())
-}
-
-/// The rows with no producing site in this SDK.
-pub(crate) fn unproduced_rules() -> impl Iterator<Item = &'static Rule> {
-    RULES
-        .iter()
-        .filter(|rule| matches!(rule.criterion, Criterion::Unproduced(_)))
-}
-
-/// The rows [`SemanticLite`] judges: `(cook_book_ref, fault_id)`, sorted by ref.
+/// The rows [`SemanticLite`] judges, sorted by ref.
 ///
 /// A list rather than a count, so `tests::criterion_split_is_counted` can compare it against the
 /// table in both directions: a row missing from here, or an entry with no row, is a red test
-/// instead of a number nobody re-reads. `cook_book_ref` is the stable half (the printed code is
-/// `formatNumber(ref)`); the `fault_id` disambiguates the one code two rows share (`10605001`).
-pub(crate) const SEMANTIC_LITE_RULES: [(u16, u8); 29] = [
-    (1, 4),
+/// instead of a number nobody re-reads.
+pub(crate) const SEMANTIC_LITE_RULES: [SemanticLiteRule; 29] = [
+    SemanticLiteRule {
+        cook_book_ref: 1,
+        fault_id: 4,
+    },
     // P4: the same code's second row — an object literal's numeric key is legal exactly when its
     // contextual type says so.
-    (1, 5),
-    (4, 31),
-    (29, 47),
-    (51, 50),
-    (52, 51),
+    SemanticLiteRule {
+        cook_book_ref: 1,
+        fault_id: 5,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 4,
+        fault_id: 31,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 29,
+        fault_id: 47,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 51,
+        fault_id: 50,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 52,
+        fault_id: 51,
+    },
     // P3: an operand's literal type, and an initializer's constant value.
-    (55, 32),
-    (65, 60),
+    SemanticLiteRule {
+        cook_book_ref: 55,
+        fault_id: 32,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 65,
+        fault_id: 60,
+    },
     // P5: the inheritance chain. Whether a thrown value derives from the stdlib `Error`.
-    (87, 15),
+    SemanticLiteRule {
+        cook_book_ref: 87,
+        fault_id: 15,
+    },
     // P4: whether the callee's own declaration writes a return type.
-    (90, 24),
-    (99, 74),
-    (102, 54),
-    (103, 10),
-    (104, 12),
-    (111, 49),
-    (113, 11),
-    (114, 42),
+    SemanticLiteRule {
+        cook_book_ref: 90,
+        fault_id: 24,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 99,
+        fault_id: 74,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 102,
+        fault_id: 54,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 103,
+        fault_id: 10,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 104,
+        fault_id: 12,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 111,
+        fault_id: 49,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 113,
+        fault_id: 11,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 114,
+        fault_id: 42,
+    },
     // B1 (`work/spec/rescan_semantic.md` §B1): the built-in module object `globalThis` (ref 137),
     // the member-symbol flags `Method|Assignment` (ref 139) and the fully-qualified name
     // `Function.bind` (ref 140). The three primitives live in `semantic_types`, and each judge
     // reads one of them and stays silent unless the reading is positive — see their doc comments
     // and `semantic_types::BuiltinSymbol` / `MemberFlags` / `member_fully_qualified_name`.
-    (137, 67),
-    (138, 68),
-    (139, 69),
-    (140, 71),
-    (144, 75),
+    SemanticLiteRule {
+        cook_book_ref: 137,
+        fault_id: 67,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 138,
+        fault_id: 68,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 139,
+        fault_id: 69,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 140,
+        fault_id: 71,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 144,
+        fault_id: 75,
+    },
     // B3: the class value that is legal because the call it is an argument of is dynamic. The two
     // questions are `isAnyType(callee)` / `hasLibraryType(callee)` (`typescript.js:164208`), read
     // by `semantic_types::SemanticTypes::is_any_type` / `has_library_type`.
-    (149, 43),
-    (151, 79),
+    SemanticLiteRule {
+        cook_book_ref: 149,
+        fault_id: 43,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 151,
+        fault_id: 79,
+    },
     // B2: `isSendableType` / `isSendableTypeNode` 的三个用户。ref 156 是 `@Sendable` 类的类型
     // 参数**默认值**与 `new C<…>` 的**类型实参**；ref 161 是 `as` 断言的**目标**是 sendable
     // 类/接口而断言的值不是。
-    (156, 83),
-    (161, 88),
+    SemanticLiteRule {
+        cook_book_ref: 156,
+        fault_id: 83,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 161,
+        fault_id: 88,
+    },
     // §5 A 档的两条，语料里 0 份正例（验收靠全量不新增诊断 + 单测）。ref 177 是同一批同名
     // `function` 声明里 `@Sendable` 不一致 —— 实测 oxc 对「函数声明上的装饰器」是**致命**解析
     // 错误（文件余下部分没有 AST），所以这条读源码文本，见 `sendable_function_overloads`；
     // ref 183 是 `new taskpool.<API>(…)` 的实参没有 `@Concurrent`，走符号层 + 装饰器文本。
-    (177, 104),
+    SemanticLiteRule {
+        cook_book_ref: 177,
+        fault_id: 104,
+    },
     // B2 的第三条：`hasSendableTypeAlias` 要「带 `@Sendable` 的 typeAlias」，而它在 oxc 下同样是
     // **致命**解析错误，所以那条也读源码文本，见 `sendable_function_as_expr`。
-    (179, 106),
-    (183, 111),
+    SemanticLiteRule {
+        cook_book_ref: 179,
+        fault_id: 106,
+    },
+    SemanticLiteRule {
+        cook_book_ref: 183,
+        fault_id: 111,
+    },
 ];
 
 /// One diagnostic, as the reference prints it: `<severity> <code> <line>:<col> <message>`.
@@ -1900,24 +441,61 @@ pub(crate) struct Diagnostic {
 struct Finding {
     fault_id: u8,
     start: u32,
-    end: u32,
 }
 
-/// The `.ets` view the rest of the tree parses with (`src/build/stage/ets_checker.rs:1417`).
-pub(crate) fn ets_source_type() -> SourceType {
-    SourceType::default().with_typescript(true)
+/// Which source view a lint run reads — hvolt's own enum, not `oxc`'s source type.
+///
+/// C12 replaced the `oxc_span::SourceType` parameter of the public API
+/// ([`ets_source_language`], [`lint_with`], [`lint_with_imports`]) with this enum.
+/// The only choice a caller ever made was "the `.ets` view", "the `tsx` view" or "a
+/// `cjs`/CommonJS script"; `oxc`'s type additionally carried module kind and
+/// dialect bits no caller set. [`SourceLanguage::oxc`] is where the two
+/// vocabularies meet, and it is private: no path through this module hands an
+/// `oxc` type to a caller.
+#[allow(dead_code)] // `Tsx` / `Script` are constructed by the tests only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceLanguage {
+    /// The `.ets` view the rest of the tree parses with (`ets_checker.rs:1417`).
+    Ets,
+    /// `tsx`: the TypeScript view that also accepts JSX (`let e = <div />`).
+    Tsx,
+    /// A TypeScript *script*: `with` and other sloppy-mode syntax only parse there.
+    Script,
 }
 
-/// Lint one source text the way ArkTS 1.0 would with [`ets_source_type`].
+impl SourceLanguage {
+    /// The `oxc` parse view this language is.
+    #[cfg(any(test, not(feature = "typed-checker")))]
+    fn oxc(self) -> SourceType {
+        match self {
+            SourceLanguage::Ets => SourceType::default().with_typescript(true),
+            SourceLanguage::Tsx => SourceType::tsx(),
+            SourceLanguage::Script => SourceType::cjs().with_typescript(true),
+        }
+    }
+}
+
+/// The `.ets` source language the rest of the tree parses with (`ets_checker.rs:1417`).
+#[cfg(any(test, not(feature = "typed-checker")))]
+pub(crate) fn ets_source_language() -> SourceLanguage {
+    SourceLanguage::Ets
+}
+
+/// Lint one source text the way ArkTS 1.0 would with [`ets_source_language`].
+#[allow(dead_code)] // test entry point: production reaches the pass through `lint_with_imports`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(crate) fn lint(source: &str) -> Vec<Diagnostic> {
-    lint_with(source, ets_source_type())
+    lint_with(source, ets_source_language())
 }
 
-/// Lint one source text with an explicit [`SourceType`] (the tests need `tsx` and `cjs` views).
-pub(crate) fn lint_with(source: &str, source_type: SourceType) -> Vec<Diagnostic> {
+/// Lint one source text with an explicit [`SourceLanguage`] (the tests need `tsx` and `cjs`
+/// views).
+#[allow(dead_code)] // test entry point: the tests need `tsx` and `cjs` views.
+#[cfg(any(test, not(feature = "typed-checker")))]
+pub(crate) fn lint_with(source: &str, language: SourceLanguage) -> Vec<Diagnostic> {
     lint_with_imports(
         source,
-        source_type,
+        language,
         &std::collections::HashMap::new(),
         &DeclarationIndex::default(),
     )
@@ -1932,14 +510,34 @@ pub(crate) fn lint_with(source: &str, source_type: SourceType) -> Vec<Diagnostic
 /// `index` carries the other reading of the same edge: what the imported file declares the name
 /// as (`stage::declaration_index`). Without it an imported interface is indistinguishable from a
 /// name that is not a declaration at all, which is what `Partial<T>` judges.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(crate) fn lint_with_imports(
     source: &str,
-    source_type: SourceType,
+    language: SourceLanguage,
     imported_bases: &std::collections::HashMap<String, Vec<String>>,
     index: &DeclarationIndex,
 ) -> Vec<Diagnostic> {
+    findings_to_diagnostics(
+        source,
+        lint_findings(source, language, imported_bases, index),
+    )
+}
+
+/// Every fault both passes found, ordered and de-duplicated, before the rule table turns each
+/// into a [`Diagnostic`].
+///
+/// Split out of [`lint_with_imports`] for the C12 dual-arm gate: both arms answer
+/// `(fault_id, byte offset)` pairs and both are converted by [`findings_to_diagnostics`], so
+/// neither arm can win a diagnostic field by carrying its own table lookup.
+#[cfg(any(test, not(feature = "typed-checker")))]
+fn lint_findings(
+    source: &str,
+    language: SourceLanguage,
+    imported_bases: &std::collections::HashMap<String, Vec<String>>,
+    index: &DeclarationIndex,
+) -> Vec<Finding> {
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, source_type).parse();
+    let parsed = Parser::new(&allocator, source, language.oxc()).parse();
     let mut linter = Linter {
         source: Some(source),
         ..Linter::default()
@@ -1958,6 +556,66 @@ pub(crate) fn lint_with_imports(
     findings.extend(error_suppression(source, &parsed.program));
     findings.sort_unstable_by_key(|finding| (finding.start, finding.fault_id));
     findings.dedup_by_key(|finding| (finding.start, finding.fault_id));
+    findings
+}
+
+/// [`lint_with_imports`] on the typed arm — the production linter entry under `--features syntax`
+/// (C14's rewire; the default build keeps `lint_with_imports`' `oxc` parse).
+///
+/// The three passes are `lint_findings`' three, in the same order: C12's syntax rows, C13's
+/// semantic-lite rows, then `error_suppression`. Both arms end in the same
+/// [`findings_to_diagnostics`], so a finding cannot carry a table lookup of its own.
+#[cfg(feature = "syntax")]
+pub(crate) fn lint_with_imports_typed(
+    source: &str,
+    imported_bases: &std::collections::HashMap<String, Vec<String>>,
+    index: &DeclarationIndex,
+) -> Vec<Diagnostic> {
+    findings_to_diagnostics(source, lint_findings_typed(source, imported_bases, index))
+}
+
+#[cfg(feature = "syntax")]
+fn lint_findings_typed(
+    source: &str,
+    imported_bases: &std::collections::HashMap<String, Vec<String>>,
+    index: &DeclarationIndex,
+) -> Vec<Finding> {
+    let Ok(tree) = crate::syntax::ast::SyntaxTree::parse(source) else {
+        // Unreachable from the production entry: it is called only for a view
+        // `entry_typed::typed_tree` already parsed. An unavailable tree is never
+        // "no violations" — the entry answers those files with
+        // `text_only_diagnostics` before reaching here. D-1 (CMIG-2, task-261): the two
+        // refusals below used to be silent, so this line and the one in `Err` name them.
+        eprintln!(
+            "LINT-SYNTAX-REFUSED the typed syntax arm had no tree for a {} byte text",
+            source.len()
+        );
+        return Vec::new();
+    };
+    let mut findings = syntax_arm::lint_tree(source, &tree);
+    match typed_semantic_arm::lint_tree(source, &tree, imported_bases, index) {
+        Ok(semantic) => findings.extend(semantic),
+        // D-1 (CMIG-2, task-261): a refusal is not "no violations". This arm used to drop the
+        // `Err` on the floor (`if let Ok(..)`), which silently lost the 28 C13 semantic rows of
+        // that file while its syntax rows still came out. The production entry only reaches this
+        // with a text `entry_typed::typed_tree` already parsed, and the gate
+        // `c13_the_typed_arm_refuses_nothing_the_entry_lets_through` holds that to 0 refusals, so
+        // the line names the degradation instead of hiding it (the `oxc` answer is not silently
+        // substituted: the syntax rows still print, the semantic rows are visibly missing).
+        Err(reason) => eprintln!(
+            "LINT-SEMANTIC-REFUSED the typed semantic arm answered nothing for a {} byte text: {reason}",
+            source.len()
+        ),
+    }
+    findings.extend(syntax_arm::error_suppression(source, &tree));
+    findings.sort_unstable_by_key(|finding| (finding.start, finding.fault_id));
+    findings.dedup_by_key(|finding| (finding.start, finding.fault_id));
+    findings
+}
+
+/// One rule-table lookup and one line/column computation per finding — the single conversion both
+/// arms go through.
+fn findings_to_diagnostics(source: &str, findings: Vec<Finding>) -> Vec<Diagnostic> {
     findings
         .into_iter()
         .filter_map(|finding| {
@@ -1992,6 +650,7 @@ fn line_column(source: &str, offset: u32) -> (usize, usize) {
 /// （ref 148）在 1.1 的 `faultsAttrs2` 里没有条目，所以白名单不再决定任何诊断；
 /// 552 份金标里 `arkts-decorator-obj-literal`、`arkts-sendable-class-decorator` 等 139 处
 /// 非 ArkUI 装饰器一条都不打。留着它只为对照 1.0 的表。
+#[allow(dead_code)] // kept only to mirror the 1.0 table; the doc above says no rule reads it.
 const ARKUI_DECORATORS: [&str; 25] = [
     "AnimatableExtend",
     "Builder",
@@ -2023,6 +682,7 @@ const ARKUI_DECORATORS: [&str; 25] = [
 /// The statements a namespace body may hold (`handleModuleDeclaration`,
 /// `typescript.js:158702-158732`): the reference's `switch` lists exactly these kinds and reports
 /// everything else.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn is_allowed_in_namespace(statement: &Statement<'_>) -> bool {
     matches!(
         statement,
@@ -2048,6 +708,7 @@ enum ClassLike {
 /// What kind of container a statement list belongs to. `handleFunctionDeclaration`
 /// (`typescript.js:158456-158470`) reports a nested function unless its parent is the source file
 /// or a module block.
+#[cfg(any(test, not(feature = "typed-checker")))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Container {
     Block,
@@ -2063,6 +724,7 @@ enum Container {
 /// 1.0's `cookBookTag`/`faultsAttrs` only because the message text and the code number are
 /// identical in both.
 #[derive(Default)]
+#[cfg(any(test, not(feature = "typed-checker")))]
 struct Linter<'s> {
     findings: Vec<Finding>,
     /// `hasPredecessor(node, isClassLike) || hasPredecessor(node, isInterfaceDeclaration)`.
@@ -2089,22 +751,25 @@ struct Linter<'s> {
     source: Option<&'s str>,
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 impl<'s> Linter<'s> {
+    /// Record one fault.
+    ///
+    /// `fault_id` is the `FaultID2` value — the key of [`RULES`], *not* the printed code and not
+    /// the `cookBookRef`. The row it names holds the ref, the message and the severity, so a call
+    /// site writes the number the reference's own `incrementCounters` writes; the code is derived
+    /// once in [`Rule::code`]. Every `self.hit(<n>, …)` / `self.hit_at(<n>, …)` in this file reads
+    /// that way.
     fn hit(&mut self, fault_id: u8, span: Span) {
         self.findings.push(Finding {
             fault_id,
             start: span.start,
-            end: span.end,
         });
     }
 
     /// A fault anchored on a token instead of on the node that contains it.
     fn hit_at(&mut self, fault_id: u8, start: u32) {
-        self.findings.push(Finding {
-            fault_id,
-            start,
-            end: start,
-        });
+        self.findings.push(Finding { fault_id, start });
     }
 
     /// The first `token` in the gap between two nodes — the room a binary/for-in statement
@@ -2187,6 +852,7 @@ impl<'s> Linter<'s> {
     }
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 impl<'a, 's> Visit<'a> for Linter<'s> {
     fn visit_program(&mut self, program: &Program<'a>) {
         self.in_shared_module = is_shared_module(program);
@@ -2581,6 +1247,7 @@ impl<'a, 's> Visit<'a> for Linter<'s> {
     }
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 impl<'s> Linter<'s> {
     fn destructuring_assignment(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'_>) {
         if matches!(
@@ -2638,6 +1305,7 @@ impl<'s> Linter<'s> {
 
 /// The expression an arrow function's body *is*, when it is an expression body
 /// (`ts.ArrowFunction.body`, which `isAllowedClassValueContext` compares against `ctx`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn arrow_body_expression<'a>(arrow: &ArrowFunctionExpression<'a>) -> Option<Span> {
     if !arrow.expression {
         return None;
@@ -2649,6 +1317,7 @@ fn arrow_body_expression<'a>(arrow: &ArrowFunctionExpression<'a>) -> Option<Span
 }
 
 /// `isArrayBindingPattern(name) || isObjectBindingPattern(name)`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn is_destructuring_pattern(pattern: &BindingPattern<'_>) -> bool {
     matches!(
         pattern.kind,
@@ -2658,6 +1327,7 @@ fn is_destructuring_pattern(pattern: &BindingPattern<'_>) -> bool {
 
 /// `handleAsExpression` / `handleTypeAssertionExpression`: `type.getText() === "const"`, which is
 /// a type reference named `const` in the reference's tree as well.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn is_const_assertion(r#type: &TSType<'_>) -> bool {
     match r#type {
         TSType::TSTypeReference(reference) => match &reference.type_name {
@@ -2669,6 +1339,7 @@ fn is_const_assertion(r#type: &TSType<'_>) -> bool {
 }
 
 /// `hasSendableDecorator`: `@Sendable` on a declaration (`typescript.js:164697`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn has_sendable_decorator(decorators: &[Decorator<'_>]) -> bool {
     decorators
         .iter()
@@ -2682,9 +1353,11 @@ fn has_sendable_decorator(decorators: &[Decorator<'_>]) -> bool {
 
 /// `TypeScriptLinter2.reportThisKeywordsInScope` 的收集器：作用域里每个 `this` 的起点，
 /// 遇到嵌套的 class / function / module 就停 —— 嵌套函数里的 `this` 属于它自己的处理函数。
+#[cfg(any(test, not(feature = "typed-checker")))]
 #[derive(Default)]
 struct ThisCollector(Vec<u32>);
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 impl<'a> Visit<'a> for ThisCollector {
     fn visit_this_expression(&mut self, expression: &oxc_ast::ast::ThisExpression) {
         self.0.push(expression.span.start);
@@ -2706,6 +1379,7 @@ impl<'a> Visit<'a> for ThisCollector {
 /// 所以这里读 directives 而不是 body：一条指令按定义只可能出现在 body 最前面，「directives 里有
 /// `"use shared"`」与参考侧那句「跳过 import 之后第一条其它语句是它」等价。反过来，`let a = 1;`
 /// 之后再写 `"use shared";` 只是普通表达式语句，进不了 directives，也正好不该算作 shared 模块。
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn is_shared_module(program: &Program<'_>) -> bool {
     program
         .directives
@@ -2716,6 +1390,7 @@ fn is_shared_module(program: &Program<'_>) -> bool {
 /// `handleComments` → `checkErrorSuppressingAnnotation` (`typescript.js:159205`): any comment
 /// whose trimmed body starts with `@ts-ignore`, `@ts-nocheck` or `@ts-expect-error`, anchored at
 /// `comment.pos` — the `//` or `/*`, which is oxc's comment span start.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn error_suppression(source: &str, program: &Program<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for comment in &program.comments {
@@ -2740,7 +1415,6 @@ fn error_suppression(source: &str, program: &Program<'_>) -> Vec<Finding> {
             findings.push(Finding {
                 fault_id: 76,
                 start: span.start,
-                end: span.end,
             });
         }
     }
@@ -2787,11 +1461,17 @@ fn error_suppression(source: &str, program: &Program<'_>) -> Vec<Finding> {
 // here; `ets_checker.rs:9848` already covers the measured shapes of that half.
 
 use crate::build::stage::declaration_index::DeclarationIndex;
+#[cfg(any(test, not(feature = "typed-checker")))]
 use crate::build::stage::semantic_types;
+#[cfg(any(test, not(feature = "typed-checker")))]
 use crate::build::stage::semantic_types::{LiteType, MemberReading};
-use oxc_ast::ast::{Argument, FunctionType, IdentifierReference, NewExpression, ObjectProperty};
+#[cfg(any(test, not(feature = "typed-checker")))]
+use oxc_ast::ast::{Argument, IdentifierReference, NewExpression, ObjectProperty};
+#[cfg(any(test, not(feature = "typed-checker")))]
 use oxc_ast::AstKind;
+#[cfg(any(test, not(feature = "typed-checker")))]
 use oxc_semantic::{NodeId, SymbolId};
+#[cfg(any(test, not(feature = "typed-checker")))]
 use oxc_syntax::symbol::SymbolFlags;
 
 /// Judges written and tested but **not** wired, with the goldens that keep them out.
@@ -2803,6 +1483,7 @@ use oxc_syntax::symbol::SymbolFlags;
 ///
 /// It stays as the one place a future retreat records itself, and `tests` reads it so a retreat
 /// cannot rot into a comment.
+#[allow(dead_code)] // the retreat record: empty today, read by the gate test so it cannot rot.
 pub(crate) const SEMANTIC_LITE_UNWIRED: [u16; 0] = [];
 
 /// `TYPED_ARRAYS2` (`typescript.js:161080`): the array spellings whitelisted by name.
@@ -2936,18 +1617,6 @@ const TASKPOOL_BASE_NAMES: [&str; 2] = ["taskpool", "TaskGroup"];
 /// `TASKPOOL_API` (`typescript.js:160036`): the members `isTaskPoolApi` accepts.
 const TASKPOOL_APIS: [&str; 5] = ["Task", "LongTask", "GenericsTask", "execute", "addTask"];
 
-/// `isFunctionDeclaration` (`typescript.js:17055`): a declaration rather than an expression. oxc
-/// keeps both in `AstKind::Function` and tells them apart by [`FunctionType`]; a method —
-/// `FunctionKind::ClassMethod` in the parser — is an *expression* (`oxc_parser-0.75.1/src/js/
-/// function.rs:136-141`), and an overload signature with no body is `TSDeclareFunction`, which the
-/// reference also calls a `FunctionDeclaration` when the source never spells `declare`.
-fn is_function_declaration(function: &Function<'_>) -> bool {
-    matches!(
-        function.r#type,
-        FunctionType::FunctionDeclaration | FunctionType::TSDeclareFunction
-    )
-}
-
 /// `"function"`, as [`word_at`] reads it.
 const FUNCTION_KEYWORD: &str = "function";
 
@@ -3044,6 +1713,7 @@ fn declaration_head(line: &str) -> (Vec<&str>, Option<usize>) {
 /// left behind: `process_ui_syntax::mask` replaces a decorator it cannot let a parser see with as
 /// many spaces as the decorator was long (`process_ui_syntax.rs:326-334`), so a non-empty line of
 /// spaces is exactly what `@Concurrent` looks like in that view.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn blanked_decorator_before(source: &str, span: Span) -> bool {
     let head = &source[..(span.start as usize).min(source.len())];
     let (above, current) = match head.rfind('\n') {
@@ -3066,6 +1736,7 @@ fn blanked_decorator_before(source: &str, span: Span) -> bool {
 /// imports is judged by the file it comes from, and "nothing read says" stays apart from "not a
 /// declaration" so a caller can decide what a missing answer means. `Partial<T>` reports on the
 /// last two; the rules that read a member off the declaration need `Local`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 enum TypeDeclaration {
     /// A class or interface declared in this file: the node its members are read from.
     Local(NodeId),
@@ -3081,6 +1752,7 @@ enum TypeDeclaration {
 
 /// The pass. One instance per file, driven from [`lint_with`] over the same parse the syntax
 /// walker sees, so every symbol id and every span belongs to that one AST.
+#[cfg(any(test, not(feature = "typed-checker")))]
 struct SemanticLite<'s, 'a> {
     types: &'s semantic_types::SemanticTypes<'a>,
     /// What the names this file imports are declared as (`stage::declaration_index`): the answer the
@@ -3089,6 +1761,7 @@ struct SemanticLite<'s, 'a> {
     findings: Vec<Finding>,
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 impl<'s, 'a> SemanticLite<'s, 'a> {
     fn new(types: &'s semantic_types::SemanticTypes<'a>, index: &'s DeclarationIndex) -> Self {
         Self {
@@ -3115,7 +1788,6 @@ impl<'s, 'a> SemanticLite<'s, 'a> {
         self.findings.push(Finding {
             fault_id,
             start: span.start,
-            end: span.end,
         });
     }
 
@@ -3470,461 +2142,9 @@ impl<'s, 'a> SemanticLite<'s, 'a> {
             .symbol_of(ident)
             .is_some_and(|symbol| self.types.has_enum_declaration(symbol))
     }
-
-    // ── P2/P5: 1.1 的两条新判定（`10605177` / `10605183`）──────────────────────────────────
-
-    /// 10605177 `SendableFunctionOverloadDecorator` — `handleFunctionDeclaration`
-    /// (`typescript.js:163685`):
-    ///
-    /// ```text
-    /// if (hasSendableDecoratorFunctionOverload(tsFunctionDeclaration)) {
-    ///   if (!this.isSendableDecoratorValid(tsFunctionDeclaration)) { return; }
-    ///   …
-    ///   if (!hasSendableDecorator(tsFunctionDeclaration)) {
-    ///     this.incrementCounters(tsFunctionDeclaration, 104);
-    ///   }
-    /// }
-    /// ```
-    ///
-    /// `hasSendableDecoratorFunctionOverload` (`:161746`) is 「the overload set of this function
-    /// symbol — `funcDecl.symbol.getDeclarations()`, kept to the `isFunctionDeclaration` ones —
-    /// spells `@Sendable` somewhere」, and the report is its other half. So the fault is exactly
-    /// 「same-named `function` declarations of which only some spell `@Sendable`」, anchored on
-    /// the start of the ones that do not.
-    ///
-    /// **Why this is a text pass rather than the `declarations()` query the spec predicted.** That
-    /// shape cannot run: oxc refuses a decorator on a function declaration **fatally**.
-    /// `@Sendable function f()` reaches `parse_decorated_statement`
-    /// (`oxc_parser-0.75.1/src/js/statement.rs:734-748`), which accepts only `export` and `class`
-    /// behind the decorators and answers `self.unexpected()` otherwise — and `unexpected` calls
-    /// `set_fatal_error`, which advances the lexer to the end of the file
-    /// (`oxc_parser-0.75.1/src/error_handler.rs:18-40`). Measured: [`lint`] on
-    /// `@Sendable\nfunction f(): void;\nfunction f(): void {}` yields an empty program, so the
-    /// decorated declaration — the only thing that can make this fault fire — is never in the
-    /// AST, and the *undecorated* declarations after it are gone too. What survives is the source
-    /// text, which is what `ets_checker`'s `early_text_diagnostics` already reads for the sibling
-    /// code `10605173`; this pass reads it the same way, for the same reason.
-    ///
-    /// **`compatibleSdkVersion` is an assumption here, not a reproduction.**
-    /// `isSendableDecoratorValid` (`:164913`) answers `false` — and the caller then `return`s
-    /// before reaching 104 — when `compatibleSdkVersion < 12`, or when it is `12` and
-    /// `compatibleSdkVersionStage` is `beta1`/`beta2`. Both values live in `compilerOptions`,
-    /// which [`lint`] never sees (the same reason ref 182's row is still `Semantic`), so this
-    /// judge takes the `compatibleSdkVersion > 12` branch: **the SDK this build targets is 26.x,
-    /// i.e. always the valid side of that gate.** For an API-12-beta project the reference prints
-    /// `109 arkts-sendable-beta-compatible` instead and never reaches ref 177; hvolt would print
-    /// `10605177`. That difference is the assumption, written down so it is not taken for
-    /// fidelity.
-    fn sendable_function_overloads(&mut self) {
-        // `(name, offset of the `function` keyword, spells `@Sendable`)`, in source order.
-        let mut declarations: Vec<(&'a str, u32, bool)> = Vec::new();
-        // A decorator written on a line of its own decorates the declaration below it.
-        let mut pending_sendable = false;
-        let mut offset = 0usize;
-        for line in self.source().split_inclusive('\n') {
-            let this_line = offset;
-            offset += line.len();
-            let line = line.strip_suffix('\n').unwrap_or(line);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            let (decorators, rest) = declaration_head(line);
-            let sendable = pending_sendable || decorators.contains(&SENDABLE_DECORATOR);
-            let Some(rest) = rest else {
-                // Decorators and nothing else: they decorate what comes next.
-                pending_sendable = sendable;
-                continue;
-            };
-            // `function`, possibly behind the modifiers the reference peers through.
-            let mut at = rest;
-            let (mut start, mut end, mut word) = word_at(line, at);
-            while DECLARATION_MODIFIERS.contains(&word) {
-                at = end;
-                let next = word_at(line, at);
-                start = next.0;
-                end = next.1;
-                word = next.2;
-            }
-            // A comment or a lone `}` is not a declaration: the decorators above it still stand.
-            if word.is_empty() {
-                continue;
-            }
-            pending_sendable = false;
-            if word != FUNCTION_KEYWORD {
-                continue;
-            }
-            let (_, _, name) = word_at(line, end);
-            if name.is_empty() {
-                continue;
-            }
-            declarations.push((name, (this_line + start) as u32, sendable));
-        }
-        let sendable: Vec<&str> = declarations
-            .iter()
-            .filter(|(_, _, sendable)| *sendable)
-            .map(|(name, ..)| *name)
-            .collect();
-        for (name, start, spells_it) in &declarations {
-            // `!hasSendableDecorator(tsFunctionDeclaration)` (`:163708`): this declaration is one
-            // of the ones that do not spell it, while a same-named one does.
-            if *spells_it || !sendable.contains(name) {
-                continue;
-            }
-            // `incrementCounters(tsFunctionDeclaration, 104)`: the declaration's start.
-            let end = *start + FUNCTION_KEYWORD.len() as u32;
-            self.hit(177, Span::new(*start, end));
-        }
-    }
-
-    /// `isTaskPoolApi` (`typescript.js:161877`) + `handleTaskpooApiForNewExpression`
-    /// (`:163471`), reached from `handlePropertyAccessExpression` (`:163450`) only when the
-    /// property access *is* the callee of a `new` — which is why `taskpool.execute(fn)` (a plain
-    /// call) is not this rule.
-    fn taskpool_function_argument(&mut self, new: &NewExpression<'a>) {
-        let Expression::StaticMemberExpression(member) = &new.callee else {
-            return;
-        };
-        // `TASKPOOL_API.includes(exprSym.name)`: this layer has no member symbols, so the member
-        // is read by the name it prints — the same string the reference compares.
-        if !TASKPOOL_APIS.contains(&member.property.name.as_str()) {
-            return;
-        }
-        if !self.is_taskpool_base(&member.object) {
-            return;
-        }
-        // `for (let i = 0; i < Math.min(args.length, 2); i++)`: the first non-string-like
-        // argument among the first two is the one judged, and the loop `break`s after it either
-        // way, so the second argument is only reached when the first is a string.
-        for argument in new.arguments.iter().take(2) {
-            if matches!(argument, Argument::SpreadElement(_)) {
-                break;
-            }
-            let expression = argument.to_expression();
-            // `isStringLikeType2` (`:160199`), as far as a single file's text goes: a string
-            // literal, a template with no substitution, or a name annotated `string`.
-            if matches!(
-                self.types.lite_type_of(expression),
-                LiteType::Primitive("string")
-            ) {
-                continue;
-            }
-            if self.non_concurrent_function_argument(expression) {
-                // `incrementCounters(arg, 111)`: anchored on the argument.
-                self.hit(183, expression.span());
-            }
-            break;
-        }
-    }
-
-    /// `isTaskPoolApi`'s base test: `baseExprSym.name === TASKPOOL || === TASKGROUP`.
-    ///
-    /// The reference asks two more things this layer cannot: the *member* symbol
-    /// (`trueSymbolAtLocation(exprSym)`) must be `isDeclarationSymbol` — declared in a `.d.ts`
-    /// (`:161929`) — and its second branch spells the same idea as
-    /// `typeToString(getTypeOfSymbol(base)) === "TaskGroup"`. Member symbols do not exist here, so
-    /// both branches collapse into 「the base's own symbol name is one of the two」, and the
-    /// `.d.ts` provenance is approximated by requiring the name to resolve to an **import
-    /// binding**: that is the SDK spelling (`import taskpool from "@ohos.taskpool"`), and it keeps
-    /// a project's own `const taskpool = …` out — the false report the name-only test would make
-    /// (spec §5 A2 残余). The module path is deliberately not checked: the reference does not
-    /// check it either.
-    fn is_taskpool_base(&self, object: &Expression<'a>) -> bool {
-        let Expression::Identifier(ident) = object else {
-            return false;
-        };
-        if !TASKPOOL_BASE_NAMES.contains(&ident.name.as_str()) {
-            return false;
-        }
-        self.types
-            .symbol_of(ident)
-            .is_some_and(|symbol| self.types.has_flag(symbol, SymbolFlags::Import))
-    }
-
-    /// `checkTaskpoolFunction` (`typescript.js:161936`), the branches that survive without a type
-    /// checker:
-    ///
-    /// ```text
-    /// if (isDeclarationSymbol(argSym)) return !!decl && isObjectConstructor(decl);
-    /// if (isFunctionSymbol3(argSym)) return !isConcurrentFunction(argType);
-    /// return !!decl && (isMethodDeclaration(decl) || isClassDeclaration(decl));
-    /// ```
-    ///
-    /// * an identifier naming a **function** is branch 2 (its type's symbol is the function
-    ///   symbol): report unless `isConcurrentFunction`;
-    /// * an identifier naming a **class** is branch 3's `isClassDeclaration` — and so is a
-    ///   `new C(…)` argument, whose *type*'s symbol is the class symbol the reference reads;
-    /// * a member access is `isMethodDeclaration`'s shape; oxc gives a member no symbol, so the
-    ///   access itself stands in for the flag;
-    /// * branch 1 needs the argument's *declaring file* (`lib.es5.d.ts`), and an SDK/ambient
-    ///   argument needs a resolved type this layer does not have: both answer `false`, i.e. 漏报,
-    ///   never 误报.
-    fn non_concurrent_function_argument(&self, expression: &Expression<'a>) -> bool {
-        match expression {
-            Expression::Identifier(ident) => {
-                let Some(symbol) = self.types.symbol_of(ident) else {
-                    return false;
-                };
-                if self.types.is_function(symbol) {
-                    return !self.is_concurrent_function(symbol);
-                }
-                self.types.is_class(symbol)
-            }
-            Expression::StaticMemberExpression(_) => true,
-            Expression::NewExpression(new) => match &new.callee {
-                Expression::Identifier(ident) => self
-                    .types
-                    .symbol_of(ident)
-                    .is_some_and(|symbol| self.types.is_class(symbol)),
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-
-    /// `isConcurrentFunction` (`:161895`) = `hasConcurrentDecoratorFunctionOverload(decl) ||
-    /// hasUseConcurrentDirective(decl)` (`:161907`, `:161920`) — over the symbol's function
-    /// declarations, which is what the call signature's declaration would be.
-    ///
-    /// The decorator half is read from the source text ([`SemanticTypes::has_decorator_before`],
-    /// because a function's decorators are not in the AST) **and** from the trace `parser_view`
-    /// leaves: `process_ui_syntax::mask` blanks `@Concurrent` in place — same number of bytes, all
-    /// spaces (`process_ui_syntax.rs:326-334`) — so in the pipeline there is no `@Concurrent` text
-    /// to find and no `"use concurrent"` directive either (`Growth::Forbidden` writes no
-    /// generated text). A whitespace-only line directly above the declaration is that blanking's
-    /// only trace; reading it as concurrency evidence answers 「concurrent」 for a masked decorator
-    /// that was *not* `@Concurrent` as well (a `@Builder function`, say), which turns a report
-    /// into silence and never the other way round.
-    ///
-    /// `"use concurrent"` reaches oxc as a `Directive` (`FunctionBody::directives`), not as the
-    /// first statement: the reference reads `body.statements[0]` and trims its text, so the
-    /// comparison here is against the first directive.
-    fn is_concurrent_function(&self, symbol: SymbolId) -> bool {
-        self.types
-            .declarations(symbol)
-            .into_iter()
-            .any(|declaration| {
-                let AstKind::Function(function) = declaration.kind else {
-                    return false;
-                };
-                self.types
-                    .has_decorator_before(declaration.span, CONCURRENT_DECORATOR)
-                    || blanked_decorator_before(self.source(), declaration.span)
-                    || function.body.as_ref().is_some_and(|body| {
-                        body.directives.first().is_some_and(|directive| {
-                            directive.directive.as_str().trim() == USE_CONCURRENT_DIRECTIVE
-                        })
-                    })
-            })
-    }
-
-    // ── B2: `isSendableType` 的三个用户（`10605156` / `10605161` / `10605179`）───────────────
-
-    /// 10605156 `SendableGenericTypes` (ref 156, fault 83), first site —
-    /// `handleClassDeclaration` (`typescript.js:163921`) → `checkSendableTypeParameter`
-    /// (`:164066`): for a `@Sendable` class, every **type parameter default** that
-    /// `isSendableTypeNode` rejects, anchored on the default.
-    ///
-    /// The reference runs this inside `if (isSendableClass)` only, so a plain class with an
-    /// unsendable default is silent — that is the negative this judge is pinned to.
-    fn sendable_type_parameters(&mut self, class: &Class<'a>) {
-        // `hasSendableDecorator(tsClassDecl)`.
-        if !class_carries(class, SENDABLE_DECORATOR) {
-            return;
-        }
-        let Some(parameters) = &class.type_parameters else {
-            return;
-        };
-        for parameter in &parameters.params {
-            let Some(default) = &parameter.default else {
-                continue;
-            };
-            // `incrementCounters(defaultTypeNode, 83)`.
-            if !self.types.is_sendable_type(default) {
-                self.hit(156, default.span());
-            }
-        }
-    }
-
-    /// 10605156, second site — `handleNewExpression` (`:164491`) → `handleSendableGenericTypes`
-    /// (`:164494`): a `new C<…>()` whose **instance type** is a sendable class/interface, each type
-    /// argument `isSendableTypeNode` rejects.
-    ///
-    /// `getTypeAtLocationForLinter(newExpr).getSymbol()` is the class the callee names, so the
-    /// callee is read through the symbol table. A callee this file does not declare (an SDK
-    /// constructor) is undecidable here and left alone.
-    fn sendable_generic_arguments(&mut self, new: &NewExpression<'a>) {
-        let Expression::Identifier(ident) = &new.callee else {
-            return;
-        };
-        let Some(symbol) = self.types.symbol_of(ident) else {
-            return;
-        };
-        if !self.types.is_sendable_class_or_interface(symbol) {
-            return;
-        }
-        let Some(arguments) = &new.type_arguments else {
-            return;
-        };
-        for argument in &arguments.params {
-            // `incrementCounters(arg, 83)`: anchored on the type argument.
-            if !self.types.is_sendable_type(argument) {
-                self.hit(156, argument.span());
-            }
-        }
-    }
-
-    /// 10605161 `SendableAsExpr` (ref 161, fault 88) — `handleAsExpression`
-    /// (`typescript.js:164506`):
-    ///
-    /// ```text
-    /// if (!isSendableClassOrInterface(exprType) && !isObject(exprType) && !isAnyType2(exprType)
-    ///     && isSendableClassOrInterface(targetType)) { incrementCounters(tsAsExpr, 88); }
-    /// ```
-    ///
-    /// The target half is the `as` type node; the other half only fires when the source **writes
-    /// the type down** — a primitive literal, or a name bound in this file. `isObject` (`:160685`,
-    /// `Object`/`object` only) and `isAnyType2` cannot be asked of a call result or a member read
-    /// here: `any` and "the text says nothing" are the same answer ([`LiteType::Unknown`]), and
-    /// reporting on that guess is the false report every other judge in this pass refuses to make.
-    /// So an unknown source type is silence, not a report.
-    fn sendable_as_expression(&mut self, assertion: &oxc_ast::ast::TSAsExpression<'a>) {
-        if !self
-            .types
-            .type_node_is_sendable_class_or_interface(&assertion.type_annotation)
-        {
-            return;
-        }
-        if self
-            .types
-            .expression_is_sendable_class_or_interface(&assertion.expression)
-        {
-            return;
-        }
-        // `!isObject(exprType) && !isAnyType2(exprType)`: only the two readings that pin the type
-        // down. `null`/`undefined` are left to the silent side on purpose — the reference applies
-        // `getNonNullableType()` first, and which type that leaves is not a text reading.
-        let judged = match self.types.lite_type_of(&assertion.expression) {
-            LiteType::Primitive(name) => name != "null" && name != "undefined",
-            LiteType::Named {
-                symbol: Some(_), ..
-            } => true,
-            _ => false,
-        };
-        if judged {
-            // `incrementCounters(tsAsExpr, 88)`: the whole assertion, `x as T`.
-            self.hit(161, assertion.span);
-        }
-    }
-
-    /// 10605179 `SendableFunctionAsExpr` (ref 179, fault 106) — `handleAsExpression`
-    /// (`typescript.js:164506`) → `isWrongSendableFunctionAssignment` (`:161815`):
-    ///
-    /// ```text
-    /// if (!hasSendableTypeAlias(lhsType)) return false;         // :161786
-    /// return isInvalidSendableFunctionAssignmentType(rhsType);  // or any union member of it
-    /// ```
-    ///
-    /// `hasSendableTypeAlias` is `isSendableTypeAlias` (`:161782`) over the union members, and that
-    /// is `hasSendableDecorator(decl)` on the **type alias declaration** the asserted type names
-    /// (`getTypsAliasOriginalDecl`, `:161795`). An invalid right-hand side (`:161820`) is either a
-    /// value whose type has an `aliasSymbol` naming a **function type alias without `@Sendable`**,
-    /// or any value with call signatures that `isSendableFunction` (`:161771`) rejects — in
-    /// practice a function that is not a `@Sendable` function declaration.
-    ///
-    /// **Why this one reads text.** It is ref 177's wall one declaration kind further along:
-    /// `@Sendable` in front of a `type` statement reaches the same `parse_decorated_statement`
-    /// (`oxc_parser-0.75.1/src/js/statement.rs:734-748`), which takes only `export` / `class` behind
-    /// decorators and answers `set_fatal_error` otherwise — and that advances the lexer to the end of
-    /// the file (`src/error_handler.rs:18-40`). A source that can spell this fault therefore has no
-    /// AST past that point at all: no `TSTypeAliasDeclaration`, no `TSAsExpression`. `ets_checker`
-    /// sends exactly those files down its pure-text entry, which is where `10605174`'s sibling
-    /// criterion already lives, so both facts this fault needs are read off the source bytes.
-    ///
-    /// Deliberately narrow, so a miss stays a miss: only `<identifier> as <alias>` written on one
-    /// line, where the identifier is a **function declaration** of this file or a variable
-    /// initialised with a function/arrow. A call result, a member access, an arrow written inline
-    /// and a parenthesised operand are all left alone.
-    fn sendable_function_as_expr(&mut self) {
-        // The two facts: which aliases spell `@Sendable`, and which names hold a function value.
-        let mut sendable_aliases: Vec<&'a str> = Vec::new();
-        let mut function_values: Vec<&'a str> = Vec::new();
-        let mut sendable_functions: Vec<&'a str> = Vec::new();
-        // A decorator written on a line of its own decorates the declaration below it.
-        let mut pending_sendable = false;
-        for raw in self.source().split_inclusive('\n') {
-            let line = raw.strip_suffix('\n').unwrap_or(raw);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            let (decorators, rest) = declaration_head(line);
-            let sendable = pending_sendable || decorators.contains(&SENDABLE_DECORATOR);
-            let Some(rest) = rest else {
-                pending_sendable = sendable;
-                continue;
-            };
-            let (_, mut end, mut word) = word_at(line, rest);
-            // `export type …` / `declare function …`: the reference peers through modifiers.
-            while DECLARATION_MODIFIERS.contains(&word) {
-                let next = word_at(line, end);
-                end = next.1;
-                word = next.2;
-            }
-            if word.is_empty() {
-                continue;
-            }
-            pending_sendable = false;
-            let (_, name_end, name) = word_at(line, end);
-            if name.is_empty() {
-                continue;
-            }
-            match word {
-                "type" if sendable => sendable_aliases.push(name),
-                FUNCTION_KEYWORD if sendable => sendable_functions.push(name),
-                FUNCTION_KEYWORD => function_values.push(name),
-                "const" | "let" | "var" => {
-                    // A variable whose initialiser is a function value: `const f = (…) => …` or
-                    // `const f = function () {…}`. Anything else (`= 1`, `= call()`) is not a
-                    // function the source pins down.
-                    let tail = line.get(name_end..).unwrap_or_default();
-                    if tail.contains("=>") || tail.contains(FUNCTION_KEYWORD) {
-                        function_values.push(name);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if sendable_aliases.is_empty() || function_values.is_empty() {
-            return;
-        }
-        // `x as Alias` — the assertion keyword as its own token, on one line.
-        let mut line_start = 0usize;
-        for raw in self.source().split_inclusive('\n') {
-            let line = raw.strip_suffix('\n').unwrap_or(raw);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            let mut from = 0usize;
-            while let Some(found) = line.get(from..).and_then(|tail| tail.find(" as ")) {
-                let at = from + found;
-                from = at + 4;
-                let Some((operand_start, operand)) = word_ending_at(line, at) else {
-                    continue;
-                };
-                let (_, type_end, type_name) = word_at(line, from);
-                if type_name.is_empty() || !sendable_aliases.contains(&type_name) {
-                    continue;
-                }
-                // `hasSendableTypeAlias(lhs)` holds; is the value an unsendable function?
-                if !function_values.contains(&operand) || sendable_functions.contains(&operand) {
-                    continue;
-                }
-                self.hit(
-                    179,
-                    Span::new(
-                        u32::try_from(line_start + operand_start).unwrap_or_default(),
-                        u32::try_from(line_start + type_end).unwrap_or_default(),
-                    ),
-                );
-            }
-            line_start += raw.len();
-        }
-    }
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 impl<'s, 'a> Visit<'a> for SemanticLite<'s, 'a> {
     // Once per file, before the tree: refs 177 and 179 both take their evidence from the source
     // text rather than the AST (see `sendable_function_overloads` / `sendable_function_as_expr` —
@@ -4432,6 +2652,7 @@ impl<'s, 'a> Visit<'a> for SemanticLite<'s, 'a> {
     }
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 impl<'s, 'a> SemanticLite<'s, 'a> {
     // ── P4: the called signature and the contextual type ────────────────────────────────────
 
@@ -4818,6 +3039,7 @@ impl<'s, 'a> SemanticLite<'s, 'a> {
 
 /// Whether the nearest enclosing class carries `@Sendable` — the branch that owns a computed
 /// property name in a sendable class (`isSendableCompPropName`, `:164648`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 #[allow(clippy::unused_self)]
 fn in_sendable_class<'a>(types: &semantic_types::SemanticTypes<'a>, span: Span) -> bool {
     types.ancestor_kinds(span, 8).iter().any(|kind| match kind {
@@ -4832,6 +3054,7 @@ fn in_sendable_class<'a>(types: &semantic_types::SemanticTypes<'a>, span: Span) 
 }
 
 /// The `[` of a computed property name, read back from the source.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn bracket_span(source: &str, expression: Span) -> Span {
     let mut at = expression.start as usize;
     while at > 0 {
@@ -4846,6 +3069,7 @@ fn bracket_span(source: &str, expression: Span) -> Span {
 }
 
 /// The span of a keyword sitting between two operands.
+#[cfg(any(test, not(feature = "typed-checker")))]
 #[allow(clippy::cast_possible_truncation)]
 fn keyword_span(source: &str, from: u32, to: u32, keyword: &str) -> Span {
     let start = from as usize;
@@ -4857,6 +3081,7 @@ fn keyword_span(source: &str, from: u32, to: u32, keyword: &str) -> Span {
     Span::new(at, at + keyword.len() as u32)
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn unwrap_parenthesized<'a, 'b>(expression: &'b Expression<'a>) -> &'b Expression<'a> {
     match expression {
         Expression::ParenthesizedExpression(parenthesized) => {
@@ -4867,6 +3092,7 @@ fn unwrap_parenthesized<'a, 'b>(expression: &'b Expression<'a>) -> &'b Expressio
 }
 
 /// `isNumericLiteral(propName)` (`typescript.js:163487`): the key's span, when it is one.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn numeric_key_span<'a>(key: &PropertyKey<'a>) -> Option<Span> {
     match key.as_expression() {
         Some(Expression::NumericLiteral(literal)) => Some(literal.span),
@@ -4876,6 +3102,7 @@ fn numeric_key_span<'a>(key: &PropertyKey<'a>) -> Option<Span> {
 
 /// The span of a static (identifier-like) key, which is where the reference anchors a fault on a
 /// declaration's `name`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn static_key_span<'a>(key: &PropertyKey<'a>) -> Option<Span> {
     match key {
         PropertyKey::StaticIdentifier(ident) => Some(ident.span),
@@ -4888,6 +3115,7 @@ fn static_key_span<'a>(key: &PropertyKey<'a>) -> Option<Span> {
 /// the reference's stop condition skips them
 /// (`isFunctionDeclaration || isFunctionExpression || isMethodDeclaration || isAccessor ||
 /// isArrowFunction`).
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn returns_call_with_omitted_return_type<'a>(
     types: &semantic_types::SemanticTypes<'a>,
     body: &FunctionBody<'a>,
@@ -4902,6 +3130,7 @@ fn returns_call_with_omitted_return_type<'a>(
 
 /// `isCallToFunctionWithOmittedReturnType2` (`typescript.js:160709`) for one expression:
 /// `getResolvedSignature(expr)` resolved, then `!getDeclaration().type`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn call_omits_return_type<'a>(
     types: &semantic_types::SemanticTypes<'a>,
     expression: &Expression<'a>,
@@ -4915,11 +3144,13 @@ fn call_omits_return_type<'a>(
 }
 
 /// The collector behind [`returns_call_with_omitted_return_type`].
+#[cfg(any(test, not(feature = "typed-checker")))]
 struct OmittedReturnCalls<'s, 'a> {
     types: &'s semantic_types::SemanticTypes<'a>,
     found: bool,
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 impl<'a> Visit<'a> for OmittedReturnCalls<'_, 'a> {
     fn visit_return_statement(&mut self, statement: &oxc_ast::ast::ReturnStatement<'a>) {
         if self.found {
@@ -4938,6 +3169,7 @@ impl<'a> Visit<'a> for OmittedReturnCalls<'_, 'a> {
     fn visit_arrow_function_expression(&mut self, _arrow: &ArrowFunctionExpression<'a>) {}
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn type_name_text<'a>(name: &TSTypeName<'a>) -> Option<&'a str> {
     match name {
         TSTypeName::IdentifierReference(ident) => Some(ident.name.as_str()),
@@ -4946,6 +3178,7 @@ fn type_name_text<'a>(name: &TSTypeName<'a>) -> Option<&'a str> {
     }
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn type_name_identifier<'a, 'b>(name: &'b TSTypeName<'a>) -> Option<&'b IdentifierReference<'a>> {
     match name {
         TSTypeName::IdentifierReference(ident) => Some(ident.as_ref()),
@@ -5018,6 +3251,7 @@ const V2_STATE_DECORATORS: [&str; 5] = ["Local", "Param", "Provider", "Consumer"
 /// a property, `@Computed` on a getter (`validate_ui_syntax.js:37411`).
 const TRACED_DECORATORS: [&str; 2] = ["Trace", "Computed"];
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 /// How far a path walked: `MonitorArgsStatus` (`validate_ui_syntax.js:34400`).
 #[derive(Clone, Copy)]
 enum MonitorStatus {
@@ -5027,11 +3261,13 @@ enum MonitorStatus {
 }
 
 /// The two `10905xxx` criteria, judged in one walk of the view.
+#[cfg(any(test, not(feature = "typed-checker")))]
 struct UiSyntaxJudge<'s, 'a> {
     types: &'s semantic_types::SemanticTypes<'a>,
     findings: Vec<UiSyntaxFault>,
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 impl<'s, 'a> UiSyntaxJudge<'s, 'a> {
     fn report(&mut self, code: &'static str, message: &'static str, offset: u32) {
         let (line, column) = line_column(self.types.source(), offset);
@@ -5306,6 +3542,7 @@ impl<'s, 'a> UiSyntaxJudge<'s, 'a> {
     }
 }
 
+#[cfg(any(test, not(feature = "typed-checker")))]
 impl<'s, 'a> Visit<'a> for UiSyntaxJudge<'s, 'a> {
     fn visit_class(&mut self, class: &Class<'a>) {
         let is_struct = class_is_struct(self.types, class);
@@ -5329,6 +3566,7 @@ impl<'s, 'a> Visit<'a> for UiSyntaxJudge<'s, 'a> {
 /// **Criterion only; not wired** — see the section comment above for the one call that would wire
 /// it. `view` is the offset-preserving `.ets` view (`ets_checker::parser_view`), the same text
 /// [`lint`] is handed, so the reported line/column are the source's.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(crate) fn env_type_faults(view: &str) -> Vec<UiSyntaxFault> {
     ui_syntax_faults(view)
         .into_iter()
@@ -5339,6 +3577,7 @@ pub(crate) fn env_type_faults(view: &str) -> Vec<UiSyntaxFault> {
 /// `10905366` — `validateSyncMonitorArgExist` (`validate_ui_syntax.js:39222`), the ERROR arm.
 ///
 /// **Criterion only; not wired** — same section comment.
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(crate) fn sync_monitor_path_faults(view: &str) -> Vec<UiSyntaxFault> {
     ui_syntax_faults(view)
         .into_iter()
@@ -5346,9 +3585,54 @@ pub(crate) fn sync_monitor_path_faults(view: &str) -> Vec<UiSyntaxFault> {
         .collect()
 }
 
+/// `env_type_faults` / `sync_monitor_path_faults` on the **typed** arm — the production wiring of
+/// `10905251` / `10905366` since CMIG-1 (task-261; it was the `--features syntax` wiring before).
+/// `typed_semantic_arm::ui_syntax_faults` is the C13 judge that the C13 gate compares with
+/// `UiSyntaxJudge` on 13 UI sources; the parsing happens once per call (the same shape as the two
+/// `oxc` wrappers, each of which parses too). A text the typed grammar cannot parse answers no
+/// faults: the production entry reaches this only for files whose same view parsed
+/// (`entry_typed::typed_tree`).
+///
+/// **D-2 (CMIG-2, task-261).** `unwrap_or_default` used to answer that refusal with an empty list
+/// and no trace, which silently dropped the two codes. It is a trace now: the answer is still "no
+/// faults" (the reference has no fallback channel for them), and the gate
+/// `c13_the_typed_arm_refuses_nothing_the_entry_lets_through` holds the corpus to 0 refusals.
+#[cfg(feature = "typed-checker")]
+pub(crate) fn ui_syntax_faults_typed(view: &str) -> Vec<UiSyntaxFault> {
+    let arm = typed_semantic_arm::ui_syntax_faults(view);
+    match arm.faults {
+        Some(faults) => faults,
+        None => {
+            eprintln!(
+                "LINT-UI-SYNTAX-REFUSED the typed UI-syntax arm answered nothing for a {} byte view: {}",
+                view.len(),
+                arm.parse_error.as_deref().unwrap_or("no parse message")
+            );
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(feature = "typed-checker")]
+pub(crate) fn env_type_faults_typed(view: &str) -> Vec<UiSyntaxFault> {
+    ui_syntax_faults_typed(view)
+        .into_iter()
+        .filter(|fault| fault.code == "10905251")
+        .collect()
+}
+
+#[cfg(feature = "typed-checker")]
+pub(crate) fn sync_monitor_path_faults_typed(view: &str) -> Vec<UiSyntaxFault> {
+    ui_syntax_faults_typed(view)
+        .into_iter()
+        .filter(|fault| fault.code == "10905366")
+        .collect()
+}
+
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn ui_syntax_faults(view: &str) -> Vec<UiSyntaxFault> {
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, view, ets_source_type()).parse();
+    let parsed = Parser::new(&allocator, view, ets_source_language().oxc()).parse();
     let types = semantic_types::SemanticTypes::new(&parsed.program);
     let mut judge = UiSyntaxJudge {
         types: &types,
@@ -5363,6 +3647,7 @@ fn ui_syntax_faults(view: &str) -> Vec<UiSyntaxFault> {
 /// `preCheckEnvDecoratorArg` (`validate_ui_syntax.js:66283`): the argument is a
 /// `WritableEnvKey.…` / `ReadonlyEnvKey.…` access, which takes the `checkNonSystemEnvDecoratorExp`
 /// arm and never reaches `validateEnvType`.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn env_takes_key_arm(decorator: &Decorator<'_>) -> bool {
     let Expression::CallExpression(call) = &decorator.expression else {
         return false;
@@ -5383,6 +3668,7 @@ fn env_takes_key_arm(decorator: &Decorator<'_>) -> bool {
 /// [`SemanticLite::declared_as_struct`] makes: `parser_view` rewrites `struct` into `class `
 /// (six bytes for six, `ets_checker.rs:7225`) and keeps the source's own spacing, so a struct
 /// reads `class  Name` where a class reads `class Name`; the ArkUI decorators are the fallback.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn class_is_struct(types: &semantic_types::SemanticTypes<'_>, class: &Class<'_>) -> bool {
     if let Some(id) = &class.id {
         if types.struct_keyword_before(id.span) {
@@ -5402,6 +3688,7 @@ fn class_is_struct(types: &semantic_types::SemanticTypes<'_>, class: &Class<'_>)
 }
 
 /// Whether a class declaration carries a decorator with this name, bare or called.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn class_carries(class: &Class<'_>, name: &str) -> bool {
     class
         .decorators
@@ -5415,12 +3702,909 @@ fn class_carries(class: &Class<'_>, name: &str) -> bool {
 /// `oxc`'s spans start at the node's first token (TypeScript's `getStart()`), so the raw position
 /// is that start with the trivia in front of it removed. A comment inside that window would be
 /// counted; none of the shapes these criteria report has one.
+#[cfg(any(test, not(feature = "typed-checker")))]
 fn raw_position(source: &str, start: u32) -> u32 {
     let end = (start as usize).min(source.len());
     u32::try_from(source[..end].trim_end().len()).unwrap_or(start)
 }
 
 // [semantic-lite:end]
+// ═════════════════════════ C12 · the typed syntax arm ═════════════════════
+//
+// `Linter` above judges the syntax rows on an `oxc` AST through `oxc_ast_visit`.
+// This module asks the same questions of hvolt's own tree: one C0 walker pass
+// (`crate::syntax::query::walk`) over the `SyntaxTree`, every node dispatched on
+// the facade view it carries (`Item` / `Member` / `Expr` / `Atom` / `Ty`) instead
+// of on an `oxc` visitor method. The `oxc` arm stays compiled and untouched: both
+// arms run on the same source, and `typed_arm_gate` compares their diagnostics
+// field by field (severity, code, byte offset, line, column, message, order)
+// through C0's `compare_diagnostics`.
+//
+// The arm is behind `feature = "syntax"` (the tree only exists there) and is not
+// wired into `lint_with_imports`: C12's criterion is parity on the syntax rows,
+// the default arm's product must not move, and C14 owns the integration.
+//
+// Four rows are not reachable from the facade yet. `TYPED_ARM_GAPS` in the gate
+// names each one with the fact it needs, and the gate asserts the gap case's
+// exact difference instead of hiding it.
+#[cfg(feature = "syntax")]
+mod syntax_arm {
+    #![allow(dead_code)] // C14 wires this arm; C12 reaches it from the gate only.
+
+    use crate::syntax::ast::{
+        Argument, Atom, AtomKind, BinaryOp, BindingKind, BindingPattern, CastOp, ClassElementKind,
+        Expr, ExprTree, ForInOf, ForInStatement, ForInTarget, Item, ItemKind, Member,
+        NamespaceKind, Parameters, PrefixOp, StatementShape, SyntaxTree, Ty, TyForm, TyTailKind,
+        VarKind,
+    };
+    use crate::syntax::query::walk::{
+        self, ContainerKind, WalkClass, WalkNode, WalkStack, WalkVisitor,
+    };
+
+    use super::{ClassLike, Finding};
+
+    /// What one typed-arm run answered.
+    ///
+    /// `findings` is `None` when the tree could not be produced, and the parse
+    /// message is carried beside it — the same rule as C0's `ArmOutcome`: an
+    /// unavailable tree is never "no violations".
+    pub(super) struct SyntaxArm {
+        pub(super) findings: Option<Vec<Finding>>,
+        pub(super) recovery_regions: usize,
+        pub(super) parse_error: Option<String>,
+    }
+
+    /// Lint one source text on the typed arm.
+    ///
+    /// The syntax rows need no `extends` edge and no declaration index — those
+    /// two inputs exist for `SemanticLite` (C13), so this entry takes the source
+    /// alone.
+    pub(super) fn lint(source: &str) -> SyntaxArm {
+        let tree = match SyntaxTree::parse(source) {
+            Ok(tree) => tree,
+            Err(error) => {
+                return SyntaxArm {
+                    findings: None,
+                    recovery_regions: 0,
+                    parse_error: Some(error.to_string()),
+                }
+            }
+        };
+        let recovery_regions = tree.errors().len();
+        let mut findings = lint_tree(source, &tree);
+        findings.extend(error_suppression(source, &tree));
+        findings.sort_unstable_by_key(|finding| (finding.start, finding.fault_id));
+        findings.dedup_by_key(|finding| (finding.start, finding.fault_id));
+        SyntaxArm {
+            findings: Some(findings),
+            recovery_regions,
+            parse_error: None,
+        }
+    }
+
+    /// The syntax rows over an already-parsed tree — the half of [`lint`] the
+    /// production fold shares with the C12/C13 gates (one parse for the syntax
+    /// rows, the semantic rows and the comment pass).
+    pub(super) fn lint_tree(source: &str, tree: &SyntaxTree) -> Vec<Finding> {
+        let mut linter = TypedLinter::new(source);
+        linter.program(tree);
+        walk::walk(tree, &mut linter);
+        linter.finish();
+        linter.findings
+    }
+
+    /// `handleComments` → `checkErrorSuppressingAnnotation` (`typescript.js:159205`):
+    /// a comment whose trimmed body starts with `@ts-ignore` / `@ts-nocheck` /
+    /// `@ts-expect-error`, anchored at the comment's first byte.
+    ///
+    /// The `oxc` arm reads `Program::comments`; the typed tree keeps comments as
+    /// `COMMENT` trivia and [`SyntaxTree::comments`] is the facade answer, so the
+    /// body bounds are the `oxc` arm's (`error_suppression`): a `//` body runs to
+    /// the token end, a block body stops two bytes before `*/`, and a body ending
+    /// in `\n` (a block comment whose content ends with a newline) is skipped.
+    pub(super) fn error_suppression(source: &str, tree: &SyntaxTree) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        for comment in tree.comments() {
+            let body = match comment.kind {
+                crate::syntax::ast::CommentKind::Block => {
+                    let end = comment.end.saturating_sub(2);
+                    source.get(comment.start + 2..end).unwrap_or("")
+                }
+                crate::syntax::ast::CommentKind::Line => {
+                    source.get(comment.start + 2..comment.end).unwrap_or("")
+                }
+            };
+            if body.ends_with('\n') {
+                continue;
+            }
+            let trimmed = body.trim();
+            if trimmed.starts_with("@ts-ignore")
+                || trimmed.starts_with("@ts-nocheck")
+                || trimmed.starts_with("@ts-expect-error")
+            {
+                findings.push(Finding {
+                    fault_id: 76,
+                    start: comment.start as u32,
+                });
+            }
+        }
+        findings
+    }
+
+    /// The typed linter. State is the same state the `oxc` visitor keeps, read
+    /// off the event stack instead of pushed by visitor overrides:
+    ///
+    /// * `class_likes` — `hasPredecessor(node, isClassLike) ||
+    ///   hasPredecessor(node, isInterfaceDeclaration)`; pushed/popped on the
+    ///   class and interface items (`Linter::visit_class` /
+    ///   `visit_ts_interface_declaration`).
+    /// * `in_shared_module` — `isSharedModule(sourceFile)`; read once from the
+    ///   program's directives.
+    /// * `last_member_end` — where the previous member event ended. The grammar
+    ///   writes an interface method as a `PROPERTY_SIGNATURE` **plus** a
+    ///   following sibling `CALL_SIGNATURE` (two nodes, one member; the facade
+    ///   joins them), and the walker emits an event for both. A `CALL_SIGNATURE`
+    ///   that starts exactly where the previous member ended is the joined
+    ///   sibling, not a call signature of its own.
+    struct TypedLinter<'s> {
+        source: &'s str,
+        findings: Vec<Finding>,
+        class_likes: Vec<ClassLike>,
+        in_shared_module: bool,
+        last_member_end: Option<usize>,
+    }
+
+    impl<'s> TypedLinter<'s> {
+        fn new(source: &'s str) -> TypedLinter<'s> {
+            TypedLinter {
+                source,
+                findings: Vec::new(),
+                class_likes: Vec::new(),
+                in_shared_module: false,
+                last_member_end: None,
+            }
+        }
+
+        /// Record one fault anchored on a node's start — the anchor every
+        /// visitor rule in `Linter` uses (`self.hit(fault, node.span)`).
+        fn hit(&mut self, fault_id: u8, span: (usize, usize)) {
+            self.findings.push(Finding {
+                fault_id,
+                start: span.0 as u32,
+            });
+        }
+
+        /// A fault anchored on a token instead of on the node that contains it.
+        fn hit_at(&mut self, fault_id: u8, start: usize) {
+            self.findings.push(Finding {
+                fault_id,
+                start: start as u32,
+            });
+        }
+
+        /// The first `token` in the gap between two nodes — `Linter::token_between`.
+        fn token_between(&self, from: usize, to: usize, token: &str) -> Option<usize> {
+            let from = from.min(self.source.len());
+            let to = to.min(self.source.len()).max(from);
+            self.source
+                .get(from..to)?
+                .find(token)
+                .map(|found| found + from)
+        }
+
+        /// The first `token` at or after `from` — `Linter::token_after`.
+        fn token_after(&self, from: usize, token: &str) -> Option<usize> {
+            let from = from.min(self.source.len());
+            self.source
+                .get(from..)?
+                .find(token)
+                .map(|found| found + from)
+        }
+
+        /// Order and de-duplicate exactly as `lint_with_imports` does, so the two
+        /// arms' sequences are comparable element by element.
+        fn finish(&mut self) {
+            self.findings
+                .sort_unstable_by_key(|finding| (finding.start, finding.fault_id));
+            self.findings
+                .dedup_by_key(|finding| (finding.start, finding.fault_id));
+        }
+
+        /// The program-level half of `Linter::visit_program`: the shared-module
+        /// flag, then the misplaced-import scan over `Program::body`.
+        fn program(&mut self, tree: &SyntaxTree) {
+            self.in_shared_module = tree
+                .directives()
+                .any(|directive| directive.value().as_deref() == Some("use shared"));
+            let body: Vec<Item> = tree.body().collect();
+            self.misplaced_imports(body);
+        }
+
+        /// `handleImportDeclaration`'s first loop: an import after a non-import
+        /// statement (`Linter::misplaced_imports`).
+        fn misplaced_imports(&mut self, statements: Vec<Item>) {
+            let mut seen_other = false;
+            for statement in statements {
+                if statement.kind() == ItemKind::Import {
+                    if seen_other {
+                        self.hit(78, statement.span());
+                    }
+                } else {
+                    seen_other = true;
+                }
+            }
+        }
+
+        /// `handleFunctionDeclaration`: `!isSourceFile(parent) && !isModuleBlock(parent)`.
+        ///
+        /// The reference answers from its explicit container stack. Here the
+        /// nearest enclosing *statement-list* container decides: a block is
+        /// either a plain block or a namespace body (oxc's `ModuleBlock`), a
+        /// function-like container is oxc's `FunctionBody`, and a namespace
+        /// container is a module block too. Contexts oxc does not push (an `if`
+        /// without braces) are looked through, which is why this walks the frame
+        /// list rather than asking `nearest_container()`.
+        fn function_at_top_level(&self, stack: &WalkStack<'_>) -> bool {
+            enum List {
+                Block,
+                FunctionBody,
+                ModuleBlock,
+            }
+            let mut last_container: Option<ContainerKind> = None;
+            let mut list: Option<List> = None;
+            for frame in stack.frames() {
+                let Some(container) = frame.container() else {
+                    continue;
+                };
+                match container {
+                    ContainerKind::Block => {
+                        list = Some(if last_container == Some(ContainerKind::Namespace) {
+                            List::ModuleBlock
+                        } else {
+                            List::Block
+                        });
+                    }
+                    ContainerKind::Namespace => list = Some(List::ModuleBlock),
+                    ContainerKind::Program => list = None,
+                    c if c.is_function_like() => list = Some(List::FunctionBody),
+                    _ => {}
+                }
+                last_container = Some(container);
+            }
+            matches!(list, None | Some(List::ModuleBlock))
+        }
+
+        fn in_interface(&self, stack: &WalkStack<'_>) -> bool {
+            stack
+                .frames()
+                .iter()
+                .any(|frame| frame.container() == Some(ContainerKind::Interface))
+        }
+
+        /// The nearest class-like container's item kind, so a member rule can tell
+        /// a class body from an interface body.
+        fn enclosing_class_kind(&self, stack: &WalkStack<'_>) -> Option<ItemKind> {
+            for frame in stack.frames().iter().rev() {
+                if frame.container().is_some_and(ContainerKind::is_class_like) {
+                    return frame.node().item().map(|item| item.kind());
+                }
+            }
+            None
+        }
+
+        /// `hasSendableDecorator` on the enclosing class — the `@Sendable` guard
+        /// `handleDefiniteAssignmentAssertion` reads.
+        fn enclosing_class_is_sendable(&self, stack: &WalkStack<'_>) -> bool {
+            for frame in stack.frames().iter().rev() {
+                if frame.container().is_some_and(ContainerKind::is_class_like) {
+                    return frame.node().item().is_some_and(|item| {
+                        item.decorators()
+                            .any(|decorator| decorator.name().as_deref() == Some("Sendable"))
+                    });
+                }
+            }
+            false
+        }
+
+        /// `class {}` (expression position) versus `class A {}` (declaration).
+        ///
+        /// Both spellings are the same facade `Item` (`ItemKind::Class`); the
+        /// expression is the one the facade also classifies as an atom, which is
+        /// the walker's `CLASS` node and `atom_of_node`'s `ClassExpression`. No
+        /// string or fixture name takes part.
+        fn class_is_expression(&self, node: &WalkNode, stack: &WalkStack<'_>) -> bool {
+            node.atom().and_then(|atom| atom.kind()) == Some(AtomKind::ClassExpression)
+                && !self.class_expression_is_statement_payload(node, stack)
+        }
+
+        /// `class { … }` **at statement position** is a *declaration* in TypeScript: the parser
+        /// takes the declaration branch at the `class` keyword (`parse_class_statement` →
+        /// `parse_class_declaration`,
+        /// `oxc_parser-0.75.1/src/js/class.rs:20-35`), and `parse_class` leaves `id` empty with
+        /// **no error** when no binding identifier follows (`:77-81`). This grammar has no
+        /// nameless class-declaration rule, so the same bytes arrive here as an expression
+        /// statement whose whole payload is a class expression; the typed arm must read them the
+        /// way the `oxc` arm parsed them — as a declaration, i.e. no `10605050`
+        /// (`fixtures/struct-unnamed` is exactly this shape: `parser_view` blanks the decorators
+        /// and rewrites `struct` to `class `, leaving `class  { … }`, and `oxc` parses it as a
+        /// nameless declaration while this arm would otherwise call it a class expression).
+        fn class_expression_is_statement_payload(
+            &self,
+            node: &WalkNode,
+            stack: &WalkStack<'_>,
+        ) -> bool {
+            let Some(item) = stack
+                .frames()
+                .iter()
+                .rev()
+                .find_map(|frame| frame.node().item())
+            else {
+                return false;
+            };
+            let Some(StatementShape::Expression(statement)) = item.statement_shape() else {
+                return false;
+            };
+            statement
+                .expression()
+                .is_some_and(|expression| expression.span() == node.content_span())
+        }
+
+        /// The nearest class-like container is a class *declaration* — the guard
+        /// `handleClassStaticBlockDeclaration` reads (`class_likes.last() ==
+        /// ClassLike::Declaration`).
+        ///
+        /// The pushed stack already holds that answer: `enter_class_like` records
+        /// `ClassLike::Expression` / `Declaration` for exactly the spelling
+        /// [`class_is_expression`] decided, so re-deriving it from the ancestor nodes here
+        /// would have to skip the class frame itself and could only disagree with the value
+        /// that was pushed. `Interface` is a declaration for this question.
+        fn enclosing_class_is_declaration(&self, _stack: &WalkStack<'_>) -> bool {
+            self.class_likes
+                .last()
+                .is_some_and(|kind| *kind != ClassLike::Expression)
+        }
+
+        /// `TypeScriptLinter2.reportThisKeywordsInScope`, asked per `this` token.
+        ///
+        /// The reference collects a function body, a static method's body and a
+        /// static block's body, stopping at a nested function / class / module;
+        /// arrows are transparent (its `ThisCollector` has no arrow override).
+        /// On the event stack that is: the nearest function-like, class-like,
+        /// namespace or static-block ancestor owns the `this`; `in_body` says the
+        /// token sits under that owner's body block and not under its parameter
+        /// list; a class-like ancestor turns a function *expression* off
+        /// (`hasValidContext`) but not a function *declaration* (whose handler
+        /// reports unconditionally).
+        fn this_is_reported(&self, stack: &WalkStack<'_>) -> bool {
+            let in_class = stack
+                .frames()
+                .iter()
+                .any(|frame| frame.container().is_some_and(ContainerKind::is_class_like));
+            let mut saw_arrow = false;
+            let mut in_body = false;
+            for frame in stack.frames().iter().rev() {
+                let Some(container) = frame.container() else {
+                    continue;
+                };
+                match container {
+                    ContainerKind::Arrow => saw_arrow = true,
+                    ContainerKind::Block => in_body = true,
+                    ContainerKind::Function => {
+                        let is_declaration = frame
+                            .node()
+                            .item()
+                            .is_some_and(|item| item.kind() == ItemKind::Function);
+                        return if is_declaration {
+                            in_body
+                        } else {
+                            in_body && !in_class
+                        };
+                    }
+                    ContainerKind::Method
+                    | ContainerKind::Constructor
+                    | ContainerKind::Getter
+                    | ContainerKind::Setter => {
+                        let is_static = frame
+                            .node()
+                            .member()
+                            .is_some_and(|member| member.is_static());
+                        return in_body && is_static;
+                    }
+                    ContainerKind::StaticBlock => {
+                        return in_body && self.enclosing_class_is_declaration(stack)
+                    }
+                    ContainerKind::Program => return saw_arrow,
+                    c if c.is_class_like() => return false,
+                    _ => {}
+                }
+            }
+            saw_arrow
+        }
+
+        /// `handleParameter`: a destructuring binding (`10605091`) and a
+        /// `public`/`private`/`protected`/`readonly` modifier (`10605025`).
+        fn parameters(&mut self, parameters: Parameters) {
+            for parameter in parameters {
+                if let Some(binding) = parameter.binding() {
+                    if is_destructuring(&binding) {
+                        self.hit(8, parameter.span());
+                    }
+                }
+                if parameter.accessibility().is_some() || parameter.is_readonly() {
+                    self.hit(59, parameter.span());
+                }
+            }
+        }
+
+        // ── items ────────────────────────────────────────────────────────────
+
+        fn enter_item(&mut self, item: &Item, node: &WalkNode, stack: &WalkStack<'_>) {
+            match item.kind() {
+                ItemKind::Import => {
+                    if self.in_shared_module && item.is_side_effect_import() {
+                        self.hit(89, item.span());
+                    }
+                    if item.import_equals().is_some() {
+                        self.hit(57, item.span());
+                    }
+                }
+                ItemKind::Export => {
+                    if item.export_assignment().is_some() {
+                        self.hit(56, item.span());
+                    }
+                    if item.export_as_namespace().is_some() {
+                        self.hit(63, item.span());
+                    }
+                }
+                ItemKind::Class | ItemKind::Component | ItemKind::Struct => {
+                    self.enter_class_like(item, node, stack);
+                }
+                ItemKind::Interface => self.class_likes.push(ClassLike::Interface),
+                ItemKind::Function | ItemKind::ArktsFunction => {
+                    if item.is_generator() {
+                        self.hit(45, item.span());
+                    }
+                    if !self.function_at_top_level(stack) {
+                        self.hit(39, item.span());
+                    }
+                    self.parameters(item.parameters());
+                }
+                ItemKind::VariableDeclaration
+                | ItemKind::LexicalDeclaration
+                | ItemKind::UsingDeclaration => {
+                    if item.variable_kind() == Some(VarKind::Var) {
+                        self.hit(28, item.span());
+                    }
+                    for declarator in item.declarators() {
+                        if let Some(binding) = declarator.binding() {
+                            if is_destructuring(&binding) {
+                                self.hit(27, declarator.span());
+                            }
+                        }
+                    }
+                }
+                ItemKind::Namespace => self.enter_namespace(item),
+                ItemKind::AmbientDeclaration => self.enter_ambient(item),
+                ItemKind::Statement => {
+                    if let Some(shape) = item.statement_shape() {
+                        match shape {
+                            StatementShape::With(_) => self.hit(14, item.span()),
+                            StatementShape::ForIn(statement) => {
+                                self.enter_for_in(&statement, item);
+                            }
+                            // `handleCatchClause` (`typescript.js:163908`): a typed catch
+                            // parameter, anchored on the parameter name
+                            // (`getCatchWithUnsupportedTypeHighlightRange`, `:160093`).
+                            StatementShape::Try(statement) => {
+                                if let Some(handler) = statement.handler() {
+                                    if handler.parameter_type().is_some() {
+                                        if let Some((start, _)) = handler.parameter_span() {
+                                            self.hit_at(29, start);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        /// `handleClassDeclaration`: the second static block (`10605016`), the
+        /// class-expression row (`10605050`) and the `class_likes` push.
+        fn enter_class_like(&mut self, item: &Item, node: &WalkNode, stack: &WalkStack<'_>) {
+            let is_expression = self.class_is_expression(node, stack);
+            if is_expression {
+                self.hit(25, item.span());
+            }
+            self.class_likes.push(if is_expression {
+                ClassLike::Expression
+            } else {
+                ClassLike::Declaration
+            });
+            let mut seen_static_block = false;
+            for member in item.members() {
+                if member.class_element_kind() == ClassElementKind::StaticBlock {
+                    if seen_static_block {
+                        self.hit(52, member.span());
+                    } else {
+                        seen_static_block = true;
+                    }
+                }
+            }
+        }
+
+        /// `handleModuleDeclaration`: the namespace body's allowed statements
+        /// (`10605116`) and its own misplaced-import scan.
+        fn enter_namespace(&mut self, item: &Item) {
+            let body: Vec<Item> = item.block_items().collect();
+            for statement in &body {
+                if !is_allowed_in_namespace(statement) {
+                    self.hit(44, statement.span());
+                }
+            }
+            self.misplaced_imports(body);
+        }
+
+        /// `declare module "m" {}` (`10605128`) and its `"*"` name (`10605129`).
+        ///
+        /// The facade writes the ambient wrapper and the module declaration as two
+        /// items where oxc has one node with `declare: true`; the wrapper's span is
+        /// the anchor both rows print, so the rules fire on the wrapper and the
+        /// inner namespace item keeps the body rules.
+        fn enter_ambient(&mut self, item: &Item) {
+            let Some(inner) = item.declaration() else {
+                return;
+            };
+            if inner.namespace_kind() != Some(NamespaceKind::Module) {
+                return;
+            }
+            self.hit(61, item.span());
+            if inner.namespace_name_is_string() {
+                if let Some(name) = inner.name() {
+                    if name.contains('*') {
+                        self.hit(62, item.span());
+                    }
+                }
+            }
+        }
+
+        /// `handleForInStatement`: the destructuring head (`10605069`) and the
+        /// `in` anchor (`10605080`). The reference only visits `for … in`
+        /// (`ForOfStatement` has its own visitor, not overridden).
+        fn enter_for_in(&mut self, statement: &ForInStatement, item: &Item) {
+            if statement.kind() != Some(ForInOf::In) {
+                return;
+            }
+            let Some(target) = statement.target() else {
+                return;
+            };
+            let (destructuring, left) = match &target {
+                ForInTarget::Binding {
+                    name,
+                    name_span,
+                    declaration_span,
+                    ..
+                } => (name.is_none(), declaration_span.or(*name_span)),
+                ForInTarget::Expression(expression) => (
+                    matches!(
+                        expression.tree().atom().and_then(|atom| atom.kind()),
+                        Some(AtomKind::Array) | Some(AtomKind::Object)
+                    ),
+                    Some(expression.span()),
+                ),
+            };
+            let Some(iterable) = statement.iterable() else {
+                return;
+            };
+            let at = match &left {
+                Some(left) => self
+                    .token_between(left.1, iterable.span().0, "in")
+                    .unwrap_or(item.span().0),
+                // A destructuring binding answers no declaration range
+                // (`ForInTarget::Binding { name: None, name_span: None,
+                // declaration_span: None }`), so the keyword is read from the
+                // iterable backwards instead of from the head's last byte.
+                None => self
+                    .source
+                    .get(..iterable.span().0)
+                    .and_then(|prefix| prefix.rfind("in"))
+                    .unwrap_or(item.span().0),
+            };
+            if let Some(left) = left {
+                if destructuring {
+                    self.hit(26, left);
+                }
+            }
+            self.hit_at(18, at);
+        }
+
+        // ── members ──────────────────────────────────────────────────────────
+
+        fn enter_member(&mut self, member: &Member, node: &WalkNode, stack: &WalkStack<'_>) {
+            let start = node.span().0;
+            let kind = member.class_element_kind();
+            let joined = kind == ClassElementKind::CallSignature
+                && self.last_member_end.is_some_and(|end| {
+                    end <= start
+                        && self
+                            .source
+                            .get(end..start)
+                            .is_some_and(|gap| gap.trim().is_empty())
+                });
+            self.last_member_end = Some(node.content_span().1);
+            match kind {
+                ClassElementKind::CallSignature if !joined => self.hit(36, member.span()),
+                ClassElementKind::IndexSignature => self.hit(13, member.span()),
+                ClassElementKind::ConstructSignature => {
+                    if self.in_interface(stack) {
+                        self.hit(34, member.span());
+                    } else {
+                        self.hit(33, member.span());
+                    }
+                }
+                ClassElementKind::Method
+                | ClassElementKind::Constructor
+                | ClassElementKind::Getter
+                | ClassElementKind::Setter
+                    if member.is_generator() =>
+                {
+                    self.hit(45, member.span());
+                }
+                _ => {}
+            }
+            if matches!(
+                kind,
+                ClassElementKind::Method
+                    | ClassElementKind::Constructor
+                    | ClassElementKind::Getter
+                    | ClassElementKind::Setter
+                    | ClassElementKind::CallSignature
+                    | ClassElementKind::ConstructSignature
+            ) {
+                self.parameters(member.parameters());
+            }
+            if member.is_private() {
+                if let Some((start, _)) = member.name_span() {
+                    self.hit_at(38, start);
+                }
+            }
+            if member.is_definite()
+                && matches!(
+                    self.enclosing_class_kind(stack),
+                    Some(ItemKind::Class | ItemKind::Component | ItemKind::Struct)
+                )
+                && !self.enclosing_class_is_sendable(stack)
+            {
+                self.hit(65, member.span());
+            }
+        }
+
+        // ── types ────────────────────────────────────────────────────────────
+
+        fn enter_type(&mut self, ty: &Ty) {
+            match ty.form() {
+                TyForm::Predefined => match ty.name().as_deref() {
+                    Some("any") => self.hit(0, ty.span()),
+                    Some("unknown") => self.hit(17, ty.span()),
+                    Some("symbol") => self.hit(1, ty.span()),
+                    _ => {}
+                },
+                TyForm::This => self.hit(53, ty.span()),
+                TyForm::TypeQuery => self.hit(6, ty.span()),
+                TyForm::TypePredicate => self.hit(7, ty.span()),
+                TyForm::Constructor => self.hit(35, ty.span()),
+                TyForm::Mapped => self.hit(41, ty.span()),
+                TyForm::Object => self.hit(22, ty.span()),
+                _ => {}
+            }
+            for tail in ty.tails() {
+                match tail.kind() {
+                    TyTailKind::Lookup => self.hit(16, ty.span()),
+                    TyTailKind::Intersection => self.hit(21, ty.span()),
+                    TyTailKind::Conditional => self.hit(40, ty.span()),
+                    _ => {}
+                }
+            }
+        }
+
+        // ── expressions ──────────────────────────────────────────────────────
+
+        fn enter_expression(&mut self, node: &WalkNode, stack: &WalkStack<'_>) {
+            if let Some(expression) = node.expr() {
+                self.enter_expr(&expression);
+            }
+            if let Some(atom) = node.atom() {
+                self.enter_atom(&atom, stack);
+            }
+        }
+
+        fn enter_expr(&mut self, expression: &Expr) {
+            let tree = expression.tree();
+            match &tree {
+                ExprTree::Binary(binary) => {
+                    if binary.operator() == BinaryOp::In {
+                        let at = self
+                            .token_between(binary.left().span().1, binary.right().span().0, "in")
+                            .unwrap_or(tree.span().0);
+                        self.hit_at(19, at);
+                    }
+                }
+                ExprTree::Assign(assignment) => {
+                    let target = assignment.left().atom().and_then(|atom| atom.kind());
+                    if matches!(target, Some(AtomKind::Array) | Some(AtomKind::Object)) {
+                        self.hit(26, tree.span());
+                    }
+                }
+                ExprTree::Prefix(prefix) => match prefix.operator() {
+                    PrefixOp::Delete => self.hit(30, tree.span()),
+                    PrefixOp::Yield | PrefixOp::YieldStar => self.hit(9, tree.span()),
+                    PrefixOp::TypeAssertion => {
+                        let is_const = prefix
+                            .type_assertion_span()
+                            .and_then(|span| self.source.get(span.0..span.1))
+                            .is_some_and(|text| text.trim() == "const");
+                        self.hit(if is_const { 72 } else { 37 }, tree.span());
+                    }
+                    _ => {}
+                },
+                ExprTree::Cast(cast)
+                    if cast.operator() == CastOp::As
+                        && cast.cast_type().is_some_and(|ty| ty.text() == "const") =>
+                {
+                    let at = self
+                        .token_after(cast.operand().span().1, "as")
+                        .unwrap_or(tree.span().0);
+                    self.hit_at(72, at);
+                }
+                _ => {}
+            }
+            for tail in expression.tails() {
+                if tail.is_private_name() {
+                    if let Some(name) = tail.member_name() {
+                        let end = tail.node().end();
+                        self.hit_at(38, end.saturating_sub(name.len()));
+                    }
+                }
+            }
+        }
+
+        fn enter_atom(&mut self, atom: &Atom, stack: &WalkStack<'_>) {
+            match atom.kind() {
+                Some(AtomKind::ArrowFunction) => {
+                    if let Some(parts) = atom.arrow_parts() {
+                        for parameter in parts.params() {
+                            if let Some(binding) = parameter.binding() {
+                                if is_destructuring(&binding) {
+                                    self.hit(8, parameter.span());
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(AtomKind::FunctionExpression) | Some(AtomKind::GeneratorFunction) => {
+                    self.hit(20, atom.span());
+                    if atom
+                        .function_parts()
+                        .is_some_and(|parts| parts.is_generator())
+                    {
+                        self.hit(45, atom.span());
+                    }
+                }
+                Some(AtomKind::MetaProperty) => {
+                    if atom.meta_property_text().as_deref() == Some("new.target") {
+                        self.hit(64, atom.span());
+                    }
+                }
+                Some(AtomKind::ImportExpression) => self.import_call(atom),
+                Some(AtomKind::Yield) => self.hit(9, atom.span()),
+                Some(AtomKind::Parenthesized) if atom.parenthesized_sequence().is_some() => {
+                    let Some(sequence) = atom.parenthesized_sequence() else {
+                        return;
+                    };
+                    self.hit(23, sequence.span());
+                }
+                Some(AtomKind::This) if self.this_is_reported(stack) => {
+                    self.hit(46, atom.span());
+                }
+                _ => {}
+            }
+        }
+
+        /// `handleImportCall`: `import("m", { assert: … })` (`10605143`).
+        fn import_call(&mut self, atom: &Atom) {
+            let Some(parts) = atom.import_parts() else {
+                return;
+            };
+            let arguments = parts.arguments();
+            let Some(Argument::Expression(options)) = arguments.get(1) else {
+                return;
+            };
+            let Some(options_atom) = options.tree().atom() else {
+                return;
+            };
+            if options_atom.kind() != Some(AtomKind::Object) {
+                return;
+            }
+            for entry in options_atom.object_entries() {
+                if entry.key_text().as_deref() == Some("assert") {
+                    self.hit(73, entry.span());
+                    return;
+                }
+            }
+        }
+    }
+
+    impl<'s> WalkVisitor for TypedLinter<'s> {
+        fn enter(&mut self, node: &WalkNode, stack: &WalkStack<'_>) {
+            match node.class() {
+                WalkClass::Declaration | WalkClass::Statement => {
+                    if let Some(item) = node.item() {
+                        self.enter_item(&item, node, stack);
+                    }
+                }
+                WalkClass::ClassMember => {
+                    if let Some(member) = node.member() {
+                        self.enter_member(&member, node, stack);
+                    }
+                }
+                WalkClass::Expression => self.enter_expression(node, stack),
+                WalkClass::Type => {
+                    if let Some(ty) = node.ty() {
+                        self.enter_type(&ty);
+                    }
+                }
+                WalkClass::Program
+                | WalkClass::Pattern
+                | WalkClass::Parameter
+                | WalkClass::Other => {}
+            }
+        }
+
+        fn exit(&mut self, node: &WalkNode, _stack: &WalkStack<'_>) {
+            if let Some(item) = node.item() {
+                if matches!(
+                    item.kind(),
+                    ItemKind::Class | ItemKind::Component | ItemKind::Struct | ItemKind::Interface
+                ) {
+                    self.class_likes.pop();
+                }
+            }
+        }
+    }
+
+    /// `isArrayBindingPattern(name) || isObjectBindingPattern(name)`.
+    fn is_destructuring(binding: &BindingPattern) -> bool {
+        matches!(
+            binding.kind(),
+            BindingKind::Object(_) | BindingKind::Array(_)
+        )
+    }
+
+    /// `is_allowed_in_namespace` (`handleModuleDeclaration`): the reference's
+    /// `switch` over the statements a namespace body may hold.
+    fn is_allowed_in_namespace(statement: &Item) -> bool {
+        matches!(
+            statement.kind(),
+            ItemKind::LexicalDeclaration
+                | ItemKind::VariableDeclaration
+                | ItemKind::UsingDeclaration
+                | ItemKind::Function
+                | ItemKind::ArktsFunction
+                | ItemKind::Class
+                | ItemKind::Component
+                | ItemKind::Struct
+                | ItemKind::Interface
+                | ItemKind::TypeAlias
+                | ItemKind::Enum
+                | ItemKind::Export
+                | ItemKind::Namespace
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5435,8 +4619,8 @@ mod tests {
         codes
     }
 
-    fn codes_in(source: &str, source_type: SourceType) -> Vec<String> {
-        let mut codes: Vec<String> = lint_with(source, source_type)
+    fn codes_in(source: &str, language: SourceLanguage) -> Vec<String> {
+        let mut codes: Vec<String> = lint_with(source, language)
             .into_iter()
             .map(|diagnostic| diagnostic.code)
             .collect();
@@ -5445,8 +4629,8 @@ mod tests {
     }
 
     /// A TypeScript *script*: `with` and other sloppy-mode syntax only parse there.
-    fn ts_script() -> SourceType {
-        SourceType::cjs().with_typescript(true)
+    fn ts_script() -> SourceLanguage {
+        SourceLanguage::Script
     }
 
     /// The row a `cook_book_ref` names, provided the semantic-lite pass has wired it.
@@ -5470,7 +4654,7 @@ mod tests {
             assert!(
                 !SEMANTIC_LITE_RULES
                     .iter()
-                    .any(|(wired, _fault)| *wired == cook_book_ref),
+                    .any(|rule| rule.cook_book_ref == cook_book_ref),
                 "{cook_book_ref} must stay unwired"
             );
         }
@@ -5885,15 +5069,26 @@ mod tests {
             .map(|rule| (rule.cook_book_ref, rule.fault_id))
             .collect();
         wired.sort_unstable();
+        let declared: Vec<(u16, u8)> = SEMANTIC_LITE_RULES
+            .iter()
+            .map(|rule| (rule.cook_book_ref, rule.fault_id))
+            .collect();
         assert_eq!(
-            wired, SEMANTIC_LITE_RULES,
+            wired, declared,
             "the wired rows and SEMANTIC_LITE_RULES must name the same (code, fault) pairs"
         );
-        for (cook_book_ref, fault_id) in SEMANTIC_LITE_RULES {
+        for rule in SEMANTIC_LITE_RULES {
             let row = RULES
                 .iter()
-                .find(|rule| rule.cook_book_ref == cook_book_ref && rule.fault_id == fault_id)
-                .unwrap_or_else(|| panic!("{cook_book_ref} has no row for fault {fault_id}"));
+                .find(|row| {
+                    row.cook_book_ref == rule.cook_book_ref && row.fault_id == rule.fault_id
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} has no row for fault {}",
+                        rule.cook_book_ref, rule.fault_id
+                    )
+                });
             assert!(
                 matches!(row.criterion, Criterion::Semantic(_)),
                 "{} was already produced by the syntax pass",
@@ -6032,7 +5227,7 @@ mod tests {
         // JSX only reaches the AST through a `tsx` view; `.ets` files never parse it.
         assert_eq!(codes("let e = 1;"), Vec::<String>::new());
         assert_eq!(
-            codes_in("let e = <div a=\"1\" />;", SourceType::tsx()),
+            codes_in("let e = <div a=\"1\" />;", SourceLanguage::Tsx),
             ["10605054"]
         );
     }
@@ -6524,7 +5719,7 @@ mod tests {
         }
         // The script-only and tsx views are separate parses.
         produced.extend(codes_in("with (o) {}", ts_script()));
-        produced.extend(codes_in("let e = <div />;", SourceType::tsx()));
+        produced.extend(codes_in("let e = <div />;", SourceLanguage::Tsx));
         let missing: Vec<String> = implemented_rules()
             .map(Rule::code)
             .filter(|code| !produced.contains(code))
@@ -7134,5 +6329,3993 @@ mod tests {
         }
         assert_eq!(env_type_faults(env).len(), 1);
         assert_eq!(sync_monitor_path_faults(monitor).len(), 1);
+    }
+}
+
+// ═══════════════════ C12 · the oxc / typed dual-arm gate ═══════════════════
+//
+// Every source below is run through both arms: the retained `oxc` `Linter` and
+// the typed `syntax_arm`. `compare_diagnostics` (C0, `query::walk`) compares the
+// two diagnostic sequences field by field — severity, code, byte offset, line,
+// column, message — and order-sensitively; a parse failure or a recovery region
+// is carried on the arm and never read as "no violation".
+//
+// The comparable set is mechanical: every row `implemented()` and not
+// `semantic_lite()` — the syntax rows. The 29 semantic-lite rows (C13) and the
+// two UI judges (`UiSyntaxJudge` / `ui_syntax_faults`) are out of this batch on
+// purpose.
+#[cfg(all(test, feature = "syntax"))]
+mod typed_arm_gate {
+    use super::*;
+    use crate::syntax::query::walk::{
+        compare_diagnostics, ArmOutcome, Diagnostic as WalkDiagnostic, DiagnosticSeverity,
+    };
+    use std::collections::{BTreeMap, HashSet};
+
+    /// One corpus entry: the source and the view it is parsed with.
+    struct Case {
+        source: &'static str,
+        language: SourceLanguage,
+    }
+
+    const fn case(source: &'static str) -> Case {
+        Case {
+            source,
+            language: SourceLanguage::Ets,
+        }
+    }
+
+    /// Every source the syntax rows of `Linter` are exercised on, taken from the
+    /// unit tests above (one arm-agnostic question each), plus the two views the
+    /// tests need (`tsx` for JSX, `cjs` for `with`).
+    const CASES: &[Case] = &[
+        case("let a: any;\nlet b: unknown;\n"),
+        case("let s: symbol;"),
+        case("class A { #x = 1; }"),
+        case("class A { #m() {} }"),
+        case("let f: { (): void };"),
+        case("interface I { [k: string]: number }"),
+        case("class A { [k: string]: number }"),
+        case("type T = A & B;"),
+        case("type T = A | B;"),
+        case("class A { m(): this { return this; } }"),
+        case("type T<U> = U extends string ? 1 : 2;"),
+        case("type T = A[B];"),
+        case("type T = typeof o;"),
+        case("const t = typeof o;"),
+        case("type T = { a: number };"),
+        case("let e = 1;"),
+        case("let o: any; delete o.x;"),
+        case("let o = {}; if (\"a\" in o) {}"),
+        case("function f(x: unknown): x is string { return true; }"),
+        case("type T = new () => void;"),
+        case("import x = require(\"y\");"),
+        case("export as namespace Foo;"),
+        case("export = 1;"),
+        case("declare module \"m\" {}"),
+        case("declare module \"a*b\" {}"),
+        case("declare module \"ab\" {}"),
+        case("declare namespace N {}"),
+        case("var a = 1;"),
+        case("let a = 1; const b = 2;"),
+        case("class A { static {} static {} }"),
+        case("class A { static {} }"),
+        case("class A { constructor(public x: number) {} }"),
+        case("class A { constructor(readonly x: number) {} }"),
+        case("class A { constructor(x: number) {} }"),
+        case("const f = function () { return 1; };"),
+        case("const C = class {};"),
+        case("let y: any; let x = <number>y;"),
+        case("let y: any; let x = <const>y;"),
+        case("let a = 1; let b = 2; [a, b] = [b, a];"),
+        case("let a = 1; a = 2;"),
+        case("let a = (1, 2);"),
+        case("for (let i = 0, j = 1; i < 2; i++, j++) {}"),
+        case("for (const k in o) {}"),
+        case("let { a } = o;"),
+        case("let [a] = o;"),
+        case("let a = o;"),
+        case("function f({ a }: { a: number }) {}"),
+        case("function f(a: number) {}"),
+        case("function outer() { function inner() {} }"),
+        case("function f() {}"),
+        case("namespace N { function f() {} }"),
+        case("namespace N { let x = 1; }"),
+        case("namespace N { if (true) {} }"),
+        case("namespace N { import \"m\"; }"),
+        case("function f() { return this; }"),
+        case("function f() { return [this, this]; }"),
+        case("class A { static m() { return this; } }"),
+        case("class A { m() { const g = function () { return this; }; return g; } }"),
+        case("class A { m() { const g = () => this; return g; } }"),
+        case("const g = () => this;"),
+        case("class A { f = () => this; }"),
+        case("function* g() { yield 1; }"),
+        case("function* g() { yield* h(); }"),
+        case("class A { *m() {} }"),
+        case("import \"mod\";"),
+        case("import x from \"mod\";"),
+        case("import * as m from \"mod\";"),
+        case("import d from \"mod\";"),
+        case("let a = 1; import * as m from \"mod\";"),
+        case("import * as m from \"mod\"; let a = 1;"),
+        case("let a = 1; import \"mod\";"),
+        case("\"use shared\";\nimport \"m\";\n"),
+        case("import \"m\";\n"),
+        case("\"use shared\";\nimport x from \"m\";\n"),
+        case("let a = 1;\n\"use shared\";\nimport \"m\";\n"),
+        case("function f() { new.target; }"),
+        case("class A { x!: number; }"),
+        case("class A { x: number; }"),
+        case("@Sendable\nclass S { ready!: number; }"),
+        case("function f() { let v!: number; return v; }"),
+        case("let x = { a: 1 } as const;"),
+        case("let y: any; let x = y as number;"),
+        case("const p = import(\"m\", { assert: { type: \"json\" } });"),
+        case("const p = import(\"m\");"),
+        case("interface I { m(x: string): void }"),
+        case("interface I { (x: string): void }"),
+        case("class A { m(x: string) {} }"),
+        case("let f: (a: string) => number;"),
+        case("for (const k in o) {}"),
+        // The six closed gaps (C12/C13 + grammar batch), now ordinary corpus rows.
+        case("let f: { new (): void };"),
+        case("let f: { new (x: number): void };"),
+        case("interface I { new (): void }"),
+        case("interface I { new (): void; m(): void }"),
+        case("type T = { [K in \"a\"]: number };"),
+        case("type T = { readonly [K in \"a\"]?: number };"),
+        case("type T = { [K in \"a\" as \"b\"]: number };"),
+        case("try {} catch (e: any) {}"),
+        case("try {} catch (e) {}"),
+        case("// @ts-ignore\nlet a = 1;"),
+        case("/* @ts-nocheck */\nlet a = 1;"),
+        case("// @ts-expect-error\nlet a = 1;"),
+        case("export function* g() { yield 1; }"),
+        case("export default class A { static {} static {} }"),
+        case("namespace N { export function f() {} }"),
+        Case {
+            source: "with (o) {}",
+            language: SourceLanguage::Script,
+        },
+    ];
+
+    /// The rows the typed arm cannot judge yet, each with the facade fact it
+    /// needs. The gate asserts the gap case's exact difference, so a gap that
+    /// closes (or widens) turns into a red test instead of a silent drift.
+    ///
+    /// The C12/C13 + grammar batch closed six of the seven: `10605015` /
+    /// `10605027` by the `object_type` member order (`construct_signature` before
+    /// `property_signature`, TypeScript `parseTypeMember`,
+    /// `typescript.js:34480`), `10605083` by the `mapped_type` rule
+    /// (`:34760` + `isStartOfMappedType` `:34532`), `10605079` by
+    /// `CatchClause::parameter_span`, `10605146` by `SyntaxTree::comments` +
+    /// the typed `error_suppression`. Only JSX remains: the typed grammar has no
+    /// `_jsx_element` alternative, so the tsx view does not parse at all.
+    const GAPS: [(&str, &str); 1] = [(
+        "10605054",
+        "JSX: `primary_expression` has no `_jsx_element` alternative, so the typed grammar cannot parse the tsx view at all; `AtomKind` has no JSX variant either.",
+    )];
+
+    /// (source, language, codes only the oxc arm produces, codes only the typed
+    /// arm produces) — asserted exactly, so the recorded gap cannot decay.
+    const GAP_CASES: &[(&str, SourceLanguage, &[&str], &[&str])] = &[
+        (
+            "let e = <div a=\"1\" />;",
+            SourceLanguage::Tsx,
+            &["10605054"],
+            &[],
+        ),
+        (
+            "for (const { a } in o) {}",
+            SourceLanguage::Ets,
+            &["10605074"],
+            &[],
+        ),
+    ];
+
+    /// The syntax rows: implemented, and not judged by the semantic-lite pass.
+    fn rows() -> impl Iterator<Item = &'static Rule> {
+        RULES
+            .iter()
+            .filter(|rule| rule.implemented() && !rule.semantic_lite())
+    }
+
+    fn is_gap(code: &str) -> bool {
+        GAPS.iter().any(|(gap, _)| *gap == code)
+    }
+
+    fn severity(level: Level) -> DiagnosticSeverity {
+        match level {
+            Level::Error => DiagnosticSeverity::Error,
+            Level::Warning => DiagnosticSeverity::Warning,
+        }
+    }
+
+    /// One arm's diagnostics in the C0 frame. `recovery_regions` is the count the
+    /// arm reported (the oxc parser always answers a tree, so its count is 0).
+    fn arm(source: &str, findings: &[Finding], recovery_regions: usize) -> ArmOutcome {
+        let mut diagnostics = Vec::new();
+        for finding in findings {
+            let Some(rule) = rule_for_fault(finding.fault_id) else {
+                continue;
+            };
+            if !rule.implemented() || rule.semantic_lite() {
+                continue;
+            }
+            let code = rule.code();
+            if is_gap(&code) {
+                continue;
+            }
+            diagnostics.push(WalkDiagnostic::at_offset(
+                source,
+                severity(rule.level),
+                code,
+                finding.start as usize,
+                rule.message,
+            ));
+        }
+        if recovery_regions == 0 {
+            ArmOutcome::parsed(diagnostics)
+        } else {
+            ArmOutcome::parsed_with_recovery(recovery_regions, diagnostics)
+        }
+    }
+
+    fn oxc_arm(case: &Case) -> ArmOutcome {
+        let findings = lint_findings(
+            case.source,
+            case.language,
+            &std::collections::HashMap::new(),
+            &DeclarationIndex::default(),
+        );
+        arm(case.source, &findings, 0)
+    }
+
+    fn typed_arm(case: &Case) -> ArmOutcome {
+        match syntax_arm::lint(case.source) {
+            syntax_arm::SyntaxArm {
+                findings: Some(findings),
+                recovery_regions,
+                parse_error: None,
+            } => arm(case.source, &findings, recovery_regions),
+            syntax_arm::SyntaxArm {
+                parse_error: Some(message),
+                ..
+            } => ArmOutcome::parse_failed(message),
+            syntax_arm::SyntaxArm {
+                findings: None,
+                parse_error: None,
+                ..
+            } => unreachable!("a typed arm that did not parse carries its message"),
+        }
+    }
+
+    /// Every comparable code either arm emits, gap codes included — the helper the
+    /// gap and coverage gates read.
+    fn all_codes(source: &str, language: SourceLanguage) -> Vec<String> {
+        let mut codes: Vec<String> = lint_findings(
+            source,
+            language,
+            &std::collections::HashMap::new(),
+            &DeclarationIndex::default(),
+        )
+        .iter()
+        .filter_map(|finding| rule_for_fault(finding.fault_id))
+        .filter(|rule| rule.implemented() && !rule.semantic_lite())
+        .map(|rule| rule.code())
+        .collect();
+        codes.sort();
+        codes
+    }
+
+    /// The main criterion: on the syntax rows the two arms answer the same
+    /// sequence.
+    #[test]
+    fn syntax_rows_are_identical_on_both_arms() {
+        let mut failures: Vec<String> = Vec::new();
+        for case in CASES {
+            let comparison = compare_diagnostics(oxc_arm(case), typed_arm(case));
+            if !comparison.differences.is_empty() || comparison.order_mismatch {
+                failures.push(format!(
+                    "source {:?}\n{}",
+                    case.source,
+                    comparison.summary()
+                ));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} of {} corpus sources differ:\n{}",
+            failures.len(),
+            CASES.len(),
+            failures.join("\n\n")
+        );
+    }
+
+    /// The typed arm parses every non-gap corpus source and needs no S6
+    /// recovery: an unavailable or recovered tree is never "no violation".
+    #[test]
+    fn typed_arm_parses_the_corpus_without_recovery() {
+        let mut failed: Vec<String> = Vec::new();
+        let mut recovered: Vec<String> = Vec::new();
+        for case in CASES {
+            match syntax_arm::lint(case.source) {
+                syntax_arm::SyntaxArm {
+                    findings: Some(_),
+                    recovery_regions,
+                    ..
+                } => {
+                    if recovery_regions != 0 {
+                        recovered
+                            .push(format!("{} regions on {:?}", recovery_regions, case.source));
+                    }
+                }
+                syntax_arm::SyntaxArm { parse_error, .. } => {
+                    failed.push(format!("{:?}: {:?}", case.source, parse_error));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "typed arm could not parse: {failed:?}");
+        assert!(
+            recovered.is_empty(),
+            "typed arm needed recovery regions: {recovered:?}"
+        );
+    }
+
+    /// The recorded gaps are exactly the differences they claim to be: on a gap
+    /// source the two arms' code sets differ by precisely the recorded codes.
+    #[test]
+    fn gap_cases_differ_exactly_as_recorded() {
+        for (source, language, oxc_only, typed_only) in GAP_CASES {
+            let typed_codes: Vec<String> = match syntax_arm::lint(source) {
+                syntax_arm::SyntaxArm {
+                    findings: Some(findings),
+                    ..
+                } => {
+                    let mut codes: Vec<String> = findings
+                        .iter()
+                        .filter_map(|finding| rule_for_fault(finding.fault_id))
+                        .filter(|rule| rule.implemented() && !rule.semantic_lite())
+                        .map(|rule| rule.code())
+                        .collect();
+                    codes.sort();
+                    codes
+                }
+                syntax_arm::SyntaxArm { parse_error, .. } => {
+                    assert!(
+                        parse_error.is_some(),
+                        "{source:?}: the typed arm parsed, but the gap says it cannot"
+                    );
+                    Vec::new()
+                }
+            };
+            let oxc_codes = all_codes(source, *language);
+            let mut oxc_only_actual: Vec<String> = oxc_codes
+                .iter()
+                .filter(|code| !typed_codes.contains(code))
+                .cloned()
+                .collect();
+            let mut typed_only_actual: Vec<String> = typed_codes
+                .iter()
+                .filter(|code| !oxc_codes.contains(code))
+                .cloned()
+                .collect();
+            oxc_only_actual.sort();
+            typed_only_actual.sort();
+            let mut expected_oxc: Vec<String> =
+                oxc_only.iter().map(|code| code.to_string()).collect();
+            expected_oxc.sort();
+            let mut expected_typed: Vec<String> =
+                typed_only.iter().map(|code| code.to_string()).collect();
+            expected_typed.sort();
+            assert_eq!(
+                oxc_only_actual, expected_oxc,
+                "oxc-only difference on {source:?}"
+            );
+            assert_eq!(
+                typed_only_actual, expected_typed,
+                "typed-only difference on {source:?}"
+            );
+        }
+    }
+
+    /// Every syntax row is triggered by at least one corpus source: a row that
+    /// no case exercises would make the parity claim above vacuous for it.
+    #[test]
+    fn the_corpus_exercises_every_syntax_row() {
+        let mut seen: HashSet<String> = HashSet::new();
+        for case in CASES {
+            seen.extend(all_codes(case.source, case.language));
+        }
+        for (source, language, ..) in GAP_CASES {
+            seen.extend(all_codes(source, *language));
+        }
+        let mut missing: Vec<String> = rows()
+            .map(|rule| rule.code())
+            .filter(|code| !seen.contains(code.as_str()))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "syntax rows no corpus source triggers: {missing:?}"
+        );
+    }
+
+    /// The reading the report quotes: per-code emits of both arms over the
+    /// corpus, then the gap codes. Kept as a test so the numbers stay
+    /// reproducible.
+    #[test]
+    fn parity_reading() {
+        let mut table: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for case in CASES {
+            for (findings, which) in [
+                (
+                    lint_findings(
+                        case.source,
+                        case.language,
+                        &std::collections::HashMap::new(),
+                        &DeclarationIndex::default(),
+                    ),
+                    false,
+                ),
+                (
+                    match syntax_arm::lint(case.source) {
+                        syntax_arm::SyntaxArm {
+                            findings: Some(findings),
+                            ..
+                        } => findings,
+                        syntax_arm::SyntaxArm { .. } => Vec::new(),
+                    },
+                    true,
+                ),
+            ] {
+                for finding in findings {
+                    let Some(rule) = rule_for_fault(finding.fault_id) else {
+                        continue;
+                    };
+                    if !rule.implemented() || rule.semantic_lite() {
+                        continue;
+                    }
+                    let entry = table.entry(rule.code()).or_insert((0, 0));
+                    if which {
+                        entry.1 += 1;
+                    } else {
+                        entry.0 += 1;
+                    }
+                }
+            }
+        }
+        let mut total = (0, 0);
+        for (code, (oxc, typed)) in &table {
+            total.0 += oxc;
+            total.1 += typed;
+            println!("{code}  oxc={oxc}  typed={typed}");
+        }
+        println!(
+            "cases={} codes={} oxc_emits={} typed_emits={} gaps={}",
+            CASES.len(),
+            table.len(),
+            total.0,
+            total.1,
+            GAPS.len()
+        );
+    }
+}
+// ═══════════════════ C13 · the typed semantic-lite arm ═══════════════════
+//
+// `SemanticLite` above judges the 29 rows of `SEMANTIC_LITE_RULES` on an `oxc`
+// AST through `oxc_ast_visit`. This module asks the same questions of hvolt's
+// own tree: one C0 walker pass (`crate::syntax::query::walk`) over the
+// `SyntaxTree`, every node dispatched on the facade view it carries, and every
+// semantic reading taken from the typed face (`TypedSemantics`, `TypedSymbols`,
+// `query::lite::LiteTypes`) instead of `SemanticTypes`. The two UI judges
+// (`UiSyntaxJudge` / `ui_syntax_faults`) get the same treatment in
+// `TypedUiJudge` below. The `oxc` arm stays compiled and untouched: both arms
+// run on the same source, and `typed_semantic_gate` compares their findings
+// field by field (code, byte offset, line, column, severity, message, order)
+// through C0's `compare_diagnostics`.
+//
+// The arm is behind `feature = "syntax"` (the tree only exists there) and is
+// not wired into `lint_with_imports`: C14 owns the integration and the default
+// arm's product must not move.
+#[cfg(feature = "syntax")]
+mod typed_semantic_arm {
+    #![allow(dead_code)] // C14 wires the arm; C13 reaches it from the gate only.
+
+    use std::collections::{HashMap, HashSet};
+
+    use crate::build::stage::semantic_types::{
+        self, BuiltinSymbol, ConstValue, HeritageKind, LiteType, SpanKey, SymbolKind,
+        TypedSemantics, TypedSymbols,
+    };
+    use crate::syntax::ast::{
+        Argument, ArrayElement, ArrowBody, AssignmentExpression, Atom, AtomKind, BinaryExpression,
+        BinaryOp, CastExpression, CastOp, ClassElementKind, Decorator, Expr, ExprTree, Item,
+        ItemKind, LiteralValue, Member as AstMember, NewParts, ObjectEntryKind, PrefixExpression,
+        PrefixOp, ReturnStatement, Spread, StatementShape, SuffixExpression, SuffixOp, SyntaxTree,
+        Ty, TyForm,
+    };
+    use crate::syntax::query::lite::{Answer, LiteTypes};
+    use crate::syntax::query::names::import_shapes;
+    use crate::syntax::query::walk::{
+        self, ContainerKind, WalkClass, WalkNode, WalkStack, WalkVisitor,
+    };
+
+    use super::{
+        declaration_head, word_at, word_ending_at, DeclarationIndex, Finding, UiSyntaxFault,
+        CONCURRENT_DECORATOR, DECLARATION_MODIFIERS, ENV_ALLOWED_TYPES, ENV_KEY_PREFIXES,
+        ENV_TYPE_MESSAGE, ERROR_TYPE_NAME, FUNCTION_BIND_APIS, FUNCTION_BIND_MEMBERS,
+        FUNCTION_KEYWORD, LIMITED_STANDARD_UTILITY_TYPES, LIMITED_STD_GLOBAL_FUNCS,
+        LIMITED_STD_OBJECT_APIS, LIMITED_STD_PROXY_HANDLER_APIS, LIMITED_STD_REFLECT_APIS, RULES,
+        SENDABLE_DECORATOR, SYNC_MONITOR_PATH_MESSAGE, TASKPOOL_APIS, TASKPOOL_BASE_NAMES,
+        TRACED_DECORATORS, TYPED_ARRAY_NAMES, USE_CONCURRENT_DIRECTIVE, V2_STATE_DECORATORS,
+    };
+
+    // ── the arm's entry point and result ────────────────────────────────────
+
+    /// What one typed semantic-arm run answered.
+    ///
+    /// `findings` is `None` when the tree could not be produced, and the parse
+    /// message is carried beside it — an unavailable tree is never "no
+    /// violations" (the same rule C0's `ArmOutcome` fixes).
+    pub(super) struct SemanticArm {
+        pub(super) findings: Option<Vec<Finding>>,
+        pub(super) recovery_regions: usize,
+        pub(super) parse_error: Option<String>,
+    }
+
+    /// What one typed UI-arm run answered.
+    pub(super) struct UiArm {
+        pub(super) faults: Option<Vec<UiSyntaxFault>>,
+        pub(super) recovery_regions: usize,
+        pub(super) parse_error: Option<String>,
+    }
+
+    /// Lint one source text on the typed semantic arm.
+    ///
+    /// The inputs are the ones `lint_with_imports` takes: the source, the
+    /// imported classes' `extends` clauses and the declaration index. Both are
+    /// handed to the typed face so the arm answers the cross-file readings the
+    /// oxc arm answers.
+    pub(super) fn lint(
+        source: &str,
+        imported_bases: &HashMap<String, Vec<String>>,
+        index: &DeclarationIndex,
+    ) -> SemanticArm {
+        let tree = match SyntaxTree::parse(source) {
+            Ok(tree) => tree,
+            Err(error) => {
+                return SemanticArm {
+                    findings: None,
+                    recovery_regions: 0,
+                    parse_error: Some(error.to_string()),
+                }
+            }
+        };
+        let recovery_regions = tree.errors().len();
+        match lint_tree(source, &tree, imported_bases, index) {
+            Ok(findings) => SemanticArm {
+                findings: Some(findings),
+                recovery_regions,
+                parse_error: None,
+            },
+            Err(error) => SemanticArm {
+                findings: None,
+                recovery_regions,
+                parse_error: Some(error),
+            },
+        }
+    }
+
+    /// The semantic rows over an already-parsed tree (the production fold's other
+    /// half). `Err` is the typed face's message, verbatim.
+    pub(super) fn lint_tree(
+        source: &str,
+        tree: &SyntaxTree,
+        imported_bases: &HashMap<String, Vec<String>>,
+        index: &DeclarationIndex,
+    ) -> Result<Vec<Finding>, String> {
+        let mut semantics = TypedSemantics::new(source)?;
+        semantics.set_imported_bases(imported_bases.clone());
+        let typed = TypedSymbols::from_tree(source, tree)?;
+        let lite = LiteTypes::new(source)?;
+        let imports = import_map(tree);
+        let mut judge = TypedSemanticLite {
+            source,
+            semantics: &semantics,
+            typed: &typed,
+            lite: &lite,
+            index,
+            imports,
+            findings: Vec::new(),
+            seen_types: HashSet::new(),
+            scans: Vec::new(),
+            last_member_end: None,
+        };
+        judge.program(tree);
+        walk::walk(tree, &mut judge);
+        judge.finish();
+        Ok(judge.findings)
+    }
+
+    /// The two `10905xxx` criteria, on the typed arm.
+    pub(super) fn ui_syntax_faults(source: &str) -> UiArm {
+        let tree = match SyntaxTree::parse(source) {
+            Ok(tree) => tree,
+            Err(error) => {
+                return UiArm {
+                    faults: None,
+                    recovery_regions: 0,
+                    parse_error: Some(error.to_string()),
+                }
+            }
+        };
+        let recovery_regions = tree.errors().len();
+        let semantics = match TypedSemantics::new(source) {
+            Ok(semantics) => semantics,
+            Err(error) => {
+                return UiArm {
+                    faults: None,
+                    recovery_regions,
+                    parse_error: Some(error),
+                }
+            }
+        };
+        let typed = match TypedSymbols::from_tree(source, &tree) {
+            Ok(typed) => typed,
+            Err(error) => {
+                return UiArm {
+                    faults: None,
+                    recovery_regions,
+                    parse_error: Some(error),
+                }
+            }
+        };
+        let lite = match LiteTypes::new(source) {
+            Ok(lite) => lite,
+            Err(error) => {
+                return UiArm {
+                    faults: None,
+                    recovery_regions,
+                    parse_error: Some(error),
+                }
+            }
+        };
+        let mut judge = TypedUiJudge {
+            source,
+            semantics: &semantics,
+            typed: &typed,
+            lite: &lite,
+            faults: Vec::new(),
+        };
+        walk::walk(&tree, &mut judge);
+        judge.finish();
+        UiArm {
+            faults: Some(judge.faults),
+            recovery_regions,
+            parse_error: None,
+        }
+    }
+
+    /// `import { a } from 'x'` — the top-level binding names and their module
+    /// request. `has_library_type` reads the request's first byte.
+    fn import_map(tree: &SyntaxTree) -> HashMap<String, Option<String>> {
+        let mut map = HashMap::new();
+        for shape in import_shapes(tree) {
+            if shape.side_effect {
+                continue;
+            }
+            for (_, local) in &shape.named {
+                map.insert(local.clone(), shape.request.clone());
+            }
+            if let Some(default) = &shape.default {
+                map.insert(default.clone(), shape.request.clone());
+            }
+            if let Some(namespace) = &shape.namespace {
+                map.insert(namespace.clone(), shape.request.clone());
+            }
+            if let Some(equals) = &shape.equals {
+                map.insert(equals.clone(), shape.request.clone());
+            }
+        }
+        map
+    }
+
+    // ── shared readings ─────────────────────────────────────────────────────
+
+    enum TypeDeclaration {
+        Local(SpanKey),
+        Imported,
+        NotADeclaration,
+        Unknown,
+    }
+
+    /// One member as `UiSyntaxJudge`'s `findPropertyInClass` reads it.
+    struct Reading<'a> {
+        decorators: Vec<String>,
+        lite: LiteType<'a>,
+        binding: Option<SpanKey>,
+    }
+
+    /// The raw source span of a node's name token, searched inside its own text.
+    fn find_name_in_span(source: &str, span: SpanKey, name: &str) -> Option<SpanKey> {
+        let text = source.get(span.0..span.1)?;
+        let offset = find_word(text, name)?;
+        Some((span.0 + offset, span.0 + offset + name.len()))
+    }
+
+    /// The byte range of the `word` keyword in `text`, as a whole word.
+    fn find_word(text: &str, word: &str) -> Option<usize> {
+        let mut from = 0usize;
+        while let Some(found) = text.get(from..)?.find(word) {
+            let at = from + found;
+            let before_ok = at == 0
+                || !text[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+            let end = at + word.len();
+            let after_ok = end >= text.len()
+                || !text[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+            if before_ok && after_ok {
+                return Some(at);
+            }
+            from = at + word.len();
+        }
+        None
+    }
+
+    /// The name token of a declaration, read from its own text: the keyword is
+    /// located as a whole word and the name is the token after it (a quoted
+    /// string keeps its quotes, which is the span `TSModuleDeclarationName::
+    /// StringLiteral` answers on the oxc side).
+    fn declaration_name_span(source: &str, item: &Item, keywords: &[&str]) -> Option<SpanKey> {
+        let span = item.span();
+        let text = source.get(span.0..span.1)?;
+        let at = keywords
+            .iter()
+            .find_map(|keyword| find_word(text, keyword))?;
+        let bytes = text.as_bytes();
+        let mut cursor = at;
+        while cursor < bytes.len()
+            && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_')
+        {
+            cursor += 1;
+        }
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() {
+            return None;
+        }
+        if bytes[cursor] == b'"' || bytes[cursor] == b'\'' {
+            let quote = bytes[cursor];
+            let mut end = cursor + 1;
+            while end < bytes.len() && bytes[end] != quote {
+                end += 1;
+            }
+            let end = (end + 1).min(bytes.len());
+            return Some((span.0 + cursor, span.0 + end));
+        }
+        let start = cursor;
+        while cursor < bytes.len()
+            && !bytes[cursor].is_ascii_whitespace()
+            && !matches!(
+                bytes[cursor],
+                b'<' | b'{' | b'(' | b';' | b':' | b'=' | b'['
+            )
+        {
+            cursor += 1;
+        }
+        (cursor > start).then_some((span.0 + start, span.0 + cursor))
+    }
+
+    /// The name span of a class-like item (`class`, `struct`, `interface`, …).
+    fn class_name_span(source: &str, item: &Item) -> Option<SpanKey> {
+        let keywords: &[&str] = match item.kind() {
+            ItemKind::Struct | ItemKind::Component => &["struct"],
+            ItemKind::Interface => &["interface"],
+            _ => &["class"],
+        };
+        declaration_name_span(source, item, keywords)
+    }
+
+    /// The oxc pass's `struct_keyword_before`: `parser_view` rewrites `struct` to
+    /// `class ` six bytes for six, so a struct reads `class  Name`; on the raw
+    /// source the keyword itself may still be `struct`.
+    fn struct_keyword_before(source: &str, name_start: usize) -> bool {
+        if let Some(start) = name_start.checked_sub(7) {
+            if source.get(start..name_start) == Some("class  ") {
+                return true;
+            }
+        }
+        name_start
+            .checked_sub(7)
+            .and_then(|start| source.get(start..name_start))
+            .is_some_and(|prefix| prefix == "struct ")
+    }
+
+    /// `has_decorator_before`: a decorator written on the lines above a
+    /// declaration (a function's decorator is not in oxc's AST at all, so the
+    /// oxc pass reads the bytes; this is the same scan on the same text).
+    fn decorator_before(source: &str, span: SpanKey, name: &str) -> bool {
+        let end = span.0.min(source.len());
+        for line in source[..end].lines().rev() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some(rest) = trimmed.strip_prefix('@') else {
+                break;
+            };
+            let decorator: &str = rest
+                .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+                .next()
+                .unwrap_or("");
+            if decorator.is_empty() {
+                break;
+            }
+            if decorator == name {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `blanked_decorator_before`: the pipeline's `process_ui_syntax::mask`
+    /// blanks `@Concurrent` in place, so a whitespace-only line directly above a
+    /// declaration is its trace.
+    fn blanked_decorator(source: &str, span: SpanKey) -> bool {
+        let head = &source[..span.0.min(source.len())];
+        let (above, current) = match head.rfind('\n') {
+            Some(at) => (&head[..at], &head[at + 1..]),
+            None => ("", head),
+        };
+        if !current.trim().is_empty() {
+            return false;
+        }
+        let previous = above.rsplit('\n').next().unwrap_or("");
+        !previous.is_empty() && previous.trim().is_empty()
+    }
+
+    /// The `[` of a computed property name, read back from the source.
+    fn bracket_span(source: &str, key: SpanKey) -> SpanKey {
+        if source.as_bytes().get(key.0) == Some(&b'[') {
+            return key;
+        }
+        let mut at = key.0;
+        while at > 0 {
+            at -= 1;
+            match source.as_bytes().get(at) {
+                Some(b'[') => return (at, key.1),
+                Some(b' ' | b'\t' | b'\n' | b'\r') => continue,
+                _ => break,
+            }
+        }
+        key
+    }
+
+    /// The absolute span of `text` inside `container` (the computed key's own
+    /// expression range, without the brackets).
+    fn locate_in_span(source: &str, container: SpanKey, text: &str) -> SpanKey {
+        match source
+            .get(container.0..container.1)
+            .and_then(|body| body.find(text))
+        {
+            Some(offset) => (container.0 + offset, container.0 + offset + text.len()),
+            None => container,
+        }
+    }
+
+    /// The span of a keyword sitting between two operands.
+    fn keyword_span(source: &str, from: usize, to: usize, keyword: &str) -> SpanKey {
+        let start = from.min(source.len());
+        let end = to.min(source.len());
+        let Some(offset) = source.get(start..end).and_then(|text| text.find(keyword)) else {
+            return (from, from);
+        };
+        let at = start + offset;
+        (at, at + keyword.len())
+    }
+
+    /// `node.pos` — the end of the token before the node (the reference's
+    /// `10905366` anchor, `e.pos`).
+    fn raw_position(source: &str, start: usize) -> usize {
+        let end = start.min(source.len());
+        source[..end].trim_end().len()
+    }
+
+    /// A numeric property key's spelling: a decimal / radix integer, as the
+    /// `NumericLiteral` node the oxc key would be.
+    fn numeric_key_text(text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() {
+            return false;
+        }
+        if text.starts_with("0x")
+            || text.starts_with("0X")
+            || text.starts_with("0b")
+            || text.starts_with("0B")
+            || text.starts_with("0o")
+            || text.starts_with("0O")
+        {
+            return true;
+        }
+        let mut chars = text.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if !first.is_ascii_digit() && first != '.' {
+            return false;
+        }
+        text.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '_' | 'e' | 'E' | '+' | '-'))
+    }
+
+    // ── the semantic-lite pass ──────────────────────────────────────────────
+
+    struct TypedSemanticLite<'s, 'a> {
+        source: &'a str,
+        semantics: &'s TypedSemantics<'a>,
+        typed: &'s TypedSymbols<'a>,
+        lite: &'s LiteTypes<'a>,
+        index: &'s DeclarationIndex,
+        imports: HashMap<String, Option<String>>,
+        findings: Vec<Finding>,
+        /// A type node is visited by the walker twice (`TYPE` then its
+        /// `_TYPE_HEAD`); the head's span is the dedupe key.
+        seen_types: HashSet<SpanKey>,
+        /// One entry per function-like declaration whose body is being walked
+        /// and whose `return`s are scanned for `10605090`.
+        scans: Vec<ReturnScan>,
+        /// `(end, start)` of the previous member event. The grammar writes an
+        /// interface method as a `PROPERTY_SIGNATURE` followed by a sibling
+        /// `CALL_SIGNATURE` (two nodes, one member), so an adjacent
+        /// `CALL_SIGNATURE` is the joined sibling, not a member of its own.
+        last_member_end: Option<(usize, usize)>,
+    }
+
+    struct ReturnScan {
+        root: SpanKey,
+        anchor: SpanKey,
+        found: bool,
+    }
+
+    /// What one identifier atom is inside its expression tree.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum AtomSite {
+        Plain,
+        MemberBase,
+        SubscriptBase,
+        InstanceofRight,
+        NewCallee,
+    }
+
+    fn value_context(site: AtomSite) -> bool {
+        site == AtomSite::Plain
+    }
+
+    /// Locate `span` inside a restored expression tree, answering what position
+    /// it has — the questions `value_context` and `is_member_access_base` ask
+    /// the oxc ancestor chain.
+    fn atom_site(tree: &ExprTree, span: SpanKey) -> Option<AtomSite> {
+        match tree {
+            ExprTree::Atom(_) => {
+                let atom = tree.atom()?;
+                if atom.span().0 == span.0 {
+                    return Some(AtomSite::Plain);
+                }
+                if atom.kind() == Some(AtomKind::New) {
+                    if let Some(parts) = atom.new_parts() {
+                        if let Some(chain) = parts.callee_chain() {
+                            if atom_site(&chain, span).is_some() {
+                                return Some(AtomSite::NewCallee);
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            ExprTree::Prefix(prefix) => atom_site(prefix.operand(), span),
+            ExprTree::Suffix(suffix) => {
+                let found = atom_site(suffix.base(), span)?;
+                match suffix.operator() {
+                    SuffixOp::Member if found == AtomSite::Plain => Some(AtomSite::MemberBase),
+                    SuffixOp::Subscript if found == AtomSite::Plain => {
+                        Some(AtomSite::SubscriptBase)
+                    }
+                    _ => Some(found),
+                }
+            }
+            ExprTree::Binary(binary) => {
+                if let Some(found) = atom_site(binary.left(), span) {
+                    return Some(found);
+                }
+                let found = atom_site(binary.right(), span)?;
+                if binary.operator() == BinaryOp::InstanceOf {
+                    return Some(AtomSite::InstanceofRight);
+                }
+                Some(found)
+            }
+            ExprTree::Assign(assignment) => {
+                atom_site(assignment.left(), span).or_else(|| atom_site(assignment.right(), span))
+            }
+            ExprTree::Cast(cast) => atom_site(cast.operand(), span),
+            ExprTree::Ternary(ternary) => atom_site(ternary.condition(), span)
+                .or_else(|| atom_site(ternary.consequence(), span))
+                .or_else(|| atom_site(ternary.alternative(), span)),
+        }
+    }
+
+    /// Unwrap `( … )` around a whole expression (the oxc pass's
+    /// `unwrap_parenthesized`).
+    fn unwrap_parens(tree: &ExprTree) -> ExprTree {
+        let mut current = tree.clone();
+        loop {
+            let Some(atom) = current.atom() else {
+                break;
+            };
+            if atom.kind() != Some(AtomKind::Parenthesized) {
+                break;
+            }
+            let Some(inner) = atom.parenthesized() else {
+                break;
+            };
+            current = inner.tree();
+        }
+        current
+    }
+
+    /// The call / `new` whose argument list holds `argument`, as its callee's
+    /// subtree — `isAllowedClassValueContext`'s `callee !== ctx` source.
+    fn call_with_argument(tree: &ExprTree, argument: SpanKey) -> Option<ExprTree> {
+        match tree {
+            ExprTree::Suffix(suffix) => {
+                if suffix.operator() == SuffixOp::Call {
+                    for item in suffix.arguments() {
+                        if let Argument::Expression(expression) = item {
+                            if expression.span() == argument {
+                                return Some(suffix.base().clone());
+                            }
+                        }
+                    }
+                }
+                call_with_argument(suffix.base(), argument)
+            }
+            ExprTree::Binary(binary) => call_with_argument(binary.left(), argument)
+                .or_else(|| call_with_argument(binary.right(), argument)),
+            ExprTree::Prefix(prefix) => call_with_argument(prefix.operand(), argument),
+            ExprTree::Assign(assignment) => call_with_argument(assignment.left(), argument)
+                .or_else(|| call_with_argument(assignment.right(), argument)),
+            ExprTree::Cast(cast) => call_with_argument(cast.operand(), argument),
+            ExprTree::Ternary(ternary) => call_with_argument(ternary.condition(), argument)
+                .or_else(|| call_with_argument(ternary.consequence(), argument))
+                .or_else(|| call_with_argument(ternary.alternative(), argument)),
+            ExprTree::Atom(_) => {
+                let atom = tree.atom()?;
+                if atom.kind() == Some(AtomKind::New) {
+                    if let Some(parts) = atom.new_parts() {
+                        for item in parts.arguments() {
+                            if let Argument::Expression(expression) = item {
+                                if expression.span() == argument {
+                                    return parts.callee_chain();
+                                }
+                            }
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// The nearest ancestor frame that is a whole expression.
+    fn nearest_expression_frame(stack: &WalkStack<'_>) -> Option<(usize, ExprTree)> {
+        for (index, frame) in stack.frames().iter().enumerate().rev() {
+            if let Some(expression) = frame.node().expr() {
+                return Some((index, expression.tree()));
+            }
+        }
+        None
+    }
+
+    /// The nearest ancestor container atom of a given kind.
+    fn container_atom(stack: &WalkStack<'_>, kind: ContainerKind) -> Option<Atom> {
+        for frame in stack.frames().iter().rev() {
+            if frame.container() == Some(kind) {
+                return frame.node().atom();
+            }
+        }
+        None
+    }
+
+    impl<'s, 'a> TypedSemanticLite<'s, 'a> {
+        /// Record one fault — but only for a row `SEMANTIC_LITE_RULES` wired.
+        fn hit(&mut self, cook_book_ref: u16, span: SpanKey) {
+            let Some(rule) = RULES
+                .iter()
+                .find(|rule| rule.cook_book_ref == cook_book_ref && rule.semantic_lite())
+            else {
+                return;
+            };
+            self.findings.push(Finding {
+                fault_id: rule.fault_id,
+                start: span.0 as u32,
+            });
+        }
+
+        /// Order and de-duplicate exactly as `lint_findings` does.
+        fn finish(&mut self) {
+            self.findings
+                .sort_unstable_by_key(|finding| (finding.start, finding.fault_id));
+            self.findings
+                .dedup_by_key(|finding| (finding.start, finding.fault_id));
+        }
+
+        fn program(&mut self, _tree: &SyntaxTree) {
+            self.sendable_function_overloads();
+            self.sendable_function_as_expr();
+        }
+
+        // ── declaration entry ───────────────────────────────────────────────
+
+        fn enter_item(&mut self, item: &Item, node: &WalkNode, stack: &WalkStack<'_>) {
+            match item.kind() {
+                ItemKind::Interface => {
+                    self.interface_judge(item);
+                    self.duplicate_name(item, SymbolKind::Interface);
+                }
+                ItemKind::Class | ItemKind::Component | ItemKind::Struct => {
+                    self.class_judge(item);
+                    self.duplicate_name(item, SymbolKind::Class);
+                }
+                ItemKind::Enum => {
+                    self.enum_judge(item);
+                    self.duplicate_name(item, SymbolKind::Enum);
+                }
+                ItemKind::Namespace => {
+                    self.duplicate_name(item, SymbolKind::Namespace);
+                }
+                ItemKind::TypeAlias => {
+                    self.duplicate_name(item, SymbolKind::TypeAlias);
+                }
+                ItemKind::Function | ItemKind::ArktsFunction => {
+                    self.function_judge(item, node);
+                }
+                ItemKind::AmbientDeclaration => {
+                    let Some(inner) = item.declaration() else {
+                        return;
+                    };
+                    if inner.kind() == ItemKind::Function && inner.return_type().is_none() {
+                        if let Some(name) =
+                            declaration_name_span(self.source, &inner, &["function"])
+                        {
+                            self.hit(90, name);
+                        }
+                    }
+                    // `declare` is a **modifier on one declaration node** in `oxc`: a
+                    // `TSInterfaceDeclaration` carries `declare: true` and its span includes the
+                    // keyword, so the semantic-lite visitors fire on `declare interface X` exactly
+                    // like on the bare form. The facade splits the wrapper from its payload into
+                    // two items and the symbol table's declaration identity is the module-scope
+                    // item (the wrapper span), so each judge is asked with the **wrapper** item:
+                    // that gives both the symbol lookup and the printed anchor the bytes `oxc`
+                    // prints (`fixtures/declare-interface-merge`: `10605103` at 1:1 and 2:1).
+                    match inner.kind() {
+                        ItemKind::Interface => {
+                            self.interface_judge(item);
+                            self.duplicate_name(item, SymbolKind::Interface);
+                        }
+                        ItemKind::Class | ItemKind::Component | ItemKind::Struct => {
+                            self.class_judge(item);
+                            self.duplicate_name(item, SymbolKind::Class);
+                        }
+                        ItemKind::Enum => {
+                            self.enum_judge(item);
+                            self.duplicate_name(item, SymbolKind::Enum);
+                        }
+                        ItemKind::Namespace => self.duplicate_name(item, SymbolKind::Namespace),
+                        ItemKind::TypeAlias => self.duplicate_name(item, SymbolKind::TypeAlias),
+                        _ => {}
+                    }
+                }
+                ItemKind::Statement => {
+                    let Some(shape) = item.statement_shape() else {
+                        return;
+                    };
+                    match shape {
+                        StatementShape::Return(statement) => {
+                            self.return_statement(&statement, stack);
+                        }
+                        StatementShape::Throw(statement) => {
+                            if let Some(argument) = statement.argument() {
+                                if !self.thrown_is_error(&argument) {
+                                    self.hit(87, item.span());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // ── ref 4 `DeclWithDuplicateName` ───────────────────────────────────
+
+        fn duplicate_name(&mut self, item: &Item, kind: SymbolKind) {
+            let Some(symbol) = self.typed.symbol_of_declaration(item.span()) else {
+                return;
+            };
+            let Some(declarations) = self.typed.declarations(symbol) else {
+                return;
+            };
+            let duplicate = declarations.iter().any(|declaration| {
+                if declaration.kind == kind {
+                    return false;
+                }
+                let namespace_collision = (declaration.kind.is_type_declaration()
+                    && kind == SymbolKind::Namespace)
+                    || (kind.is_type_declaration() && declaration.kind == SymbolKind::Namespace);
+                !namespace_collision
+            });
+            if !duplicate {
+                return;
+            }
+            let Some(name) = self.item_name_span(item) else {
+                return;
+            };
+            self.hit(4, name);
+        }
+
+        fn item_name_span(&self, item: &Item) -> Option<SpanKey> {
+            // `duplicate_name` is asked with the `declare` wrapper (its span is the symbol's
+            // identity and the printed anchor); the name token lives on the payload.
+            let payload = if item.kind() == ItemKind::AmbientDeclaration {
+                item.declaration()?
+            } else {
+                item.clone()
+            };
+            let item = &payload;
+            match item.kind() {
+                ItemKind::Class => declaration_name_span(self.source, item, &["class"]),
+                ItemKind::Component | ItemKind::Struct => {
+                    declaration_name_span(self.source, item, &["struct"])
+                }
+                ItemKind::Interface => declaration_name_span(self.source, item, &["interface"]),
+                ItemKind::Enum => declaration_name_span(self.source, item, &["enum"]),
+                ItemKind::TypeAlias => declaration_name_span(self.source, item, &["type"]),
+                ItemKind::Namespace => {
+                    declaration_name_span(self.source, item, &["namespace", "module", "global"])
+                }
+                _ => None,
+            }
+        }
+
+        // ── refs 51 / 156 on a class ────────────────────────────────────────
+
+        fn class_judge(&mut self, item: &Item) {
+            self.sendable_type_parameters(item);
+            for entry in self.semantics.heritage(item.span()) {
+                if entry.kind != HeritageKind::Implements {
+                    continue;
+                }
+                let entry_span = (entry.span.start as usize, entry.span.end as usize);
+                if self.heritage_is_qualified(entry_span, entry.name) {
+                    continue;
+                }
+                let Some(target) = self.heritage_symbol(entry_span, entry.name) else {
+                    continue;
+                };
+                if self.typed.is_class(target) {
+                    self.hit(51, entry_span);
+                }
+            }
+        }
+
+        fn sendable_type_parameters(&mut self, item: &Item) {
+            if !item
+                .decorators()
+                .any(|decorator| decorator.name().as_deref() == Some(SENDABLE_DECORATOR))
+            {
+                return;
+            }
+            for parameter in item.type_parameters() {
+                let Some(default) = parameter.default_type() else {
+                    continue;
+                };
+                if !self.semantics.is_sendable_type(default.span()) {
+                    self.hit(156, default.span());
+                }
+            }
+        }
+
+        // ── refs 102 / 103 / 104 on an interface ────────────────────────────
+
+        fn interface_judge(&mut self, item: &Item) {
+            if let Some(symbol) = self.typed.symbol_of_declaration(item.span()) {
+                if let Some(declarations) = self.typed.declarations(symbol) {
+                    if declarations
+                        .iter()
+                        .filter(|declaration| declaration.kind == SymbolKind::Interface)
+                        .count()
+                        > 1
+                    {
+                        self.hit(103, item.span());
+                    }
+                }
+            }
+            let mut type_texts: HashMap<&'a str, &'a str> = HashMap::new();
+            let mut differed = false;
+            for entry in self.semantics.heritage(item.span()) {
+                if entry.kind != HeritageKind::Extends {
+                    continue;
+                }
+                let entry_span = (entry.span.start as usize, entry.span.end as usize);
+                let Some(parent) = self.heritage_symbol(entry_span, entry.name) else {
+                    continue;
+                };
+                if self.typed.is_class(parent) {
+                    self.hit(104, entry_span);
+                    continue;
+                }
+                if !self.typed.is_interface(parent) {
+                    continue;
+                }
+                let Some(declaration) = self.class_or_interface_decl(parent) else {
+                    continue;
+                };
+                for member in self.semantics.members(declaration) {
+                    if !member.kind.has_comparable_type() {
+                        continue;
+                    }
+                    let Some(text) = member.type_text else {
+                        continue;
+                    };
+                    match type_texts.get(member.name) {
+                        None => {
+                            type_texts.insert(member.name, text);
+                        }
+                        Some(previous) if *previous != text => differed = true,
+                        Some(_) => {}
+                    }
+                }
+            }
+            if differed {
+                self.hit(102, item.span());
+            }
+        }
+
+        fn heritage_symbol(&self, entry_span: SpanKey, name: &str) -> Option<SpanKey> {
+            let text = self.source.get(entry_span.0..entry_span.1)?;
+            let offset = text.find(name)?;
+            let name_span = (entry_span.0 + offset, entry_span.0 + offset + name.len());
+            self.typed.resolve(name_span)
+        }
+
+        fn heritage_is_qualified(&self, entry_span: SpanKey, name: &str) -> bool {
+            let Some(text) = self.source.get(entry_span.0..entry_span.1) else {
+                return false;
+            };
+            let Some(offset) = text.find(name) else {
+                return false;
+            };
+            text[..offset].trim_end().ends_with('.')
+        }
+
+        // ── refs 111 / 113 on an enum ───────────────────────────────────────
+
+        fn enum_judge(&mut self, item: &Item) {
+            if let Some(symbol) = self.typed.symbol_of_declaration(item.span()) {
+                if let Some(declarations) = self.typed.declarations(symbol) {
+                    if declarations
+                        .iter()
+                        .filter(|declaration| declaration.kind == SymbolKind::Enum)
+                        .count()
+                        > 1
+                    {
+                        self.hit(113, item.span());
+                    }
+                }
+            }
+            let members: Vec<AstMember> = item
+                .members()
+                .filter(|member| member.class_element_kind() == ClassElementKind::EnumMember)
+                .collect();
+            if members.is_empty() {
+                return;
+            }
+            let first = self.member_constant(&members, 0);
+            for (index, member) in members.iter().enumerate() {
+                let constant = self.member_constant(&members, index);
+                let not_constant = member.initializer().is_some_and(|initializer| {
+                    !self.semantics.constant_expression(initializer.span())
+                });
+                let mixed = match (&constant, &first) {
+                    (Some(constant), Some(first)) => constant.is_number() != first.is_number(),
+                    _ => false,
+                };
+                if not_constant || mixed {
+                    if let Some(name) = member.name_span() {
+                        self.hit(111, name);
+                    }
+                }
+            }
+        }
+
+        fn member_constant(&self, members: &[AstMember], index: usize) -> Option<ConstValue> {
+            let member = members.get(index)?;
+            if let Some(initializer) = member.initializer() {
+                return self.semantics.const_value(initializer.span());
+            }
+            match index {
+                0 => Some(ConstValue::Number(0.0)),
+                _ => match self.member_constant(members, index - 1)? {
+                    ConstValue::Number(previous) => Some(ConstValue::Number(previous + 1.0)),
+                    ConstValue::String(_) => None,
+                },
+            }
+        }
+
+        // ── ref 90 `LimitedReturnTypeInference` ─────────────────────────────
+
+        fn function_judge(&mut self, item: &Item, node: &WalkNode) {
+            if item.return_type().is_some() || item.block_body().is_none() {
+                return;
+            }
+            let Some(name) = declaration_name_span(self.source, item, &["function"]) else {
+                return;
+            };
+            self.scans.push(ReturnScan {
+                root: node.span(),
+                anchor: name,
+                found: false,
+            });
+        }
+
+        fn return_statement(&mut self, statement: &ReturnStatement, stack: &WalkStack<'_>) {
+            let owner = stack.enclosing_function().map(|frame| frame.node().span());
+            let Some(index) = self.scans.len().checked_sub(1) else {
+                return;
+            };
+            if owner != Some(self.scans[index].root) {
+                return;
+            }
+            let Some(argument) = statement.argument() else {
+                return;
+            };
+            if self.call_omits_return_type(&argument.tree()) {
+                self.scans[index].found = true;
+            }
+        }
+
+        fn call_omits_return_type(&self, tree: &ExprTree) -> bool {
+            if let Some(atom) = tree.atom() {
+                if atom.kind() == Some(AtomKind::Parenthesized) {
+                    if let Some(inner) = atom.parenthesized() {
+                        return self.call_omits_return_type(&inner.tree());
+                    }
+                }
+                return false;
+            }
+            if let ExprTree::Suffix(suffix) = tree {
+                if suffix.operator() == SuffixOp::Call {
+                    return self
+                        .semantics
+                        .resolved_signature(tree.span())
+                        .is_some_and(|signature| signature.omits_return_type());
+                }
+            }
+            false
+        }
+
+        // ── members ─────────────────────────────────────────────────────────
+
+        fn enter_member(&mut self, member: &AstMember, node: &WalkNode, stack: &WalkStack<'_>) {
+            let start = node.span().0;
+            let end = node.content_span().1;
+            let kind = member.class_element_kind();
+            let previous = self.last_member_end;
+            let joined = kind == ClassElementKind::CallSignature
+                && previous.is_some_and(|(previous_end, _)| {
+                    previous_end <= start
+                        && self
+                            .source
+                            .get(previous_end..start)
+                            .is_some_and(|gap| gap.trim().is_empty())
+                });
+            self.last_member_end = Some((end, start));
+            if joined {
+                // The sibling `CALL_SIGNATURE` of an interface method: oxc reads
+                // the two nodes as one `TSMethodSignature`, so the return-type
+                // question and the anchor both belong to the previous node.
+                if self.enclosing_class_kind(stack) == Some(ItemKind::Interface)
+                    && member.return_type().is_none()
+                {
+                    if let Some((_, previous_start)) = previous {
+                        self.hit(90, (previous_start, start));
+                    }
+                }
+                return;
+            }
+            match kind {
+                ClassElementKind::Method
+                | ClassElementKind::Constructor
+                | ClassElementKind::Getter
+                | ClassElementKind::Setter => {
+                    self.computed_property_name(member, stack);
+                    if kind == ClassElementKind::Method {
+                        let in_interface =
+                            self.enclosing_class_kind(stack) == Some(ItemKind::Interface);
+                        if in_interface {
+                            if member.return_type().is_none() {
+                                self.hit(90, member.span());
+                            }
+                        } else if member.return_type().is_none() && member.has_block_body() {
+                            if let Some(name) = member.name_span() {
+                                self.scans.push(ReturnScan {
+                                    root: node.span(),
+                                    anchor: name,
+                                    found: false,
+                                });
+                            }
+                        }
+                    }
+                }
+                ClassElementKind::Field => {
+                    self.computed_property_name(member, stack);
+                    if !member.is_accessor() {
+                        self.numeric_member_name(member);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn enclosing_class_kind(&self, stack: &WalkStack<'_>) -> Option<ItemKind> {
+            for frame in stack.frames().iter().rev() {
+                if frame.container().is_some_and(ContainerKind::is_class_like) {
+                    return frame.node().item().map(|item| item.kind());
+                }
+            }
+            None
+        }
+
+        fn in_sendable_class(&self, stack: &WalkStack<'_>) -> bool {
+            for frame in stack.frames().iter().rev() {
+                if frame.container().is_some_and(ContainerKind::is_class_like) {
+                    return frame.node().item().is_some_and(|item| {
+                        item.decorators().any(|decorator| {
+                            decorator.name().as_deref() == Some(SENDABLE_DECORATOR)
+                        })
+                    });
+                }
+            }
+            false
+        }
+
+        fn computed_property_name(&mut self, member: &AstMember, stack: &WalkStack<'_>) {
+            if !member.is_computed() || self.in_sendable_class(stack) {
+                return;
+            }
+            let Some(key_text) = member.computed_key_text() else {
+                return;
+            };
+            let key_span = locate_in_span(self.source, member.span(), &key_text);
+            if self.valid_computed_name(&key_text, key_span) {
+                return;
+            }
+            self.hit(1, bracket_span(self.source, key_span));
+        }
+
+        fn numeric_member_name(&mut self, member: &AstMember) {
+            if member.is_computed() {
+                return;
+            }
+            let Some(name) = member.name() else {
+                return;
+            };
+            if !numeric_key_text(&name) {
+                return;
+            }
+            if let Some(span) = member.name_span() {
+                self.hit(1, span);
+            }
+        }
+
+        fn valid_computed_name(&self, key_text: &str, key_span: SpanKey) -> bool {
+            let text = key_text.trim();
+            if text.starts_with('"') || text.starts_with('\'') || text.starts_with('`') {
+                return true;
+            }
+            if text == "Symbol.iterator" {
+                let symbol_span = (key_span.0, key_span.0 + "Symbol".len());
+                return self.typed.resolve(symbol_span).is_none();
+            }
+            self.enum_string_member(key_span)
+        }
+
+        /// `isEnumStringLiteral`: an identifier naming an enum member whose own
+        /// value is a string.
+        fn enum_string_member(&self, span: SpanKey) -> bool {
+            let Some(declaration) = self.typed.resolve(span) else {
+                return false;
+            };
+            if !self.typed.is_enum_member(declaration) {
+                return false;
+            }
+            let Some(name) = self.source.get(span.0..span.1) else {
+                return false;
+            };
+            for entry in self.semantics.declarations_entries() {
+                if entry.kind() != ItemKind::Enum
+                    || entry.span().0 > span.0
+                    || span.1 > entry.span().1
+                {
+                    continue;
+                }
+                for member in entry.declaration().members() {
+                    if member.class_element_kind() != ClassElementKind::EnumMember
+                        || member.name().as_deref() != Some(name)
+                    {
+                        continue;
+                    }
+                    return member
+                        .initializer()
+                        .and_then(|initializer| initializer.literal())
+                        .is_some_and(|literal| matches!(literal, LiteralValue::String(_)));
+                }
+            }
+            false
+        }
+
+        // ── expressions ─────────────────────────────────────────────────────
+
+        fn enter_expr(&mut self, expression: &Expr) {
+            let tree = expression.tree();
+            self.tree_judges(&tree);
+        }
+
+        fn tree_judges(&mut self, tree: &ExprTree) {
+            match tree {
+                ExprTree::Atom(_) => {}
+                ExprTree::Prefix(prefix) => {
+                    self.unary_judge(tree, prefix);
+                    self.tree_judges(prefix.operand());
+                }
+                ExprTree::Suffix(suffix) => {
+                    match suffix.operator() {
+                        SuffixOp::Subscript => self.indexed_access(tree, suffix),
+                        SuffixOp::Call => {
+                            self.call_judge(tree, suffix);
+                            for item in suffix.arguments() {
+                                if let Argument::Spread(spread) = item {
+                                    self.spread_judge(&spread, true);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.tree_judges(suffix.base());
+                }
+                ExprTree::Binary(binary) => {
+                    if binary.operator() == BinaryOp::InstanceOf {
+                        self.instanceof_judge(binary);
+                    }
+                    self.tree_judges(binary.left());
+                    self.tree_judges(binary.right());
+                }
+                ExprTree::Assign(assignment) => {
+                    self.reassignment(assignment);
+                    self.tree_judges(assignment.left());
+                    self.tree_judges(assignment.right());
+                }
+                ExprTree::Cast(cast) => {
+                    if cast.operator() == CastOp::As {
+                        self.sendable_as_expression(tree, cast);
+                    }
+                    self.tree_judges(cast.operand());
+                }
+                ExprTree::Ternary(ternary) => {
+                    self.tree_judges(ternary.condition());
+                    self.tree_judges(ternary.consequence());
+                    self.tree_judges(ternary.alternative());
+                }
+            }
+        }
+
+        fn call_judge(&mut self, tree: &ExprTree, suffix: &SuffixExpression) {
+            let callee = suffix.base();
+            if let ExprTree::Suffix(member) = callee {
+                if member.operator() == SuffixOp::Member {
+                    if let Some(spelled) = member.member_name() {
+                        self.function_apply_call(member, &spelled);
+                        self.limited_stdlib(member.base().span(), &spelled, tree.span());
+                    }
+                }
+            }
+            if let Some(atom) = callee.atom() {
+                if atom.kind() == Some(AtomKind::Identifier) {
+                    if let Some(name) = atom.identifier() {
+                        if LIMITED_STD_GLOBAL_FUNCS.contains(&name.as_str())
+                            && self.typed.resolve(atom.span()).is_none()
+                        {
+                            self.hit(144, tree.span());
+                        }
+                    }
+                }
+            }
+        }
+
+        fn function_apply_call(&mut self, member: &SuffixExpression, spelled: &str) {
+            if !FUNCTION_BIND_MEMBERS.contains(&spelled) {
+                return;
+            }
+            let Some(name) = self.member_fully_qualified_name(member.base(), spelled) else {
+                return;
+            };
+            if FUNCTION_BIND_APIS.contains(&name.as_str()) {
+                let end = member.node().end();
+                let start = end.saturating_sub(spelled.len());
+                self.hit(140, (start, end));
+            }
+        }
+
+        fn member_fully_qualified_name(&self, base: &ExprTree, member: &str) -> Option<String> {
+            if let Some(atom) = base.atom() {
+                if atom.kind() == Some(AtomKind::Identifier) {
+                    if let Some(spelled) = atom.identifier() {
+                        if self.typed.resolve(atom.span()).is_none()
+                            && (spelled == "Function" || spelled == "CallableFunction")
+                        {
+                            return Some(format!("{spelled}.{member}"));
+                        }
+                    }
+                }
+            }
+            let answer = self.lite.lite_type_of(base.span())?;
+            if let Some(owner) = self.declaring_type_name(&answer, member) {
+                return Some(format!("{owner}.{member}"));
+            }
+            if self.is_function_value(&answer) {
+                return Some(format!("Function.{member}"));
+            }
+            None
+        }
+
+        fn is_function_value(&self, answer: &Answer<'a>) -> bool {
+            match &answer.lite {
+                LiteType::Function => true,
+                LiteType::Named { name, .. } => {
+                    matches!(name.as_str(), "Function" | "CallableFunction")
+                        && answer.binding.is_none()
+                }
+                _ => false,
+            }
+        }
+
+        fn declaring_type_name(&self, answer: &Answer<'a>, member: &str) -> Option<String> {
+            let binding = answer.binding?;
+            if !self.typed.is_class_or_interface(binding) {
+                return None;
+            }
+            let mut visited: Vec<SpanKey> = Vec::new();
+            self.declaring_type_name_from(binding, member, &mut visited)
+        }
+
+        fn declaring_type_name_from(
+            &self,
+            binding: SpanKey,
+            member: &str,
+            visited: &mut Vec<SpanKey>,
+        ) -> Option<String> {
+            if visited.contains(&binding) {
+                return None;
+            }
+            visited.push(binding);
+            if let Some(declaration) = self.class_or_interface_decl(binding) {
+                if self
+                    .semantics
+                    .members(declaration)
+                    .iter()
+                    .any(|entry| entry.name == member)
+                {
+                    return self.typed.symbol_name(binding).map(ToString::to_string);
+                }
+            }
+            for base in self.semantics.base_types(binding) {
+                let Some(next) = base.symbol else {
+                    continue;
+                };
+                if let Some(owner) = self.declaring_type_name_from(next, member, visited) {
+                    return Some(owner);
+                }
+            }
+            None
+        }
+
+        fn limited_stdlib(&mut self, object_span: SpanKey, member: &str, call_span: SpanKey) {
+            let Some(object) = self.source.get(object_span.0..object_span.1) else {
+                return;
+            };
+            let restricted = match object {
+                "Object" | "ObjectConstructor" => LIMITED_STD_OBJECT_APIS.contains(&member),
+                "Reflect" => LIMITED_STD_REFLECT_APIS.contains(&member),
+                "ProxyHandler" => LIMITED_STD_PROXY_HANDLER_APIS.contains(&member),
+                _ => false,
+            };
+            if !restricted {
+                return;
+            }
+            if self.typed.resolve(object_span).is_none() {
+                self.hit(144, call_span);
+            }
+        }
+
+        // ── the individual expression judges ────────────────────────────────
+
+        fn instanceof_judge(&mut self, binary: &BinaryExpression) {
+            let left = unwrap_parens(binary.left());
+            let exempt_this = left
+                .atom()
+                .is_some_and(|atom| atom.kind() == Some(AtomKind::This));
+            let primitive = self
+                .lite
+                .lite_type_of(left.span())
+                .map(|answer| matches!(answer.lite, LiteType::Primitive("number" | "boolean")))
+                .unwrap_or(false);
+            let type_name = left.atom().is_some_and(|atom| {
+                atom.kind() == Some(AtomKind::Identifier)
+                    && self
+                        .typed
+                        .resolve(atom.span())
+                        .is_some_and(|declaration| self.typed.is_class_or_interface(declaration))
+            });
+            if !exempt_this && (primitive || type_name) {
+                let at = keyword_span(
+                    self.source,
+                    left.span().1,
+                    binary.right().span().0,
+                    "instanceof",
+                );
+                self.hit(65, at);
+            }
+        }
+
+        fn unary_judge(&mut self, tree: &ExprTree, prefix: &PrefixExpression) {
+            if !matches!(
+                prefix.operator(),
+                PrefixOp::Pos | PrefixOp::Neg | PrefixOp::BitNot
+            ) {
+                return;
+            }
+            let argument = prefix.operand();
+            let not_a_number = match self.lite.lite_type_of(argument.span()) {
+                Some(answer) => !matches!(
+                    answer.lite,
+                    LiteType::Primitive("number" | "bigint") | LiteType::Unknown
+                ),
+                None => false,
+            };
+            let fractional_tilde = prefix.operator() == PrefixOp::BitNot
+                && unwrap_parens(argument)
+                    .atom()
+                    .and_then(|atom| atom.literal())
+                    .is_some_and(|literal| matches!(literal, LiteralValue::Number { .. }))
+                && !self.semantics.is_integer_constant(argument.span());
+            if not_a_number || fractional_tilde {
+                self.hit(55, tree.span());
+            }
+        }
+
+        fn reassignment(&mut self, assignment: &AssignmentExpression) {
+            let ExprTree::Suffix(member) = assignment.left() else {
+                return;
+            };
+            if member.operator() != SuffixOp::Member {
+                return;
+            }
+            let Some(base) = member.base().atom() else {
+                return;
+            };
+            if base.kind() != Some(AtomKind::Identifier) {
+                return;
+            }
+            let Some(spelled) = member.member_name() else {
+                return;
+            };
+            let Some(symbol) = self.typed.resolve(base.span()) else {
+                return;
+            };
+            if let Some(answer) = self.lite.symbol_type(symbol) {
+                if let Some(declaration) = self.answer_class_or_interface(&answer) {
+                    let is_method = self
+                        .semantics
+                        .member(declaration, &spelled)
+                        .is_some_and(|entry| entry.kind.is_method());
+                    if is_method {
+                        self.hit(52, assignment.left().span());
+                    }
+                }
+            }
+            if self
+                .semantics
+                .assigned_member_flags(base.span(), assignment.right().span())
+                .is_some_and(|flags| flags.is_method_assignment())
+            {
+                self.hit(139, assignment.left().span());
+            }
+        }
+
+        fn indexed_access(&mut self, tree: &ExprTree, suffix: &SuffixExpression) {
+            let base = suffix.base();
+            if base
+                .atom()
+                .is_some_and(|atom| atom.kind() == Some(AtomKind::Array))
+            {
+                return;
+            }
+            let Some(answer) = self.lite.lite_type_of(base.span()) else {
+                return;
+            };
+            if !matches!(self.declaration_of_type(&answer), TypeDeclaration::Local(_)) {
+                return;
+            }
+            if answer.lite.is_array_like() {
+                return;
+            }
+            if let Some(name) = answer.lite.name() {
+                if Self::indexable_name(name) {
+                    return;
+                }
+            }
+            if let Some(binding) = answer.binding {
+                if self
+                    .semantics
+                    .ancestor_names(binding)
+                    .iter()
+                    .any(|name| Self::indexable_name(name))
+                {
+                    return;
+                }
+                if self.typed.is_enum(binding) {
+                    return;
+                }
+            }
+            self.hit(29, tree.span());
+        }
+
+        fn indexable_name(name: &str) -> bool {
+            matches!(
+                name,
+                "Array"
+                    | "ReadonlyArray"
+                    | "ConcatArray"
+                    | "ArrayLike"
+                    | "Record"
+                    | "Map"
+                    | "String"
+                    | "Object"
+                    | "object"
+                    | "ESObject"
+                    | "BitVector"
+            ) || TYPED_ARRAY_NAMES.contains(&name)
+        }
+
+        fn spread_judge(&mut self, spread: &Spread, allowed_context: bool) {
+            let allowed = allowed_context
+                && match spread.argument() {
+                    Some(argument) => match self.lite.lite_type_of(argument.span()) {
+                        Some(answer) => match &answer.lite {
+                            LiteType::Array { .. } | LiteType::Tuple | LiteType::Unknown => true,
+                            LiteType::Named { name, .. } => {
+                                Self::indexable_name(name)
+                                    || answer.binding.is_some_and(|binding| {
+                                        self.semantics
+                                            .ancestor_names(binding)
+                                            .iter()
+                                            .any(|name| Self::indexable_name(name))
+                                    })
+                            }
+                            _ => false,
+                        },
+                        None => true,
+                    },
+                    None => false,
+                };
+            if !allowed {
+                self.hit(99, spread.span());
+            }
+        }
+
+        fn thrown_is_error(&self, argument: &Expr) -> bool {
+            match self.lite.lite_type_of(argument.span()) {
+                Some(answer) => match &answer.lite {
+                    LiteType::Named { name, .. } => match answer.binding {
+                        Some(binding) => {
+                            self.semantics.derives_from_any(binding, &[ERROR_TYPE_NAME])
+                        }
+                        None => name == ERROR_TYPE_NAME,
+                    },
+                    LiteType::Unknown => true,
+                    _ => false,
+                },
+                None => true,
+            }
+        }
+
+        fn sendable_as_expression(&mut self, tree: &ExprTree, cast: &CastExpression) {
+            let Some(cast_type) = cast.cast_type() else {
+                return;
+            };
+            if !self
+                .semantics
+                .type_node_is_sendable_class_or_interface(cast_type.span())
+            {
+                return;
+            }
+            if self
+                .semantics
+                .expression_is_sendable_class_or_interface(cast.operand().span())
+            {
+                return;
+            }
+            let judged = match self.lite.lite_type_of(cast.operand().span()) {
+                Some(answer) => match &answer.lite {
+                    LiteType::Primitive(name) => *name != "null" && *name != "undefined",
+                    LiteType::Named { .. } => answer.binding.is_some(),
+                    _ => false,
+                },
+                None => false,
+            };
+            if judged {
+                self.hit(161, tree.span());
+            }
+        }
+
+        // ── atoms ───────────────────────────────────────────────────────────
+
+        fn enter_atom(&mut self, atom: &Atom, node: &WalkNode, stack: &WalkStack<'_>) {
+            match atom.kind() {
+                Some(AtomKind::Identifier) => self.identifier_judge(atom, stack),
+                Some(AtomKind::ArrowFunction) => self.arrow_judge(atom, node),
+                Some(AtomKind::FunctionExpression) => self.function_expression_judge(atom, node),
+                Some(AtomKind::New) => self.new_judge(atom),
+                Some(AtomKind::Array) => {
+                    for element in atom.array_elements() {
+                        if let ArrayElement::Spread(spread) = element {
+                            self.spread_judge(&spread, true);
+                        }
+                    }
+                }
+                Some(AtomKind::Object) => {
+                    for entry in atom.object_entries() {
+                        let computed = entry.computed();
+                        if computed {
+                            if let (Some(key_text), Some(key_span)) =
+                                (entry.key_text(), entry.key_span())
+                            {
+                                if !self.in_sendable_class(stack)
+                                    && !self.valid_computed_name(&key_text, key_span)
+                                {
+                                    self.hit(1, bracket_span(self.source, key_span));
+                                }
+                            }
+                        } else if let Some(key_text) = entry.key_text() {
+                            if numeric_key_text(&key_text) {
+                                if let Some(key_span) = entry.key_span() {
+                                    self.numeric_object_property(atom, key_span);
+                                }
+                            }
+                        }
+                        if entry.kind() == ObjectEntryKind::Spread {
+                            self.hit(99, entry.span());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn arrow_judge(&mut self, atom: &Atom, node: &WalkNode) {
+            let Some(parts) = atom.arrow_parts() else {
+                return;
+            };
+            if parts.return_type().is_some() {
+                return;
+            }
+            match parts.body() {
+                Some(ArrowBody::Expression(expression)) => {
+                    if self.call_omits_return_type(&expression.tree()) {
+                        self.hit(90, atom.span());
+                    }
+                }
+                Some(ArrowBody::Block(_)) => {
+                    self.scans.push(ReturnScan {
+                        root: node.span(),
+                        anchor: atom.span(),
+                        found: false,
+                    });
+                }
+                None => {}
+            }
+        }
+
+        fn function_expression_judge(&mut self, atom: &Atom, node: &WalkNode) {
+            let Some(parts) = atom.function_parts() else {
+                return;
+            };
+            let Some(name) = parts.name() else {
+                return;
+            };
+            if parts.return_type().is_some() || parts.body().is_none() {
+                return;
+            }
+            let Some(anchor) = find_name_in_span(self.source, atom.span(), &name) else {
+                return;
+            };
+            self.scans.push(ReturnScan {
+                root: node.span(),
+                anchor,
+                found: false,
+            });
+        }
+
+        fn new_judge(&mut self, atom: &Atom) {
+            let Some(parts) = atom.new_parts() else {
+                return;
+            };
+            if let Some(callee) = parts.callee() {
+                if callee.kind() == Some(AtomKind::Identifier) {
+                    if let Some(declaration) = self.typed.resolve(callee.span()) {
+                        if self.semantics.is_sendable_class_or_interface(declaration) {
+                            for argument in parts.type_arguments() {
+                                if !self.semantics.is_sendable_type(argument.span()) {
+                                    self.hit(156, argument.span());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.taskpool_judge(&parts);
+        }
+
+        fn taskpool_judge(&mut self, parts: &NewParts) {
+            let Some(chain) = parts.callee_chain() else {
+                return;
+            };
+            let ExprTree::Suffix(member) = &chain else {
+                return;
+            };
+            if member.operator() != SuffixOp::Member {
+                return;
+            }
+            let Some(spelled) = member.member_name() else {
+                return;
+            };
+            if !TASKPOOL_APIS.contains(&spelled.as_str()) {
+                return;
+            }
+            let Some(base) = member.base().atom() else {
+                return;
+            };
+            if base.kind() != Some(AtomKind::Identifier) {
+                return;
+            }
+            let Some(base_name) = base.identifier() else {
+                return;
+            };
+            if !TASKPOOL_BASE_NAMES.contains(&base_name.as_str()) {
+                return;
+            }
+            let Some(declaration) = self.typed.resolve(base.span()) else {
+                return;
+            };
+            if !self
+                .typed
+                .has_flag(declaration, semantic_types::SymbolFlagSet::IMPORT)
+            {
+                return;
+            }
+            for argument in parts.arguments().into_iter().take(2) {
+                let expression = match argument {
+                    Argument::Spread(_) => break,
+                    Argument::Expression(expression) => expression,
+                };
+                let string_like = self
+                    .lite
+                    .lite_type_of(expression.span())
+                    .map(|answer| matches!(answer.lite, LiteType::Primitive("string")))
+                    .unwrap_or(false);
+                if string_like {
+                    continue;
+                }
+                if self.non_concurrent_function_argument(&expression) {
+                    self.hit(183, expression.span());
+                }
+                break;
+            }
+        }
+
+        fn non_concurrent_function_argument(&self, expression: &Expr) -> bool {
+            let tree = expression.tree();
+            if let Some(atom) = tree.atom() {
+                if atom.kind() == Some(AtomKind::Identifier) {
+                    let Some(declaration) = self.typed.resolve(atom.span()) else {
+                        return false;
+                    };
+                    if self.typed.is_function(declaration) {
+                        return !self.is_concurrent_function(declaration);
+                    }
+                    return self.typed.is_class(declaration);
+                }
+                if atom.kind() == Some(AtomKind::New) {
+                    let Some(parts) = atom.new_parts() else {
+                        return false;
+                    };
+                    return parts.callee().is_some_and(|callee| {
+                        callee.kind() == Some(AtomKind::Identifier)
+                            && self
+                                .typed
+                                .resolve(callee.span())
+                                .is_some_and(|declaration| self.typed.is_class(declaration))
+                    });
+                }
+                return false;
+            }
+            if let ExprTree::Suffix(suffix) = &tree {
+                if suffix.operator() == SuffixOp::Member {
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn is_concurrent_function(&self, declaration: SpanKey) -> bool {
+            let Some(declarations) = self.typed.declarations(declaration) else {
+                return false;
+            };
+            declarations.iter().any(|candidate| {
+                if candidate.kind != SymbolKind::Function {
+                    return false;
+                }
+                let spelled_on_declaration = self.item_at(candidate.span).is_some_and(|item| {
+                    item.decorators()
+                        .any(|decorator| decorator.name().as_deref() == Some(CONCURRENT_DECORATOR))
+                });
+                if spelled_on_declaration
+                    || decorator_before(self.source, candidate.span, CONCURRENT_DECORATOR)
+                    || blanked_decorator(self.source, candidate.span)
+                {
+                    return true;
+                }
+                self.item_at(candidate.span).is_some_and(|item| {
+                    item.block_items().next().is_some_and(|statement| {
+                        statement
+                            .statement_shape()
+                            .is_some_and(|shape| match shape {
+                                StatementShape::Expression(expression) => expression
+                                    .expression()
+                                    .and_then(|expression| expression.literal())
+                                    .and_then(|literal| literal.as_str().map(str::to_owned))
+                                    .is_some_and(|text| text.trim() == USE_CONCURRENT_DIRECTIVE),
+                                _ => false,
+                            })
+                    })
+                })
+            })
+        }
+
+        fn identifier_judge(&mut self, atom: &Atom, stack: &WalkStack<'_>) {
+            let span = atom.span();
+            let Some((_, tree)) = nearest_expression_frame(stack) else {
+                return;
+            };
+            let Some(site) = atom_site(&tree, span) else {
+                return;
+            };
+            if self
+                .typed
+                .builtin_symbol(span)
+                .is_some_and(|builtin| builtin == BuiltinSymbol::GlobalThis)
+                && site == AtomSite::MemberBase
+            {
+                self.hit(137, span);
+                return;
+            }
+            let Some(symbol) = self.typed.resolve(span) else {
+                return;
+            };
+            let class_or_enum = self.typed.is_class(symbol) || self.typed.is_enum(symbol);
+            let value_module = self.typed.is_value_module(symbol);
+            if !class_or_enum && !value_module {
+                return;
+            }
+            // `export = <expr>`: the reference's `value_context` excludes the parent kinds
+            // `TSExportAssignment` / the import-export specifiers (`typescript.js:164222`'s
+            // caller), so `export = Utils;` does **not** use the namespace as a value
+            // (`fixtures/arkts-export-assignment`'s golden has no `10605114`). The facade keeps
+            // `export =` as an `EXPORT_STATEMENT` item carrying the expression, and the walk
+            // stack holds that item frame around the atom.
+            if Self::in_export_assignment(span, stack) {
+                return;
+            }
+            if value_module {
+                if self.namespace_merged_with_type(symbol) || !value_context(site) {
+                    return;
+                }
+                self.hit(114, span);
+                return;
+            }
+            if self.declared_as_struct(symbol) {
+                return;
+            }
+            if !value_context(site) || self.allowed_class_value_context(span, stack) {
+                return;
+            }
+            if !self.returned_value(stack) {
+                return;
+            }
+            self.hit(149, span);
+        }
+
+        /// Is `span` inside an `export = <expr>` payload? (see the call site)
+        fn in_export_assignment(span: SpanKey, stack: &WalkStack<'_>) -> bool {
+            stack.frames().iter().rev().any(|frame| {
+                frame.node().item().is_some_and(|item| {
+                    item.export_assignment().is_some_and(|expression| {
+                        let (start, end) = expression.span();
+                        start <= span.0 && span.1 <= end
+                    })
+                })
+            })
+        }
+
+        fn namespace_merged_with_type(&self, symbol: SpanKey) -> bool {
+            self.typed.declarations(symbol).is_some_and(|declarations| {
+                declarations
+                    .iter()
+                    .any(|declaration| declaration.kind.is_type_declaration())
+            })
+        }
+
+        fn declared_as_struct(&self, symbol: SpanKey) -> bool {
+            let Some(declarations) = self.typed.declarations(symbol) else {
+                return false;
+            };
+            declarations.iter().any(|declaration| {
+                if declaration.kind != SymbolKind::Class {
+                    return false;
+                }
+                let Some(item) = self.item_at(declaration.span) else {
+                    return false;
+                };
+                if let Some(name) = class_name_span(self.source, &item) {
+                    if struct_keyword_before(self.source, name.0) {
+                        return true;
+                    }
+                }
+                item.decorators().any(|decorator| {
+                    matches!(
+                        decorator.name().as_deref(),
+                        Some(
+                            "Component"
+                                | "ComponentV2"
+                                | "Entry"
+                                | "CustomDialog"
+                                | "Preview"
+                                | "Reusable"
+                        )
+                    )
+                })
+            })
+        }
+
+        fn allowed_class_value_context(&self, ident_span: SpanKey, stack: &WalkStack<'_>) -> bool {
+            let mut context = ident_span;
+            if let Some(object) = container_atom(stack, ContainerKind::ObjectLiteral) {
+                if object
+                    .object_entries()
+                    .iter()
+                    .any(|entry| entry.value().map(|value| value.span()) == Some(context))
+                {
+                    context = object.span();
+                }
+            }
+            if let Some(arrow) = container_atom(stack, ContainerKind::Arrow) {
+                if let Some(parts) = arrow.arrow_parts() {
+                    let body = parts.body().and_then(|body| match body {
+                        ArrowBody::Expression(expression) => Some(expression.span()),
+                        _ => None,
+                    });
+                    if body == Some(context) {
+                        context = arrow.span();
+                    }
+                }
+            }
+            let Some(callee) = self.enclosing_callee_of_argument(stack, context) else {
+                return false;
+            };
+            if callee.span() == context {
+                return false;
+            }
+            self.is_any_type(&callee) || self.has_library_type(&callee)
+        }
+
+        fn enclosing_callee_of_argument(
+            &self,
+            stack: &WalkStack<'_>,
+            argument_span: SpanKey,
+        ) -> Option<ExprTree> {
+            for frame in stack.frames().iter().rev() {
+                let Some(expression) = frame.node().expr() else {
+                    continue;
+                };
+                let tree = expression.tree();
+                if let Some(callee) = call_with_argument(&tree, argument_span) {
+                    return Some(callee);
+                }
+            }
+            None
+        }
+
+        fn is_any_type(&self, callee: &ExprTree) -> bool {
+            if let Some(atom) = callee.atom() {
+                if atom.kind() == Some(AtomKind::Parenthesized) {
+                    if let Some(inner) = atom.parenthesized() {
+                        return self.is_any_type(&inner.tree());
+                    }
+                }
+                if atom.kind() == Some(AtomKind::Identifier) {
+                    let Some(declaration) = self.typed.resolve(atom.span()) else {
+                        return false;
+                    };
+                    return self.annotation_is_any(declaration);
+                }
+                return false;
+            }
+            if let ExprTree::Cast(cast) = callee {
+                if cast.operator() == CastOp::As {
+                    return cast
+                        .cast_type()
+                        .is_some_and(|ty| self.type_text_is_any(&ty));
+                }
+            }
+            false
+        }
+
+        fn annotation_is_any(&self, declaration: SpanKey) -> bool {
+            let Some(declaration) = self.lite.symbols().declaration_at(declaration) else {
+                return false;
+            };
+            let Some(annotation) = declaration.annotation else {
+                return false;
+            };
+            let Some(text) = self.source.get(annotation.0..annotation.1) else {
+                return false;
+            };
+            let mut text = text.trim();
+            while let Some(inner) = text
+                .strip_prefix('(')
+                .and_then(|tail| tail.strip_suffix(')'))
+            {
+                text = inner.trim();
+            }
+            text == "any"
+        }
+
+        fn type_text_is_any(&self, ty: &Ty) -> bool {
+            let mut text = ty.text().trim().to_owned();
+            while let Some(inner) = text
+                .strip_prefix('(')
+                .and_then(|tail| tail.strip_suffix(')'))
+            {
+                text = inner.trim().to_owned();
+            }
+            text == "any"
+        }
+
+        fn has_library_type(&self, callee: &ExprTree) -> bool {
+            if let Some(atom) = callee.atom() {
+                return match atom.kind() {
+                    Some(AtomKind::Parenthesized) => atom
+                        .parenthesized()
+                        .is_some_and(|inner| self.has_library_type(&inner.tree())),
+                    Some(AtomKind::Identifier) => match self.typed.resolve(atom.span()) {
+                        None => true,
+                        Some(declaration) => self.imported_from_package(declaration, &atom),
+                    },
+                    _ => false,
+                };
+            }
+            match callee {
+                ExprTree::Suffix(suffix) => match suffix.operator() {
+                    SuffixOp::Member | SuffixOp::Subscript | SuffixOp::NonNull => {
+                        self.has_library_type(suffix.base())
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+        }
+
+        fn imported_from_package(&self, declaration: SpanKey, atom: &Atom) -> bool {
+            let Some(declarations) = self.typed.declarations(declaration) else {
+                return false;
+            };
+            if !declarations
+                .iter()
+                .all(|candidate| candidate.kind == SymbolKind::Import)
+            {
+                return false;
+            }
+            let Some(name) = atom.identifier() else {
+                return false;
+            };
+            match self.imports.get(&name) {
+                Some(Some(request)) => !request.starts_with('.') && !request.starts_with('/'),
+                _ => false,
+            }
+        }
+
+        fn returned_value(&self, stack: &WalkStack<'_>) -> bool {
+            let Some((index, _)) = nearest_expression_frame(stack) else {
+                return false;
+            };
+            // The grammar wraps the operands of a statement in `_expressions` /
+            // `_expr_tail` nodes; those are transparent to the oxc parent chain.
+            for frame in stack.frames()[..index].iter().rev() {
+                if frame.node().class() == WalkClass::Other {
+                    continue;
+                }
+                return frame.node().item().is_some_and(|item| {
+                    item.statement_shape()
+                        .is_some_and(|shape| matches!(shape, StatementShape::Return(_)))
+                });
+            }
+            false
+        }
+
+        // ── types ───────────────────────────────────────────────────────────
+
+        fn enter_ty(&mut self, ty: &Ty, stack: &WalkStack<'_>) {
+            if !matches!(
+                ty.form(),
+                TyForm::Identifier | TyForm::Generic | TyForm::Nested
+            ) {
+                return;
+            }
+            let Some(full_name) = ty.name() else {
+                return;
+            };
+            let name = full_name
+                .rsplit('.')
+                .next()
+                .unwrap_or(full_name.as_str())
+                .to_owned();
+            let Some(head) = ty.head() else {
+                return;
+            };
+            let anchor = (head.start(), head.end());
+            if !self.seen_types.insert(anchor) {
+                return;
+            }
+            if LIMITED_STANDARD_UTILITY_TYPES.contains(&name.as_str()) {
+                self.hit(138, anchor);
+            } else if name == "Partial" {
+                let arguments = ty.type_arguments();
+                if arguments.len() == 1 {
+                    if let Some(argument) = arguments.first() {
+                        let declaration = match self.lite.type_lite(argument.span()) {
+                            Some(answer) => self.declaration_of_type(&answer),
+                            None => TypeDeclaration::Unknown,
+                        };
+                        if matches!(
+                            declaration,
+                            TypeDeclaration::NotADeclaration | TypeDeclaration::Unknown
+                        ) {
+                            self.hit(138, anchor);
+                        }
+                    }
+                }
+            }
+            if name == "ESObject" && !self.es_object_allowed(stack) {
+                self.hit(151, anchor);
+            }
+        }
+
+        /// `isEsObjectPossiblyAllowed`: the positions where an `ESObject`
+        /// annotation is tolerated.
+        fn es_object_allowed(&self, stack: &WalkStack<'_>) -> bool {
+            for frame in stack.frames().iter().rev() {
+                let node = frame.node();
+                match node.class() {
+                    // A type ancestor is another reference (`Array<ESObject>`) or
+                    // an array type (`ESObject[]`); both positions are allowed.
+                    WalkClass::Type => return true,
+                    WalkClass::Other => continue,
+                    WalkClass::Parameter | WalkClass::ClassMember => return true,
+                    WalkClass::Declaration | WalkClass::Statement => {
+                        let Some(item) = node.item() else {
+                            return false;
+                        };
+                        return matches!(
+                            item.kind(),
+                            ItemKind::Function
+                                | ItemKind::ArktsFunction
+                                | ItemKind::LexicalDeclaration
+                                | ItemKind::VariableDeclaration
+                                | ItemKind::UsingDeclaration
+                        );
+                    }
+                    WalkClass::Expression => {
+                        if node
+                            .atom()
+                            .and_then(|atom| atom.kind())
+                            .is_some_and(|kind| {
+                                matches!(kind, AtomKind::New | AtomKind::ArrowFunction)
+                            })
+                        {
+                            return true;
+                        }
+                        if let Some(expression) = node.expr() {
+                            if let ExprTree::Cast(cast) = expression.tree() {
+                                if cast.operator() == CastOp::As {
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                    WalkClass::Pattern | WalkClass::Program => return false,
+                }
+            }
+            false
+        }
+
+        // ── typed helpers ───────────────────────────────────────────────────
+
+        fn item_at(&self, span: SpanKey) -> Option<Item> {
+            if let Some(entry) = self.semantics.entry(span) {
+                return Some(entry.declaration().clone());
+            }
+            self.semantics
+                .declarations_entries()
+                .iter()
+                .find(|entry| {
+                    entry.span() == span
+                        || entry.declaration().span() == span
+                        || entry.item().span() == span
+                })
+                .map(|entry| entry.declaration().clone())
+        }
+
+        fn class_or_interface_decl(&self, binding: SpanKey) -> Option<SpanKey> {
+            if let Some(span) = self.semantics.class_or_interface_span(binding) {
+                return Some(span);
+            }
+            if let Some(item) = self.item_at(binding) {
+                if matches!(
+                    item.kind(),
+                    ItemKind::Class | ItemKind::Component | ItemKind::Struct | ItemKind::Interface
+                ) {
+                    return Some(item.span());
+                }
+            }
+            let name = self.typed.symbol_name(binding)?;
+            self.semantics
+                .declarations_entries()
+                .iter()
+                .find(|entry| {
+                    entry.name() == Some(name)
+                        && matches!(
+                            entry.kind(),
+                            ItemKind::Class
+                                | ItemKind::Component
+                                | ItemKind::Struct
+                                | ItemKind::Interface
+                        )
+                })
+                .map(|entry| entry.declaration().span())
+        }
+
+        fn answer_class_or_interface(&self, answer: &Answer<'a>) -> Option<SpanKey> {
+            let binding = answer.binding?;
+            self.class_or_interface_decl(binding)
+        }
+
+        fn declaration_of_type(&self, answer: &Answer<'a>) -> TypeDeclaration {
+            match &answer.lite {
+                LiteType::Named { name, .. } => match answer.binding {
+                    Some(binding) => match self.class_or_interface_decl(binding) {
+                        Some(span) => TypeDeclaration::Local(span),
+                        None => match self.imported_declaration(name) {
+                            TypeDeclaration::Unknown => TypeDeclaration::NotADeclaration,
+                            other => other,
+                        },
+                    },
+                    None => self.imported_declaration(name),
+                },
+                LiteType::Primitive(_)
+                | LiteType::Array { .. }
+                | LiteType::Tuple
+                | LiteType::Function
+                | LiteType::ObjectLiteral
+                | LiteType::Union => TypeDeclaration::NotADeclaration,
+                LiteType::Unknown => TypeDeclaration::Unknown,
+            }
+        }
+
+        fn imported_declaration(&self, name: &str) -> TypeDeclaration {
+            match self.index.lookup(name) {
+                Some(declaration) if declaration.is_class_or_interface() => {
+                    TypeDeclaration::Imported
+                }
+                Some(_) => TypeDeclaration::NotADeclaration,
+                None => TypeDeclaration::Unknown,
+            }
+        }
+
+        /// 10605001 fault 5, the object-literal site: legal when the literal's
+        /// contextual type says so (`Record`, or a name this file does not
+        /// declare).
+        fn numeric_object_property(&mut self, object: &Atom, key_span: SpanKey) {
+            let exempt = match self.semantics.contextual_type(object.span()) {
+                Some(LiteType::Named { name, .. }) if name == "Record" => true,
+                Some(LiteType::Named { .. }) => {
+                    self.semantics.contextual_binding(object.span()).is_none()
+                }
+                _ => false,
+            };
+            if exempt {
+                return;
+            }
+            self.hit(1, key_span);
+        }
+    }
+
+    // ── the two text passes: refs 177 / 179 ─────────────────────────────────
+
+    impl<'s, 'a> TypedSemanticLite<'s, 'a> {
+        fn sendable_function_overloads(&mut self) {
+            let mut declarations: Vec<(&'a str, u32, bool)> = Vec::new();
+            let mut pending_sendable = false;
+            let mut offset = 0usize;
+            for line in self.source.split_inclusive('\n') {
+                let this_line = offset;
+                offset += line.len();
+                let line = line.strip_suffix('\n').unwrap_or(line);
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let (decorators, rest) = declaration_head(line);
+                let sendable = pending_sendable || decorators.contains(&SENDABLE_DECORATOR);
+                let Some(rest) = rest else {
+                    pending_sendable = sendable;
+                    continue;
+                };
+                let mut at = rest;
+                let (mut start, mut end, mut word) = word_at(line, at);
+                while DECLARATION_MODIFIERS.contains(&word) {
+                    at = end;
+                    let next = word_at(line, at);
+                    start = next.0;
+                    end = next.1;
+                    word = next.2;
+                }
+                if word.is_empty() {
+                    continue;
+                }
+                pending_sendable = false;
+                if word != FUNCTION_KEYWORD {
+                    continue;
+                }
+                let (_, _, name) = word_at(line, end);
+                if name.is_empty() {
+                    continue;
+                }
+                declarations.push((name, (this_line + start) as u32, sendable));
+            }
+            let sendable: Vec<&str> = declarations
+                .iter()
+                .filter(|(_, _, sendable)| *sendable)
+                .map(|(name, ..)| *name)
+                .collect();
+            for (name, start, spells_it) in &declarations {
+                if *spells_it || !sendable.contains(name) {
+                    continue;
+                }
+                let end = *start + FUNCTION_KEYWORD.len() as u32;
+                self.hit(177, (*start as usize, end as usize));
+            }
+        }
+
+        fn sendable_function_as_expr(&mut self) {
+            let mut sendable_aliases: Vec<&'a str> = Vec::new();
+            let mut function_values: Vec<&'a str> = Vec::new();
+            let mut sendable_functions: Vec<&'a str> = Vec::new();
+            let mut pending_sendable = false;
+            for raw in self.source.split_inclusive('\n') {
+                let line = raw.strip_suffix('\n').unwrap_or(raw);
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let (decorators, rest) = declaration_head(line);
+                let sendable = pending_sendable || decorators.contains(&SENDABLE_DECORATOR);
+                let Some(rest) = rest else {
+                    pending_sendable = sendable;
+                    continue;
+                };
+                let (_, mut end, mut word) = word_at(line, rest);
+                while DECLARATION_MODIFIERS.contains(&word) {
+                    let next = word_at(line, end);
+                    end = next.1;
+                    word = next.2;
+                }
+                if word.is_empty() {
+                    continue;
+                }
+                pending_sendable = false;
+                let (_, name_end, name) = word_at(line, end);
+                if name.is_empty() {
+                    continue;
+                }
+                match word {
+                    "type" if sendable => sendable_aliases.push(name),
+                    FUNCTION_KEYWORD if sendable => sendable_functions.push(name),
+                    FUNCTION_KEYWORD => function_values.push(name),
+                    "const" | "let" | "var" => {
+                        let tail = line.get(name_end..).unwrap_or_default();
+                        if tail.contains("=>") || tail.contains(FUNCTION_KEYWORD) {
+                            function_values.push(name);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if sendable_aliases.is_empty() || function_values.is_empty() {
+                return;
+            }
+            let mut line_start = 0usize;
+            for raw in self.source.split_inclusive('\n') {
+                let line = raw.strip_suffix('\n').unwrap_or(raw);
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let mut from = 0usize;
+                while let Some(found) = line.get(from..).and_then(|tail| tail.find(" as ")) {
+                    let at = from + found;
+                    from = at + 4;
+                    let Some((operand_start, operand)) = word_ending_at(line, at) else {
+                        continue;
+                    };
+                    let (_, type_end, type_name) = word_at(line, from);
+                    if type_name.is_empty() || !sendable_aliases.contains(&type_name) {
+                        continue;
+                    }
+                    if !function_values.contains(&operand) || sendable_functions.contains(&operand)
+                    {
+                        continue;
+                    }
+                    self.hit(179, (line_start + operand_start, line_start + type_end));
+                }
+                line_start += raw.len();
+            }
+        }
+    }
+
+    impl<'s, 'a> WalkVisitor for TypedSemanticLite<'s, 'a> {
+        fn enter(&mut self, node: &WalkNode, stack: &WalkStack<'_>) {
+            match node.class() {
+                WalkClass::Declaration | WalkClass::Statement => {
+                    if let Some(item) = node.item() {
+                        self.enter_item(&item, node, stack);
+                    }
+                }
+                WalkClass::ClassMember => {
+                    if let Some(member) = node.member() {
+                        self.enter_member(&member, node, stack);
+                    }
+                }
+                WalkClass::Expression => {
+                    if let Some(expression) = node.expr() {
+                        self.enter_expr(&expression);
+                    }
+                    if let Some(atom) = node.atom() {
+                        self.enter_atom(&atom, node, stack);
+                    }
+                }
+                WalkClass::Type => {
+                    if let Some(ty) = node.ty() {
+                        self.enter_ty(&ty, stack);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn exit(&mut self, node: &WalkNode, _stack: &WalkStack<'_>) {
+            if self
+                .scans
+                .last()
+                .is_some_and(|scan| scan.root == node.span())
+            {
+                let scan = self.scans.pop().expect("checked above");
+                if scan.found {
+                    self.hit(90, scan.anchor);
+                }
+            }
+        }
+    }
+
+    // ── the two UI judges ───────────────────────────────────────────────────
+
+    struct TypedUiJudge<'s, 'a> {
+        source: &'a str,
+        semantics: &'s TypedSemantics<'a>,
+        typed: &'s TypedSymbols<'a>,
+        lite: &'s LiteTypes<'a>,
+        faults: Vec<UiSyntaxFault>,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum MonitorStatus {
+        Pass,
+        Warn,
+        Error,
+    }
+
+    impl<'s, 'a> TypedUiJudge<'s, 'a> {
+        fn finish(&mut self) {
+            self.faults
+                .sort_unstable_by_key(|fault| (fault.line, fault.column));
+        }
+
+        fn report(&mut self, code: &'static str, message: &'static str, offset: usize) {
+            let (line, column) = super::line_column(self.source, offset as u32);
+            self.faults.push(UiSyntaxFault {
+                code,
+                message,
+                line,
+                column,
+            });
+        }
+
+        fn class_carries(&self, item: &Item, name: &str) -> bool {
+            item.decorators()
+                .any(|decorator| decorator.name().as_deref() == Some(name))
+        }
+
+        fn class_is_struct(&self, item: &Item) -> bool {
+            if let Some(name) = class_name_span(self.source, item) {
+                if struct_keyword_before(self.source, name.0) {
+                    return true;
+                }
+            }
+            [
+                "Component",
+                "ComponentV2",
+                "Entry",
+                "CustomDialog",
+                "Preview",
+                "Reusable",
+            ]
+            .iter()
+            .any(|name| self.class_carries(item, name))
+        }
+
+        /// `checkEnvDecorator` → `checkEnvType` → `validateEnvType`.
+        fn env_types(&mut self, item: &Item) {
+            for member in item.members() {
+                let kind = member.class_element_kind();
+                if kind != ClassElementKind::Field {
+                    continue;
+                }
+                let Some(env) = member
+                    .decorators()
+                    .find(|decorator| decorator.name().as_deref() == Some("Env"))
+                else {
+                    continue;
+                };
+                if env_takes_key_arm(&env) {
+                    continue;
+                }
+                let lite = if member.is_accessor() {
+                    member
+                        .type_annotation()
+                        .and_then(|ty| self.lite.type_lite(ty.span()))
+                        .map(|answer| (answer.lite, answer.binding))
+                } else {
+                    match member.type_annotation() {
+                        Some(ty) => self
+                            .lite
+                            .type_lite(ty.span())
+                            .map(|answer| (answer.lite, answer.binding)),
+                        None => match member.initializer() {
+                            Some(initializer) => self
+                                .lite
+                                .lite_type_of(initializer.span())
+                                .map(|answer| (answer.lite, answer.binding)),
+                            None => None,
+                        },
+                    }
+                };
+                let (lite, binding) = lite.unwrap_or((LiteType::Unknown, None));
+                if self.env_type_allowed(&lite, binding, 0) {
+                    continue;
+                }
+                let anchor = member
+                    .decorators()
+                    .map(|decorator| decorator.start())
+                    .fold(member.span().0, usize::min);
+                self.report("10905251", ENV_TYPE_MESSAGE, anchor);
+            }
+        }
+
+        fn env_type_allowed(
+            &self,
+            lite: &LiteType<'a>,
+            binding: Option<SpanKey>,
+            depth: usize,
+        ) -> bool {
+            if depth >= 4 {
+                return false;
+            }
+            match lite {
+                LiteType::Primitive(name) => ENV_ALLOWED_TYPES.contains(name),
+                LiteType::Named { name, .. } => {
+                    if ENV_ALLOWED_TYPES.contains(&name.as_str()) {
+                        return true;
+                    }
+                    let Some(binding) = binding else {
+                        return false;
+                    };
+                    if let Some(alias) = self.alias_type(binding) {
+                        if let Some(answer) = self.lite.type_lite(alias) {
+                            return self.env_type_allowed(&answer.lite, answer.binding, depth + 1);
+                        }
+                    }
+                    self.semantics.derives_from_any(binding, &ENV_ALLOWED_TYPES)
+                }
+                LiteType::Unknown => true,
+                _ => false,
+            }
+        }
+
+        fn alias_type(&self, binding: SpanKey) -> Option<SpanKey> {
+            let entry = self.semantics.entry(binding)?;
+            if entry.kind() != ItemKind::TypeAlias {
+                return None;
+            }
+            entry.declaration().type_alias_type().map(|ty| ty.span())
+        }
+
+        /// `checkSyncMonitorDecoratorArgInStruct` / `…InClass` →
+        /// `validateSyncMonitorArgExist`.
+        fn sync_monitor_paths(&mut self, item: &Item, struct_side: bool) {
+            for member in item.members() {
+                let kind = member.class_element_kind();
+                if matches!(
+                    kind,
+                    ClassElementKind::EnumMember
+                        | ClassElementKind::IndexSignature
+                        | ClassElementKind::CallSignature
+                        | ClassElementKind::ConstructSignature
+                        | ClassElementKind::StaticBlock
+                        | ClassElementKind::Error
+                ) {
+                    continue;
+                }
+                for decorator in member.decorators() {
+                    if decorator.name().as_deref() != Some("SyncMonitor") {
+                        continue;
+                    }
+                    if !decorator.is_call() {
+                        continue;
+                    }
+                    let Some(argument) = decorator.arguments().into_iter().next() else {
+                        continue;
+                    };
+                    let Some(path) = argument
+                        .literal()
+                        .and_then(|literal| literal.as_str().map(str::to_owned))
+                    else {
+                        continue;
+                    };
+                    if !self.path_is_unresolvable(item, struct_side, &path) {
+                        continue;
+                    }
+                    let at = raw_position(self.source, argument.span().0);
+                    self.report("10905366", SYNC_MONITOR_PATH_MESSAGE, at);
+                }
+            }
+        }
+
+        fn path_is_unresolvable(&self, item: &Item, struct_side: bool, path: &str) -> bool {
+            let trimmed = path.trim();
+            if trimmed.is_empty() || trimmed.starts_with('.') {
+                return true;
+            }
+            let segments: Vec<&str> = trimmed.split('.').collect();
+            if segments.iter().any(|segment| segment.is_empty()) {
+                return true;
+            }
+            let class_span = item.span();
+            let mut status = MonitorStatus::Pass;
+            let mut current = if struct_side {
+                let Some(reading) = self.member_reading(class_span, segments[0]) else {
+                    return true;
+                };
+                if !reading
+                    .decorators
+                    .iter()
+                    .any(|name| V2_STATE_DECORATORS.contains(&name.as_str()))
+                {
+                    status = MonitorStatus::Warn;
+                }
+                (reading.lite, reading.binding)
+            } else {
+                let Some(binding) = self.typed.symbol_of_declaration(class_span) else {
+                    return false;
+                };
+                let Some(name) = self.typed.symbol_name(binding) else {
+                    return false;
+                };
+                (
+                    LiteType::Named {
+                        name: name.to_owned(),
+                        args: 0,
+                        symbol: None,
+                    },
+                    Some(binding),
+                )
+            };
+            let start = usize::from(struct_side);
+            for segment in &segments[start..] {
+                if self.is_basic_type(&current.0, current.1) {
+                    status = MonitorStatus::Error;
+                    break;
+                }
+                let Some(binding) = current.1 else {
+                    break;
+                };
+                match self.find_traced_member(binding, segment) {
+                    Some((reading, traced)) => {
+                        if !traced {
+                            status = MonitorStatus::Warn;
+                        }
+                        current = (reading.lite, reading.binding);
+                    }
+                    None => {
+                        status = MonitorStatus::Error;
+                        break;
+                    }
+                }
+            }
+            status == MonitorStatus::Error
+        }
+
+        fn is_basic_type(&self, lite: &LiteType<'a>, binding: Option<SpanKey>) -> bool {
+            match lite {
+                LiteType::Primitive(_) => true,
+                LiteType::Named { .. } => {
+                    binding.is_some_and(|binding| self.typed.is_enum(binding))
+                }
+                _ => false,
+            }
+        }
+
+        fn find_traced_member(&self, binding: SpanKey, name: &str) -> Option<(Reading<'a>, bool)> {
+            let mut visited: Vec<SpanKey> = Vec::new();
+            self.find_traced_member_from(binding, name, &mut visited)
+        }
+
+        fn find_traced_member_from(
+            &self,
+            binding: SpanKey,
+            name: &str,
+            visited: &mut Vec<SpanKey>,
+        ) -> Option<(Reading<'a>, bool)> {
+            if visited.contains(&binding) {
+                return None;
+            }
+            visited.push(binding);
+            if let Some(declaration) = self.class_or_interface_decl(binding) {
+                if let Some(reading) = self.member_reading(declaration, name) {
+                    let traced = reading
+                        .decorators
+                        .iter()
+                        .any(|decorator| TRACED_DECORATORS.contains(&decorator.as_str()));
+                    return Some((reading, traced));
+                }
+            }
+            let entry_span = self.entry_span(binding)?;
+            for base in self.semantics.base_types(entry_span) {
+                let Some(next) = base.symbol else {
+                    continue;
+                };
+                if let Some(found) = self.find_traced_member_from(next, name, visited) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+
+        /// Any span a declaration is known by → the entry span a typed query
+        /// (`members` / `base_types`) is keyed by.
+        fn entry_span(&self, span: SpanKey) -> Option<SpanKey> {
+            if let Some(entry) = self.semantics.entry(span) {
+                return Some(entry.declaration().span());
+            }
+            self.item_at(span).map(|item| item.span())
+        }
+
+        fn item_at(&self, span: SpanKey) -> Option<Item> {
+            if let Some(entry) = self.semantics.entry(span) {
+                return Some(entry.declaration().clone());
+            }
+            self.semantics
+                .declarations_entries()
+                .iter()
+                .find(|entry| {
+                    entry.span() == span
+                        || entry.declaration().span() == span
+                        || entry.item().span() == span
+                })
+                .map(|entry| entry.declaration().clone())
+        }
+
+        /// `findPropertyInClass` + `findPropertyInBaseTypes`: the first member
+        /// named `name` reachable from `declaration`.
+        fn member_reading(&self, declaration: SpanKey, name: &str) -> Option<Reading<'a>> {
+            let entry = self.semantics.entry(declaration)?;
+            if !matches!(
+                entry.kind(),
+                ItemKind::Class | ItemKind::Component | ItemKind::Struct | ItemKind::Interface
+            ) {
+                return None;
+            }
+            let item = entry.declaration();
+            for member in item.members() {
+                if member.name().as_deref() != Some(name) {
+                    continue;
+                }
+                let decorators: Vec<String> = member
+                    .decorators()
+                    .filter_map(|decorator| decorator.name())
+                    .collect();
+                return match member.class_element_kind() {
+                    ClassElementKind::Field => {
+                        let answer = if member.is_accessor() {
+                            member
+                                .type_annotation()
+                                .and_then(|ty| self.lite.type_lite(ty.span()))
+                        } else {
+                            match member.type_annotation() {
+                                Some(ty) => self.lite.type_lite(ty.span()),
+                                None => member.initializer().and_then(|initializer| {
+                                    self.lite.lite_type_of(initializer.span())
+                                }),
+                            }
+                        };
+                        Some(match answer {
+                            Some(answer) => Reading {
+                                decorators,
+                                lite: answer.lite,
+                                binding: answer.binding,
+                            },
+                            None => Reading {
+                                decorators,
+                                lite: LiteType::Unknown,
+                                binding: None,
+                            },
+                        })
+                    }
+                    ClassElementKind::Method => Some(Reading {
+                        decorators,
+                        lite: LiteType::Function,
+                        binding: None,
+                    }),
+                    _ => None,
+                };
+            }
+            None
+        }
+
+        fn class_or_interface_decl(&self, binding: SpanKey) -> Option<SpanKey> {
+            if let Some(span) = self.semantics.class_or_interface_span(binding) {
+                return Some(span);
+            }
+            if let Some(item) = self.item_at(binding) {
+                if matches!(
+                    item.kind(),
+                    ItemKind::Class | ItemKind::Component | ItemKind::Struct | ItemKind::Interface
+                ) {
+                    return Some(item.span());
+                }
+            }
+            let name = self.typed.symbol_name(binding)?;
+            self.semantics
+                .declarations_entries()
+                .iter()
+                .find(|entry| {
+                    entry.name() == Some(name)
+                        && matches!(
+                            entry.kind(),
+                            ItemKind::Class
+                                | ItemKind::Component
+                                | ItemKind::Struct
+                                | ItemKind::Interface
+                        )
+                })
+                .map(|entry| entry.declaration().span())
+        }
+    }
+
+    /// `preCheckEnvDecoratorArg`: the argument is a `WritableEnvKey.…` /
+    /// `ReadonlyEnvKey.…` access.
+    fn env_takes_key_arm(decorator: &Decorator) -> bool {
+        let Some(argument) = decorator.arguments().into_iter().next() else {
+            return false;
+        };
+        let ExprTree::Suffix(member) = argument.tree() else {
+            return false;
+        };
+        if member.operator() != SuffixOp::Member {
+            return false;
+        }
+        let Some(base) = member.base().atom() else {
+            return false;
+        };
+        base.kind() == Some(AtomKind::Identifier)
+            && base
+                .identifier()
+                .is_some_and(|name| ENV_KEY_PREFIXES.contains(&name.as_str()))
+    }
+
+    impl<'s, 'a> WalkVisitor for TypedUiJudge<'s, 'a> {
+        fn enter(&mut self, node: &WalkNode, _stack: &WalkStack<'_>) {
+            if node.class() != WalkClass::Declaration {
+                return;
+            }
+            let Some(item) = node.item() else {
+                return;
+            };
+            if !matches!(
+                item.kind(),
+                ItemKind::Class | ItemKind::Component | ItemKind::Struct
+            ) {
+                return;
+            }
+            let is_struct = self.class_is_struct(&item);
+            if is_struct {
+                self.env_types(&item);
+            }
+            let struct_v2 = is_struct && self.class_carries(&item, "ComponentV2");
+            let observed_v2 = !is_struct && self.class_carries(&item, "ObservedV2");
+            if struct_v2 || observed_v2 {
+                self.sync_monitor_paths(&item, struct_v2);
+            }
+        }
+    }
+} // ═══════════════════ C13 · the semantic-lite / UI dual-arm gate ═══════════════════
+  //
+  // Every source below is run through both arms: the retained `oxc`
+  // `SemanticLite` / `UiSyntaxJudge` and the typed `typed_semantic_arm`. The
+  // comparison is C0's diagnostic frame — severity, code, byte offset, line,
+  // column, message, order — built by the same `rule_for_fault` lookup on both
+  // sides, so neither arm can win a field by carrying its own table.
+#[cfg(all(test, feature = "syntax"))]
+mod typed_semantic_gate {
+    use super::*;
+    use crate::syntax::query::walk::{
+        ArmOutcome, Diagnostic as WalkDiagnostic, DiagnosticSeverity,
+    };
+    use std::collections::{BTreeMap, HashSet};
+
+    /// The 29 semantic-lite rows' corpus: every source the rows are exercised
+    /// on, taken from the unit tests above (trigger + legal counterpart for each
+    /// code, plus the extra measured shapes), and the sources of
+    /// `every_implemented_row_fires_somewhere`, where every semantic row must
+    /// stay silent on a syntax-only program.
+    const CASES: &[&str] = &[
+        // ── the implemented-row census (syntax snippets; semantic rows stay silent) ──
+        "class A { #x = 1; }",
+        "let a: any; let b: unknown; let s: symbol;",
+        "type Q = typeof o;",
+        "let f: { (): void; new (): void };",
+        "interface I { [k: string]: number; new (): void; }",
+        "type T = A & B; type C = A extends B ? 1 : 2;",
+        "class A { m(): this {} }",
+        "type T = A[B];",
+        "const r = /a/; const o = {}; delete o.x; if (\"a\" in o) {}",
+        "function* g() { yield 1; } class B { *m() {} }",
+        "function f(x: unknown): x is string { return true; }",
+        "type T = new () => void; import x = require(\"y\");",
+        "export as namespace Foo; export = 1;",
+        "var a = 1; class C { static {} static {} }",
+        "class D { constructor(public x: number) {} }",
+        "const f = function <T>(x: T) { return x; }; const g = <T>(y: T) => y;",
+        "const C2 = class {};",
+        "let y: any; let x = <number>y; let z = { a: 1 } as const;",
+        "let a2 = 1; let b2 = 2; [a2, b2] = [b2, a2]; let c = (1, 2);",
+        "let { a: a3 } = o; try {} catch (e: any) {} for (const k in o) {}",
+        "function h({ a }: { a: number }) {} function outer() { function inner() {} }",
+        "function self() { return this; }",
+        "namespace N { if (true) {} }",
+        "declare module \"a*b\" {}",
+        "import \"m1\"; import { default as d } from \"m2\";",
+        "let q = 1; import * as m2 from \"m3\";",
+        "\"use shared\";\nimport \"m\";\n",
+        "function nt() { new.target; }",
+        "class E { x!: number; }",
+        "// @ts-ignore\n@Foo() class F {}",
+        "const p = import(\"m\", { assert: { type: \"json\" } });",
+        // ── ref 149: ClassesAsObjects ──
+        "class Holder9 {}\nfunction hand9() {\n  return Holder9;\n}\n",
+        "class PointX {\n  x: number = 0;\n}\nconst alias = PointX;\n",
+        "import { AppStorageV2 } from '@kit.ArkUI';\nclass Store {\n  value: number = 1;\n}\nconst connected: Store = AppStorageV2.connect(Store, 'k', () => new Store())!;\n",
+        "class Store {\n  value: number = 1;\n}\nconst call: any = undefined;\nconst made = call(Store);\n",
+        // ── ref 137: globalThis ──
+        "function touch8(): void {\n  globalThis.anything = 1;\n}\n",
+        "function read8(): number {\n  const anyValue = globalThis;\n  return 1;\n}\n",
+        "class Box8 {}\nconst globalThis = new Box8();\nglobalThis.anything = 1;\n",
+        // ── ref 139: member flags ──
+        "function tagged8(): void {}\ntagged8.extra = function (): void {};\n",
+        "function tagged9(): void {}\ntagged9.extra = 1;\n",
+        "function target9(): void {}\nconst alias9: () => void = target9;\nalias9.extra = function (): void {};\n",
+        // ── ref 140: Function.bind ──
+        "function plain8(): number {\n  return 1;\n}\nconst bound8 = plain8.bind(null);\n",
+        "class Host8 { bind(): void {} }\nconst host8 = new Host8();\nhost8.bind();\n",
+        "function plain9(): number {\n  return 1;\n}\nplain9.apply(null, []);\nplain9.call(null);\n",
+        // ── refs 177 / 183: sendable overload + taskpool ──
+        "@Sendable\nfunction share5(): number;\nfunction share5(): number {\n  return 1;\n}\n",
+        "@Sendable\nfunction shared6(a: number): number;\n@Sendable\nfunction shared6(a: number): number {\n  return a;\n}\n",
+        "@Sendable\nfunction alone6(): number {\n  return 1;\n}\n",
+        "function alone6(): number {\n  return 1;\n}\n",
+        "function plain6(a: number): number;\nfunction plain6(a: number): number {\n  return a;\n}\n",
+        "import taskpool from \"@ohos.taskpool\";\nfunction work5(): void {}\nnew taskpool.Task(work5);\n",
+        "import taskpool from \"@ohos.taskpool\";\n@Concurrent\nfunction work6(): void {}\nnew taskpool.Task(work6);\n",
+        "import taskpool from \"@ohos.taskpool\";\nfunction work7(): void {\n  \"use concurrent\";\n}\nnew taskpool.Task(work7);\n",
+        "import taskpool from \"@ohos.taskpool\";\nfunction work8(): void {}\nnew taskpool.Task(\"name\", work8);\n",
+        "import taskpool from \"@ohos.taskpool\";\nconst taskpoolLocal = 1;\nfunction work9(): void {}\nnew taskpool.Task(work9);\n",
+        "const taskpool = { Task: class {} };\nfunction work9(): void {}\nnew taskpool.Task(work9);\n",
+        "import taskpool from \"@ohos.taskpool\";\nfunction workA(): void {}\nnew taskpool.Other(workA);\n",
+        // ── refs 156 / 161 / 179: sendable types ──
+        "@Sendable\nclass Gossip6<T> {}\nclass Plain6 {}\nconst made6 = new Gossip6<Plain6>();\n",
+        "@Sendable\nclass Gossip6<T> {}\n@Sendable\nclass Shared6 {}\nconst made6 = new Gossip6<Shared6>();\n",
+        "@Sendable\nclass Gossip6<T = Plain6> {}\nclass Plain6 {}\n",
+        "@Sendable\nclass Gossip6<T = number> {}\n",
+        "@Sendable\nclass Gossip6<T> {}\nclass Plain6 {}\nconst ok6 = new Gossip6<number | string>();\n",
+        "@Sendable\nclass Gossip6<T> {}\nclass Plain6 {}\nconst bad6 = new Gossip6<number | Plain6>();\n",
+        "@Sendable\nclass Shared8 {}\nclass Plain8 {}\nconst value8: Plain8 = new Plain8();\nconst cast8 = value8 as Shared8;\n",
+        "@Sendable\nclass Shared8 {}\nconst same8: Shared8 = new Shared8();\nconst cast8 = same8 as Shared8;\n",
+        "interface Shared9 extends ISendable {}\nclass Plain9 {}\nconst value9: Plain9 = new Plain9();\nconst cast9 = value9 as Shared9;\n",
+        "interface Plain9b {}\nclass Plain9c {}\nconst value9b: Plain9c = new Plain9c();\nconst cast9b = value9b as Plain9b;\n",
+        "@Sendable\nclass Shared8 {}\nclass Plain8 {}\nconst value8: Plain8 = new Plain8();\nconst cast8 = value8 as Plain8;\n",
+        "@Sendable\nclass Shared8 {}\nconst cast8 = 1 as Shared8;\n",
+        "@Sendable\ntype SharedFn7 = () => number;\nfunction plainFn7(): number {\n  return 1;\n}\nconst cast7 = plainFn7 as SharedFn7;\n",
+        "@Sendable\ntype SharedFn7 = () => number;\n@Sendable\nfunction shared7(): number {\n  return 1;\n}\nconst cast7 = shared7 as SharedFn7;\n",
+        "type PlainFn7 = () => number;\nfunction plainFn7(): number {\n  return 1;\n}\nconst cast7 = plainFn7 as PlainFn7;\n",
+        "@Sendable\ntype SharedFn7 = () => number;\nlet n7 = 1;\nconst cast7 = n7 as SharedFn7;\n",
+        "@Sendable\ntype SharedFn7 = () => number;\nconst arrow7 = (value: number): number => value;\nconst cast7 = arrow7 as SharedFn7;\n",
+        // ── ref 90: missing return type ──
+        "function p4Inner() {\n  return 1;\n}\nfunction p4Outer() {\n  return p4Inner();\n}\n",
+        "function p4Typed(): number {\n  return 1;\n}\nfunction p4Quiet() {\n  return p4Typed();\n}\n",
+        "class P4Host {\n  m() {\n    return 1;\n  }\n}\n",
+        "function p4Free() {\n  return 1;\n}\nclass P4Host2 {\n  m() {\n    return p4Free();\n  }\n}\n",
+        "interface P4I { m(); }\n",
+        // ── ref 1 faults 4 / 5 ──
+        "const key4 = \"a\";\nclass Computed4 { [key4]: number = 1; }\n",
+        "class Computed5 { [\"a\"]: number = 1; }\n",
+        "class P4Keys1 { 1: number = 0; }\n",
+        "interface P4Keys2 { 1: number; }\n",
+        "function p4Literal() {\n  return { 1: 2 };\n}\n",
+        "function p4Record(): Record<string, number> {\n  return { 1: 2 };\n}\n",
+        // ── refs 4 / 103 / 113 / 104 / 51 / 114 / 138 / 144 / 102 ──
+        "interface Shape1 {}\nclass Shape1 {}\n",
+        "interface Quiet1 {}\ninterface Quiet1 {}\n",
+        "interface Double1 { x: number; }\ninterface Double1 { y: string; }\n",
+        "interface Single1 { x: number; }\n",
+        "enum Colour1 { Red }\nenum Colour1 { Blue }\n",
+        "enum Only1 { Red }\n",
+        "class Holder1 {}\ninterface Reader1 extends Holder1 {}\n",
+        "interface Base1 {}\ninterface Child1 extends Base1 {}\n",
+        "class ImplBase1 {}\nclass Impl1 implements ImplBase1 {}\n",
+        "interface Iface1 {}\nclass Impl2 implements Iface1 {}\n",
+        "namespace Box1 { export const v = 1; }\nconst asObject1 = Box1;\n",
+        "namespace Box2 { export const v = 1; }\nconst member2 = Box2.v;\n",
+        "type Only1 = Exclude<string, number>;\n",
+        "type Items1 = Array<number>;\n",
+        "type Partial1 = Partial<Array<number>>;\n",
+        "type Partial2 = Partial<Only2>;\ntype Only2 = 1;\n",
+        "const frozen1 = Object.freeze({});\n",
+        "const box3 = { freeze() { return 1; } };\nconst value3 = box3.freeze();\n",
+        "interface P1 { m(): number; }\ninterface P2 { m(): string; }\ninterface P3 extends P1, P2 {}\n",
+        "interface Q1 { m(): number; }\ninterface Q2 { m(): number; }\ninterface Q3 extends Q1, Q2 {}\n",
+        // ── ref 29: indexed access ──
+        "class Point4 { x: number = 0; }\nfunction readPoint4(p: Point4) { return p[\"x\"]; }\n",
+        "function readItems4(items: number[]) { return items[0]; }\n",
+        "class Bag extends Array<number> {}\nfunction read(bag: Bag): number {\n  return bag[0];\n}\n",
+        "class Table extends Record<string, number> {}\nfunction read(table: Table): number {\n  return table[\"a\"];\n}\n",
+        "class Point { x: number = 0; }\nfunction read(point: Point): number {\n  return point[0];\n}\n",
+        // ── ref 52: method reassignment ──
+        "class Host4 { m(): number { return 1; } }\nfunction reassign4(h: Host4) { h.m = () => 2; }\n",
+        "class Host5 { x: number = 0; }\nfunction setField5(h: Host5) { h.x = 1; }\n",
+        // ── refs 65 / 99 / 151 / 55 / 111 / 87 ──
+        "const one4 = 1;\nconst check4 = one4 instanceof Number;\n",
+        "class Box6 {}\nconst boxed6 = new Box6();\nconst check6 = boxed6 instanceof Box6;\n",
+        "function spread4(source: Record<string, number>) { return { ...source }; }\n",
+        "function spread5(items: number[]) { return [...items]; }\n",
+        "type Alias5 = ESObject;\n",
+        "let value5: ESObject = 1;\n",
+        "const text1 = \"42\";\nconst parsed1 = +text1;\n",
+        "const count1 = 7;\nconst negated1 = -count1;\n",
+        "const negated3 = -true;\n",
+        "const negated4 = +`x`;\n",
+        "const negated5 = -[1, 2];\n",
+        "const negated6 = ~1.5;\n",
+        "const masked7 = ~1;\n",
+        "const flipped7 = !0;\n",
+        "const negated7 = -1;\n",
+        "const added7 = -1 + -2;\n",
+        "let untyped7: any;\nconst negated8 = -untyped7;\n",
+        "const flag5 = true;\nconst check5 = !flag5 instanceof Boolean;\n",
+        "const check6 = -1 instanceof Number;\n",
+        "const text6 = \"x\";\nconst check7 = text6 instanceof String;\n",
+        "enum Mixed1 {\n  A = 1,\n  B = \"b\",\n}\n",
+        "enum Numeric1 {\n  A = 1,\n  B = A + 1,\n}\n",
+        "enum Mode2 {\n  Off,\n  On,\n}\n",
+        "enum Mixed2 {\n  A,\n  B = 5,\n  C,\n}\n",
+        "enum Expr2 {\n  A = 1,\n  B = A + 1,\n  C = (B * 2) % 5,\n}\n",
+        "enum Named2 {\n  X = 'x',\n  Y = 'y',\n}\n",
+        "enum Mixed3 {\n  A = 1,\n  B = 2,\n  C = \"c\",\n}\n",
+        "enum Mixed4 {\n  A = 'a',\n  B = 2,\n}\n",
+        "class Thing {}\nfunction boom(): void {\n  throw new Thing();\n}\n",
+        "class MyError extends Error {}\nfunction boom(): void {\n  throw new MyError();\n}\n",
+        "class BaseError extends Error {}\nclass MyError extends BaseError {}\nfunction boom(): void {\n  throw new MyError();\n}\n",
+        "function boom(): void {\n  throw \"boom\";\n}\n",
+        "class Box { value: Error = new Error(); }\nfunction boom(box: Box): void {\n  throw box.value;\n}\n",
+        // C12's mapped-type gap, now an ordinary corpus row: the grammar parses
+        // `{ [K in …] }` as `MAPPED_TYPE`, so this arm emits nothing on it and
+        // the equality above holds.
+        "type M = { [K in \"a\"]: 1 };",
+        "type M2 = { readonly [K in \"a\"]?: number };",
+    ];
+
+    /// `@Env` / `@SyncMonitor` sources: the two `10905xxx` criteria.
+    const UI_CASES: &[&str] = &[
+        "@ComponentV2\nclass V {\n  @Env('a.b') size: MySize = new MySize();\n}\nclass Size {}\nclass MySize extends Size {}\n",
+        "@ComponentV2\nclass V {\n  @Env('a.b') size: Size = new Size();\n}\nclass Size {}\n",
+        "@ComponentV2\nclass V {\n  @Env('a.b') count: number = 0;\n}\n",
+        "@ComponentV2\nclass V {\n  @Env('a.b') count = 0;\n}\n",
+        "@ComponentV2\nclass V {\n  @Env(WritableEnvKey.fontSize) size: Scroller = new Scroller();\n}\n",
+        "@ComponentV2\nclass V {\n  @Env('a.b') size: Scroller = new Scroller();\n}\n",
+        "@ComponentV2\nclass V {\n  @Env('a.b') name: string = '';\n}\n",
+        "@ObservedV2\nclass BaseModel {\n  @Trace size: number = 0;\n}\n@ObservedV2\nclass Model extends BaseModel {\n}\n@ComponentV2\nclass V {\n  @Local model: Model = new Model();\n  @SyncMonitor('model.size') onSize() {}\n}\n",
+        "@ObservedV2\nclass Model {\n  @Trace size: number = 0;\n}\n@ComponentV2\nclass V {\n  @Local model: Model = new Model();\n  @SyncMonitor('model.missing') onSize() {}\n}\n",
+        "@ComponentV2\nclass V {\n  plain: number = 0;\n  @SyncMonitor('plain.size') onSize() {}\n}\n",
+        "@ComponentV2\nclass V {\n  @Local count: number = 0;\n  @SyncMonitor('count.size') onSize() {}\n}\n",
+        "@ObservedV2\nclass Model {\n  size: number = 0;\n}\n@ComponentV2\nclass V {\n  @Local model: Model = new Model();\n  @SyncMonitor('model.size') onSize() {}\n}\n",
+        "@ObservedV2\nclass Model {\n  @Trace size: number = 0;\n}\n@ComponentV2\nclass V {\n  @Local model: Model = new Model();\n  @SyncMonitor('model.size') onSize() {}\n}\n",
+    ];
+
+    fn semantic_rows() -> impl Iterator<Item = &'static Rule> {
+        RULES
+            .iter()
+            .filter(|rule| rule.implemented() && rule.semantic_lite())
+    }
+
+    fn is_semantic(finding: &Finding) -> bool {
+        rule_for_fault(finding.fault_id)
+            .is_some_and(|rule| rule.implemented() && rule.semantic_lite())
+    }
+
+    fn oxc_findings(source: &str) -> Vec<Finding> {
+        lint_findings(
+            source,
+            ets_source_language(),
+            &std::collections::HashMap::new(),
+            &DeclarationIndex::default(),
+        )
+        .into_iter()
+        .filter(is_semantic)
+        .collect()
+    }
+
+    fn typed_findings(source: &str) -> (Vec<Finding>, usize) {
+        match typed_semantic_arm::lint(
+            source,
+            &std::collections::HashMap::new(),
+            &DeclarationIndex::default(),
+        ) {
+            typed_semantic_arm::SemanticArm {
+                findings: Some(findings),
+                recovery_regions,
+                parse_error: None,
+            } => (findings, recovery_regions),
+            typed_semantic_arm::SemanticArm {
+                parse_error,
+                findings: None,
+                ..
+            } => panic!("the typed semantic arm could not parse {source:?}: {parse_error:?}"),
+            typed_semantic_arm::SemanticArm {
+                findings: Some(_),
+                parse_error: Some(message),
+                ..
+            } => panic!("the typed semantic arm answered both a tree and an error: {message:?}"),
+        }
+    }
+
+    fn severity(level: Level) -> DiagnosticSeverity {
+        match level {
+            Level::Error => DiagnosticSeverity::Error,
+            Level::Warning => DiagnosticSeverity::Warning,
+        }
+    }
+
+    fn diagnostics(source: &str, findings: &[Finding]) -> Vec<WalkDiagnostic> {
+        findings
+            .iter()
+            .filter_map(|finding| {
+                let rule = rule_for_fault(finding.fault_id)?;
+                if !rule.implemented() || !rule.semantic_lite() {
+                    return None;
+                }
+                Some(WalkDiagnostic::at_offset(
+                    source,
+                    severity(rule.level),
+                    rule.code(),
+                    finding.start as usize,
+                    rule.message,
+                ))
+            })
+            .collect()
+    }
+
+    /// The main criterion: on the 29 semantic-lite rows the two arms answer the
+    /// same sequence.
+    #[test]
+    fn c13_semantic_rows_are_identical_on_both_arms() {
+        let mut failures: Vec<String> = Vec::new();
+        let mut recovery = 0usize;
+        for source in CASES {
+            let (typed, recovery_regions) = typed_findings(source);
+            recovery += recovery_regions;
+            let oxc = diagnostics(source, &oxc_findings(source));
+            let typed = diagnostics(source, &typed);
+            if oxc != typed {
+                failures.push(format!(
+                    "source {source:?}\n  oxc  : {:?}\n  typed: {:?}",
+                    oxc, typed
+                ));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} of {} corpus sources differ:\n{}",
+            failures.len(),
+            CASES.len(),
+            failures.join("\n\n")
+        );
+        let _ = recovery;
+    }
+
+    /// The one inherited grammar gap — **closed** by the C12/C13 + grammar batch:
+    /// `object_type` used to have no mapped-type branch, so `{ [K in "a"]: 1 }`
+    /// parsed as a property signature with a computed name and this arm alone
+    /// reported `10605001` (C12's `10605083` gap reaching one more rule). The
+    /// grammar now routes `{` through `lookAhead(isStartOfMappedType)`
+    /// (`typescript.js:34760`), both arms read a mapped type, and the source is
+    /// kept here with an **empty** expected difference so a regression re-opens it
+    /// as a red test instead of drifting.
+    const GAP_CASES: &[(&str, &[&str], &[&str])] =
+        &[("type T = A[B]; type M = { [K in \"a\"]: 1 };", &[], &[])];
+
+    #[test]
+    fn c13_gap_cases_differ_exactly_as_recorded() {
+        for (source, oxc_only, typed_only) in GAP_CASES {
+            let (typed, _) = typed_findings(source);
+            let mut oxc_codes: Vec<String> = diagnostics(source, &oxc_findings(source))
+                .into_iter()
+                .map(|diagnostic| diagnostic.code)
+                .collect();
+            let mut typed_codes: Vec<String> = diagnostics(source, &typed)
+                .into_iter()
+                .map(|diagnostic| diagnostic.code)
+                .collect();
+            oxc_codes.sort();
+            typed_codes.sort();
+            let mut actual_oxc_only: Vec<String> = oxc_codes
+                .iter()
+                .filter(|code| !typed_codes.contains(code))
+                .cloned()
+                .collect();
+            let mut actual_typed_only: Vec<String> = typed_codes
+                .iter()
+                .filter(|code| !oxc_codes.contains(code))
+                .cloned()
+                .collect();
+            actual_oxc_only.sort();
+            actual_typed_only.sort();
+            let mut expected_oxc: Vec<String> =
+                oxc_only.iter().map(|code| code.to_string()).collect();
+            expected_oxc.sort();
+            let mut expected_typed: Vec<String> =
+                typed_only.iter().map(|code| code.to_string()).collect();
+            expected_typed.sort();
+            assert_eq!(actual_oxc_only, expected_oxc, "oxc-only on {source:?}");
+            assert_eq!(
+                actual_typed_only, expected_typed,
+                "typed-only on {source:?}"
+            );
+        }
+    }
+
+    /// The decorated **overload signature** is the one shape the typed parser
+    /// recovers on: `@Sendable function share5(): number;` has no body, so it is
+    /// not the `arkts_function_declaration` the grammar admits a decorator on.
+    /// oxc cannot parse it at all (a decorator on a `function` is a fatal parse
+    /// error there, and `sendable.rs` documents why refs 177/179 are text passes).
+    /// The recovery is counted here, per source, so it cannot silently grow.
+    const RECOVERED_CASES: &[&str] = &[
+        "@Sendable\nfunction share5(): number;\nfunction share5(): number {\n  return 1;\n}\n",
+        "@Sendable\nfunction shared6(a: number): number;\n@Sendable\nfunction shared6(a: number): number {\n  return a;\n}\n",
+    ];
+
+    #[test]
+    fn c13_recovery_regions_are_counted_and_expected() {
+        let mut found: Vec<&str> = Vec::new();
+        let mut total = 0usize;
+        for source in CASES {
+            let (_, recovery_regions) = typed_findings(source);
+            if recovery_regions != 0 {
+                total += recovery_regions;
+                found.push(source);
+            }
+        }
+        let mut expected: Vec<&str> = RECOVERED_CASES.to_vec();
+        expected.sort();
+        found.sort();
+        assert_eq!(found, expected, "recovered sources changed");
+        assert_eq!(
+            total,
+            expected.len(),
+            "one region per decorated overload signature"
+        );
+    }
+
+    /// Every semantic row is triggered by at least one corpus source, so the
+    /// parity claim above is not vacuous for it.
+    #[test]
+    fn c13_the_corpus_exercises_every_semantic_row() {
+        let mut seen: HashSet<String> = HashSet::new();
+        for source in CASES {
+            seen.extend(
+                oxc_findings(source)
+                    .into_iter()
+                    .filter_map(|finding| rule_for_fault(finding.fault_id))
+                    .map(|rule| rule.code()),
+            );
+        }
+        let mut missing: Vec<String> = semantic_rows()
+            .map(|rule| rule.code())
+            .filter(|code| !seen.contains(code.as_str()))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "semantic rows no corpus source triggers: {missing:?}"
+        );
+    }
+
+    /// The two UI judges answer the same `(code, message, line, column)`
+    /// sequence on both arms.
+    #[test]
+    fn c13_ui_judges_are_identical_on_both_arms() {
+        let mut failures: Vec<String> = Vec::new();
+        for source in UI_CASES {
+            let oxc: Vec<(String, String, usize, usize)> = ui_syntax_faults(source)
+                .into_iter()
+                .map(|fault| {
+                    (
+                        fault.code.to_string(),
+                        fault.message.to_string(),
+                        fault.line,
+                        fault.column,
+                    )
+                })
+                .collect();
+            let typed = match typed_semantic_arm::ui_syntax_faults(source) {
+                typed_semantic_arm::UiArm {
+                    faults: Some(faults),
+                    recovery_regions,
+                    parse_error: None,
+                } => {
+                    assert_eq!(recovery_regions, 0, "UI source {source:?}");
+                    faults
+                        .into_iter()
+                        .map(|fault| {
+                            (
+                                fault.code.to_string(),
+                                fault.message.to_string(),
+                                fault.line,
+                                fault.column,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                }
+                typed_semantic_arm::UiArm { parse_error, .. } => {
+                    panic!("the typed UI arm could not parse {source:?}: {parse_error:?}")
+                }
+            };
+            if oxc != typed {
+                failures.push(format!(
+                    "source {source:?}\n  oxc  : {:?}\n  typed: {:?}",
+                    oxc, typed
+                ));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} of {} UI sources differ:\n{}",
+            failures.len(),
+            UI_CASES.len(),
+            failures.join("\n\n")
+        );
+    }
+
+    /// The reading the report quotes: per-code emits of both arms over the
+    /// corpus, kept as a test so the numbers stay reproducible.
+    #[test]
+    fn c13_parity_reading() {
+        let mut table: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for source in CASES {
+            let (typed, _) = typed_findings(source);
+            for (findings, which) in [(oxc_findings(source), false), (typed, true)] {
+                for finding in findings {
+                    let Some(rule) = rule_for_fault(finding.fault_id) else {
+                        continue;
+                    };
+                    if !rule.implemented() || !rule.semantic_lite() {
+                        continue;
+                    }
+                    let entry = table.entry(rule.code()).or_insert((0, 0));
+                    if which {
+                        entry.1 += 1;
+                    } else {
+                        entry.0 += 1;
+                    }
+                }
+            }
+        }
+        let mut total = (0, 0);
+        for (code, (oxc, typed)) in &table {
+            total.0 += oxc;
+            total.1 += typed;
+            println!("{code}  oxc={oxc}  typed={typed}");
+        }
+        println!(
+            "cases={} codes={} oxc_emits={} typed_emits={}",
+            CASES.len(),
+            table.len(),
+            total.0,
+            total.1
+        );
+        assert!(!table.is_empty());
+    }
+
+    /// The C0 frame both arms are read through is the same one C12 uses: this
+    /// test exists so a future integration (C14) cannot switch one arm's
+    /// conversion without the other.
+    #[test]
+    fn c13_both_arms_share_the_conversion() {
+        let source = "class Thing {}\nfunction boom(): void {\n  throw new Thing();\n}\n";
+        let oxc = ArmOutcome::parsed(diagnostics(source, &oxc_findings(source)));
+        let (typed, _) = typed_findings(source);
+        let typed = ArmOutcome::parsed(diagnostics(source, &typed));
+        assert_eq!(oxc, typed);
+    }
+    /// The fixture `.ets` sources the production linter is handed: every `.ets` under `fixtures/`,
+    /// walked like the other corpus gates walk it (`symlink_metadata`, so a fixture's
+    /// self-referential `project/project` link does not recurse).
+    fn fixture_ets_sources() -> Vec<std::path::PathBuf> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if metadata.is_dir() {
+                    walk(&path, out);
+                } else if metadata.is_file()
+                    && path.extension().and_then(|found| found.to_str()) == Some("ets")
+                {
+                    out.push(path);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures"),
+            &mut out,
+        );
+        out.sort();
+        out
+    }
+
+    /// D-1 + D-2 (CMIG-2, task-261): the two silent downgrades became traces, and this gate is
+    /// what keeps their paths unreached instead of merely quiet.
+    ///
+    /// The production linter entry is handed the masked **view** the checker's entry already
+    /// parsed (`helpers/messages.rs:61` for the syntax/semantic fold, `:204`/`:222` for the two
+    /// `10905xxx` criteria). `parser_view` is private to the `ets_checker` module, so this gate
+    /// reads the source the view is derived from instead: for every fixture `.ets` the typed
+    /// grammar parses with no recovery region, neither typed face may refuse —
+    /// `typed_semantic_arm::lint_tree` must answer `Ok` (D-1, the 28 semantic rows) and
+    /// `typed_semantic_arm::ui_syntax_faults` must answer `Some` (D-2, `10905251` / `10905366`).
+    /// A file whose raw source does not parse is left to the entries' text-only path (the same
+    /// class `entry_typed::loader_syntax_unparsable` answers) and is not counted here.
+    #[test]
+    fn c13_the_typed_arm_refuses_nothing_the_entry_lets_through() {
+        use std::collections::HashMap;
+        let mut files = 0usize;
+        let mut views = 0usize;
+        let mut semantic_refused: Vec<String> = Vec::new();
+        let mut ui_refused: Vec<String> = Vec::new();
+        for path in fixture_ets_sources() {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            files += 1;
+            let Ok(tree) = crate::syntax::ast::SyntaxTree::parse(&source) else {
+                continue;
+            };
+            if !tree.errors().is_empty() {
+                // The entry answers these from the text (`text_only_diagnostics`), never here.
+                continue;
+            }
+            views += 1;
+            if let Err(reason) = typed_semantic_arm::lint_tree(
+                &source,
+                &tree,
+                &HashMap::new(),
+                &DeclarationIndex::default(),
+            ) {
+                semantic_refused.push(format!("{}: {reason}", path.display()));
+            }
+            if typed_semantic_arm::ui_syntax_faults(&source)
+                .faults
+                .is_none()
+            {
+                ui_refused.push(path.display().to_string());
+            }
+        }
+        println!(
+            "C13-REFUSAL files={files} views={views} semantic-refused={} ui-refused={}",
+            semantic_refused.len(),
+            ui_refused.len()
+        );
+        for file in &semantic_refused {
+            println!("C13-REFUSAL-SEMANTIC {file}");
+        }
+        for file in &ui_refused {
+            println!("C13-REFUSAL-UI {file}");
+        }
+        assert!(views > 0, "no fixture view reached the typed faces");
+        assert!(
+            semantic_refused.is_empty(),
+            "the typed semantic arm refuses {} view(s) the entry lets through: {semantic_refused:?}",
+            semantic_refused.len()
+        );
+        assert!(
+            ui_refused.is_empty(),
+            "the typed UI-syntax arm refuses {} view(s) the entry lets through: {ui_refused:?}",
+            ui_refused.len()
+        );
     }
 }

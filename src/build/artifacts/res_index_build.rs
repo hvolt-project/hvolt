@@ -13,9 +13,6 @@
 // module, and the dependency's own `resources` for a package. That string is reproduced from the
 // staged tree, so the caller passes the prefix for each input directory.
 
-#![allow(dead_code)] // the builder is exercised from a comparison test; res_compile still
-                     // calls restool for the index until the config ordering is reproduced.
-
 use std::path::Path;
 
 use super::res_ids::GroupKind;

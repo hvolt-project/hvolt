@@ -4,6 +4,7 @@
 //! Formatting lives here so that it exists once. A rule never formats.
 
 use super::super::*;
+use crate::build::stage::trace;
 
 /// 一次 `arkts_linter` 判定的结果，搬成这里的 [`Diagnostic`]。
 ///
@@ -36,25 +37,70 @@ pub(in crate::build::stage::ets_checker) fn linter_diagnostics(
     file: &str,
     view: &str,
     model: &crate::build::stage::program::FileModel<'_>,
+    typed_arm: bool,
 ) -> Vec<Diagnostic> {
     // 两张逐文件表原样透传给 `arkts_linter`：值没变，只是现在从 `FileModel` 上取。
-    crate::build::stage::arkts_linter::lint_with_imports(
-        view,
-        crate::build::stage::arkts_linter::ets_source_type(),
-        model.bases(),
-        model.declarations(),
-    )
-    .into_iter()
-    .filter(|finding| !UNWIRED_LINTER_CODES.contains(&finding.code.as_str()))
-    .map(|finding| Diagnostic {
-        severity: finding.level.as_str(),
-        code: linter_finding_code(&finding),
-        file: file.to_string(),
-        line: finding.line,
-        column: finding.column,
-        message: finding.message.to_string(),
-    })
-    .collect()
+    //
+    // C14 的接线：`--features syntax` 下 **typed 臂**（`typed_arm == true`，只有
+    // `checker::entry_typed` 这么传）走 typed linter —— C12 的 syntax 臂 + C13 的
+    // semantic 臂 + typed `error_suppression`，同一份 `parser_view` 文本、同一个
+    // `findings_to_diagnostics` 转换。`oxc` 参考臂（C14 门禁的比较臂）走 `oxc` 的
+    // `lint_with_imports`；CMIG-3（2026-12-06, task-263）起该臂只在 test / `typed-checker`
+    // 关的构建里编译，默认生产构建只有 typed 一条路（生产里 `typed_arm` 恒为 true，被忽略）。
+    #[cfg(not(feature = "syntax"))]
+    let diagnostics = {
+        let _ = typed_arm;
+        crate::build::stage::arkts_linter::lint_with_imports(
+            view,
+            crate::build::stage::arkts_linter::ets_source_language(),
+            model.bases(),
+            model.declarations(),
+        )
+    };
+    #[cfg(feature = "syntax")]
+    let diagnostics = {
+        // CMIG-3 (2026-12-06, task-263): the `oxc` linter arm is reference-only. It is
+        // compiled for tests and the `typed-checker`-off build; the default production build
+        // always takes the typed entry (production passes `typed_arm == true`).
+        #[cfg(any(test, not(feature = "typed-checker")))]
+        {
+            if typed_arm {
+                crate::build::stage::arkts_linter::lint_with_imports_typed(
+                    view,
+                    model.bases(),
+                    model.declarations(),
+                )
+            } else {
+                crate::build::stage::arkts_linter::lint_with_imports(
+                    view,
+                    crate::build::stage::arkts_linter::ets_source_language(),
+                    model.bases(),
+                    model.declarations(),
+                )
+            }
+        }
+        #[cfg(not(any(test, not(feature = "typed-checker"))))]
+        {
+            let _ = typed_arm;
+            crate::build::stage::arkts_linter::lint_with_imports_typed(
+                view,
+                model.bases(),
+                model.declarations(),
+            )
+        }
+    };
+    diagnostics
+        .into_iter()
+        .filter(|finding| !UNWIRED_LINTER_CODES.contains(&finding.code.as_str()))
+        .map(|finding| Diagnostic {
+            severity: finding.level.as_str(),
+            code: linter_finding_code(&finding),
+            file: file.to_string(),
+            line: finding.line,
+            column: finding.column,
+            message: finding.message.to_string(),
+        })
+        .collect()
 }
 
 /// `process_ui_syntax.js` 末尾那批诊断（9 条码，`10904336` 除外）。
@@ -169,8 +215,15 @@ pub(in crate::build::stage::ets_checker) fn validate_ui_syntax_rules(
     // `linter_code()` 那张只吃 `10605xxx` 的映射表 —— 码与消息都是判据给的静态字面量，这里只搬
     // 不改。判据要吃 AST，所以给它 `parser_view(source)`（`lint` 拿到的同一份 view）。
     let view = parser_view(source);
+    // C14 的接线：`--features syntax` 下这两条 `10905xxx` 判据走 typed 臂
+    // （`typed_semantic_arm::ui_syntax_faults` 的 `TypedUiJudge`，C13 已对拍 13 条
+    // UI 语料两臂相同）；默认构建仍走 `oxc` 的 `env_type_faults`。
+    #[cfg(feature = "typed-checker")]
+    let env_faults = crate::build::stage::arkts_linter::env_type_faults_typed(&view);
+    #[cfg(not(feature = "typed-checker"))]
+    let env_faults = crate::build::stage::arkts_linter::env_type_faults(&view);
     out.extend(
-        crate::build::stage::arkts_linter::env_type_faults(&view)
+        env_faults
             .into_iter()
             .map(|fault| ui_syntax_fault_diagnostic(file, fault)),
     );
@@ -183,8 +236,12 @@ pub(in crate::build::stage::ets_checker) fn validate_ui_syntax_rules(
     );
     // `10905366`（`validateSyncMonitorArgExist` @39222）：同一批 `checkMonitorDecorators` 里的
     // ERROR 臂，与上面 `10905365` / `10905367` 同源；同样直接用判据给的 `10905xxx` 字面量。
+    #[cfg(feature = "typed-checker")]
+    let sync_faults = crate::build::stage::arkts_linter::sync_monitor_path_faults_typed(&view);
+    #[cfg(not(feature = "typed-checker"))]
+    let sync_faults = crate::build::stage::arkts_linter::sync_monitor_path_faults(&view);
     out.extend(
-        crate::build::stage::arkts_linter::sync_monitor_path_faults(&view)
+        sync_faults
             .into_iter()
             .map(|fault| ui_syntax_fault_diagnostic(file, fault)),
     );
@@ -223,14 +280,15 @@ pub(in crate::build::stage::ets_checker) fn linter_code(code: &str) -> &'static 
 }
 
 /// `HVOLT_UI_TRACE` 打开时，把这份视图的结局打一行（哪条路被走了、为什么）。
+#[cfg(any(test, not(feature = "typed-checker")))]
 pub(in crate::build::stage::ets_checker) fn ui_trace(message: &str) {
-    if std::env::var("HVOLT_UI_TRACE").is_ok() {
+    if trace::Switch::UiTrace.on() {
         eprintln!("[ui] {message}");
     }
 }
 
 pub(in crate::build::stage::ets_checker) fn trace_rule(tag: &str, message: String) -> String {
-    if std::env::var("HVOLT_RULE_TRACE").is_ok() {
+    if trace::Switch::RuleTrace.on() {
         eprintln!("[rule] {tag} :: {message}");
     }
     message

@@ -22,9 +22,6 @@
 // Blocks follow each other in that order with no padding, so the offsets are entirely derived
 // from the sizes. Every integer is little-endian (the reader's `u32`/`u16` are LE too).
 
-#![allow(dead_code)] // exercised by the round-trip tests; the build still gets its index from
-                     // restool until `res_index_build` reproduces the config ordering.
-
 use super::res_index::{ResourceIndex, ResourceType};
 
 /// Serialise one index into V1 bytes.
