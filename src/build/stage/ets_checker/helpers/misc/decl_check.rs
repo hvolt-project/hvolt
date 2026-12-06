@@ -104,7 +104,16 @@ pub(crate) fn check_with_imports(
     if file.contains("oh_modules") || file.contains("node_modules") {
         return Vec::new();
     }
+    // The `oxc` reference arm's tree pass is gone with the parser (task-287): with
+    // `typed-checker` the typed declaration/type pass runs; without it the text rules below are
+    // the whole answer.
+    #[cfg(feature = "typed-checker")]
     let mut out = check_with_declarations_tree(file, source, model);
+    #[cfg(not(feature = "typed-checker"))]
+    let mut out = {
+        let _ = (file, source, model);
+        Vec::new()
+    };
     // `validateUISyntax`（`validate_ui_syntax.js`）是**独立于 transform 的逐文件扫描**：参考侧
     // 在四条链上都调它（`pre_process.js::preProcess` @505、`process_visual.js::parseVisual`
     // @1775、`rollup-plugin-ets-typescript.js::validateEts` @22877、`jsBundlePreProcess` @23291），

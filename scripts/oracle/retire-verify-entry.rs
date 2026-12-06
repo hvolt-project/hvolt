@@ -3,6 +3,13 @@
 /// fixture from the fixture's own project sources through the same staging the codegen
 /// reading uses, write it under `HVOLT_RETIRE_OUT`, and reconcile it with the reference
 /// whole file. This is a temporary measurement entry; it changes no lowering logic.
+///
+/// The input is the product's own build: each reference-set fixture is copied to a private
+/// directory and built there with `<HVOLT_BIN> build`, and the whole `modules.abc` it writes is
+/// compared with the harvested reference. Since task-278 (6c-2) the build writes no staged tree
+/// beside a fixture, and since D11-6c-1b the writer takes AIM from the staging instead of staged
+/// text, so a text-level reproduction of production would not be the current path: running the
+/// product is.
 mod retire_verify {
     use super::*;
     use crate::aim::backend::abc::code::CodeItem;
@@ -15,13 +22,10 @@ mod retire_verify {
     };
     use crate::aim::backend::abc::leb128::read_uleb128;
     use crate::aim::backend::abc::string_table::{decode_mutf8, StringItem};
-    use crate::build::lower::ets2aim::frontend::legacy as frontend;
-    use oxc_allocator::Allocator;
-    use oxc_parser::Parser;
-    use oxc_span::SourceType;
     use std::collections::BTreeMap;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     fn esc(text: &str) -> String {
         text.replace('\\', "\\\\")
@@ -965,194 +969,112 @@ mod retire_verify {
         (parts.is_empty(), parts)
     }
 
-    #[test]
-    fn es2abc_retire_verify_dump() {
-        let out_root = match std::env::var("HVOLT_RETIRE_OUT") {
-            Ok(value) => PathBuf::from(value),
-            Err(_) => {
-                println!("RETIRE no HVOLT_RETIRE_OUT -- skipped");
-                return;
-            }
+
+    /// Build one reference-set fixture through the product's own build in a private copy, the
+    /// way `run-hvolt.sh` hands it to the binary: a previous `build/` directory and the
+    /// harvest's self-referential `project/project` link are inputs of neither side, and `TMPDIR`
+    /// points into the copy so no concurrent build shares a staging tree.
+    fn build_case(binary: &str, work: &Path, case: &Path) -> Result<(Vec<u8>, PathBuf), String> {
+        let name = case
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dir = work.join(&name);
+        if dir.exists() {
+            fs::remove_dir_all(&dir).map_err(|e| format!("{name}: rm work copy: {e}"))?;
+        }
+        copy_project(&case.join("project"), &dir.join("project"))
+            .map_err(|e| format!("{name}: copy: {e}"))?;
+        let tmp = dir.join("tmp");
+        fs::create_dir_all(&tmp).map_err(|e| format!("{name}: mkdir tmp: {e}"))?;
+        let output = Command::new(binary)
+            .arg("build")
+            .current_dir(dir.join("project"))
+            .env("TMPDIR", &tmp)
+            .output()
+            .map_err(|e| format!("{name}: spawn {binary}: {e}"))?;
+        let mut log = output.stdout;
+        log.extend_from_slice(&output.stderr);
+        let _ = fs::write(dir.join("hvolt.log"), &log);
+        if !output.status.success() {
+            return Err(format!("{name}: build failed ({})", output.status));
+        }
+        let out = dir.join("project/build/hvolt-out");
+        let abc = if out.join("ets/modules.abc").is_file() {
+            out.join("ets/modules.abc")
+        } else {
+            first_abc(&dir.join("project/build"))
+                .ok_or_else(|| format!("{name}: build wrote no modules.abc"))?
         };
-        let abc_dir = out_root.join("abc");
-        fs::create_dir_all(&abc_dir).expect("create abc dir");
-        let mut rows: Vec<String> = Vec::new();
-        let mut dirs: Vec<PathBuf> = fs::read_dir("fixtures")
-            .expect("fixtures dir")
-            .flatten()
-            .map(|entry| entry.path())
-            .collect();
-        dirs.sort();
-        let mut produced = 0usize;
-        let mut write_failures: Vec<String> = Vec::new();
-        for case in &dirs {
-            if !case.join("project/src").is_dir() {
-                continue;
-            }
-            let name = case
-                .file_name()
-                .map(|value| value.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let manifest = case.join("project/src/hvolt.toml");
-            let module = module_name(&manifest).unwrap_or_else(|| String::from("entry"));
-            let has_ts = case.join("actual.ts").is_file();
-            let reference = case.join("actual/modules.abc");
-            let record = record_of(case);
-            let mut mode = "project";
-            // (staged path, already-lowered page, text, record)
-            let mut staged: Vec<(String, Option<aim::AimFile>, String, String)> = Vec::new();
-            staged.push((
-                format!("{module}/build/default/generated/r/default/ResourceTable.ts"),
-                None,
-                String::from("export {};\n"),
-                format!("{module}/build/generated/r/ResourceTable"),
-            ));
-            if has_ts && record.is_some() {
-                let Ok(source) = fs::read_to_string(case.join("actual.ts")) else {
-                    write_failures.push(format!("{name}: read actual.ts"));
-                    continue;
-                };
-                let alloc = Allocator::default();
-                let parsed = Parser::new(&alloc, &source, SourceType::ts()).parse();
-                if parsed.panicked || !parsed.errors.is_empty() {
-                    write_failures.push(format!("{name}: page parse"));
-                    continue;
-                }
-                let ctx = frontend::LowerCtx::new(&source);
-                let page_aim = frontend::lower_program(&ctx, &parsed.program);
-                let record = record.unwrap();
-                mode = if reference.is_file() { "ref" } else { "page" };
-                for (path, text, rec) in project_sources(case, &record, &source) {
-                    staged.push((path, None, text, rec));
-                }
-                let page_rel = record
-                    .strip_prefix(&format!("{module}/src/main/ets/"))
-                    .unwrap_or(&record);
-                staged.push((
-                    format!("{module}/{page_rel}.ts"),
-                    Some(page_aim),
-                    source.clone(),
-                    record,
-                ));
-            } else {
-                for (path, text, rec) in project_sources(case, "", "") {
-                    staged.push((path, None, text, rec));
-                }
-            }
-            staged.sort_by(|left, right| left.0.cmp(&right.0));
-            let mut lowering = ProgramLowering::new();
-            let mut skipped_files = 0usize;
-            // Additive: the writer turns the carried byte-offset spans into absolute
-            // line/column with a line index built from each record's source text.
-            let mut source_texts: std::collections::BTreeMap<String, String> =
-                std::collections::BTreeMap::new();
-            // Additive: the record's SourceLang, decided the way the product's filesInfo
-            // language column is (`build/compile/abc_compile.rs:590-596`: a staged `.js` or a
-            // `generated/r/` source is `ts` -> TYPESCRIPT 3, every other staged `.ts` is `ets`
-            // -> ARKTS 4; `es2panda` maps the string at `parser/program/program.h:248-258`).
-            // The writer emits the class/method SOURCE_LANG tag only for a record carried here.
-            let mut source_langs: std::collections::BTreeMap<String, u8> =
-                std::collections::BTreeMap::new();
-            // Additive: the record's `source_file` carrier — the filesInfo sourceFile column the
-            // SDK's ets-loader writes (`module_mode.js::addModuleInfoItem`:
-            // `SourceMapGenerator.genKey(filePath)`), whose format is
-            // `entry.name|entry.name|entry.version|modulePath` (or the dependency form
-            // `entry.name|dependency.name|dependency.version|modulePath` for a package file)
-            // with `modulePath` the file path relative to its package root
-            // (`generate_sourcemap.js::getPkgInfoByModuleId`). For a module source the package
-            // root is the ets source root, for a generated file the module root; a package file
-            // is package-relative. `CompilerImpl::Compile` sets `rec.source_file` to this column
-            // (`compiler/core/compilerImpl.cpp:51-56`) and the writer emits the SOURCE_FILE tag.
-            let mut source_files: std::collections::BTreeMap<String, String> =
-                std::collections::BTreeMap::new();
-            for (staged_path, lowered_page, text, staged_record) in &staged {
-                let owned;
-                let aimed: &aim::AimFile = match lowered_page {
-                    Some(file) => file,
-                    None => {
-                        let alloc = Allocator::default();
-                        let parsed = Parser::new(&alloc, text, SourceType::ts()).parse();
-                        if parsed.panicked || !parsed.errors.is_empty() {
-                            skipped_files += 1;
-                            continue;
-                        }
-                        let ctx = frontend::LowerCtx::new(text);
-                        owned = frontend::lower_program(&ctx, &parsed.program);
-                        &owned
-                    }
-                };
-                source_texts.insert(staged_record.clone(), text.clone());
-                let lang = if staged_path.ends_with(".js") || staged_path.contains("generated/r/") {
-                    3
-                } else {
-                    4
-                };
-                source_langs.insert(staged_record.clone(), lang);
-                let version = crate::build::compile::abc_compile::MODULE_VERSION;
-                let source_file = if staged_path.starts_with("oh_modules/") {
-                    // A package file: the dependency form, the version the staged ohpm path
-                    // carries (`@<version>/`), the path package-relative.
-                    let pkg_version = staged_path
-                        .split_once("/oh_modules/")
-                        .and_then(|(prefix, _)| prefix.rsplit_once('@'))
-                        .map(|(_, v)| v.to_string())
-                        .unwrap_or_else(|| version.to_string());
-                    let (pkg, rel) = staged_record
-                        .split_once('/')
-                        .unwrap_or((staged_record.as_str(), ""));
-                    format!("{module}|{pkg}|{pkg_version}|{rel}.ts")
-                } else if let Some((_, rel)) = staged_path.split_once("/src/main/ets/") {
-                    let pkg = staged_path.split('/').next().unwrap_or(module.as_str());
-                    format!("{module}|{pkg}|{version}|{rel}")
-                } else {
-                    // A generated file beside the source root: module-root-relative.
-                    let (pkg, rel) = staged_path
-                        .split_once('/')
-                        .unwrap_or((module.as_str(), staged_path.as_str()));
-                    format!("{module}|{pkg}|{version}|{rel}")
-                };
-                source_files.insert(staged_record.clone(), source_file);
-                if lowering.push(aimed, staged_record).is_err() {
-                    skipped_files += 1;
-                }
-            }
-            if lowering.records() == 0 {
-                write_failures.push(format!("{name}: no records"));
-                continue;
-            }
-            let records = lowering.records();
-            let mut lowered = lowering.finish();
-            lowered.program.source_texts = source_texts;
-            lowered.program.source_langs = source_langs;
-            lowered.program.source_files = source_files;
-            // version carrier (task-211, redo 2026-12-04): the bc version the compile pin
-            // (API26+ floor) names -- same source as production's --target-api-version supply
-            // (config.rs compiler_target_api_version -> compiler_bc_version). es2abc maps the
-            // plain level via GetVersionByApi over isa.yaml api_version_map (26 -> 24.0.0.0).
-            // aim2abc writes the header version itself, so supply it here, additive like the
-            // carriers above. The [app] pin lives in project/hvolt.toml
-            // (project/src/hvolt.toml is [module]).
-            lowered.program.version = crate::aim::backend::abc::header::Version(
-                crate::support::config::AppConfig::from_file(&case.join("project/hvolt.toml"))
-                    .map(|cfg| cfg.app.compiler_bc_version())
-                    .unwrap_or([24, 0, 0, 0]),
-            );
-            let Ok(bytes) = write_program(&lowered.program) else {
-                write_failures.push(format!("{name}: write"));
+        let bytes =
+            fs::read(&abc).map_err(|e| format!("{name}: read {}: {e}", abc.display()))?;
+        Ok((bytes, case.join("actual/modules.abc")))
+    }
+
+    /// Copy a project tree, skipping symlinks (the only one a fixture carries is the harvest's
+    /// self-referential `project/project`) and a previous build's output.
+    fn copy_project(from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)?.flatten() {
+            let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            produced += 1;
-            fs::write(abc_dir.join(format!("{name}.abc")), &bytes).expect("write our abc");
+            if file_type.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name();
+            let dest = to.join(&name);
+            if file_type.is_dir() {
+                if name == "build" {
+                    continue;
+                }
+                copy_project(&entry.path(), &dest)?;
+            } else if file_type.is_file() {
+                fs::copy(entry.path(), &dest)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The whole file a build wrote when the entry package's `ets/modules.abc` is not the one the
+    /// fixture's layout produces. The walk does not follow links and sorts, so the answer is the
+    /// same on every file system.
+    fn first_abc(root: &Path) -> Option<PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if file_type.is_symlink() {
+                    continue;
+                }
+                let path = entry.path();
+                if file_type.is_dir() {
+                    walk(&path, out);
+                } else if path.file_name().is_some_and(|value| value == "modules.abc") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(root, &mut found);
+        found.sort();
+        found.into_iter().next()
+    }
+
+    /// The whole-file comparison of one produced `modules.abc` against its reference: the
+    /// debug-exempt runtime-critical criterion (GOAL.md §3 ruling ②) and the raw/diagnostic views
+    /// the driver folds. One JSON line per fixture.
+    fn compare_case(name: &str, bytes: &[u8], reference: &Path) -> String {
             let mut row = format!(
-                "{{\"fixture\":\"{}\",\"mode\":\"{}\",\"staged\":{},\"records\":{},\"skipped\":{},\"bytes\":{}",
-                esc(&name),
-                mode,
-                staged.len(),
-                records,
-                skipped_files,
+                "{{\"fixture\":\"{}\",\"mode\":\"ref\",\"bytes\":{}",
+                esc(name),
                 bytes.len()
             );
-            let mine = AbcFile::parse(&bytes);
+            let mine = AbcFile::parse(bytes);
             match &mine {
                 Ok(file) => {
                     let invariants = file.verify();
@@ -1172,8 +1094,8 @@ mod retire_verify {
                     ));
                 }
             }
-            if mode == "ref" {
-                if let Ok(theirs_bytes) = fs::read(&reference) {
+            {
+                if let Ok(theirs_bytes) = fs::read(reference) {
                     row.push_str(&format!(",\"ref_bytes\":{}", theirs_bytes.len()));
                     let identical = mine
                         .as_ref()
@@ -1647,8 +1569,80 @@ mod retire_verify {
                 }
             }
             row.push('}');
-            rows.push(row);
-        }
+            row
+    }
+
+    #[test]
+    fn es2abc_retire_verify_dump() {
+        let out_root = match std::env::var("HVOLT_RETIRE_OUT") {
+            Ok(value) => PathBuf::from(value),
+            Err(_) => {
+                println!("RETIRE no HVOLT_RETIRE_OUT -- skipped");
+                return;
+            }
+        };
+        let Ok(binary) = std::env::var("HVOLT_BIN") else {
+            panic!("RETIRE HVOLT_BIN is required (the product build under test)");
+        };
+        let jobs: usize = std::env::var("HVOLT_RETIRE_JOBS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(4)
+            .max(1);
+        let abc_dir = out_root.join("abc");
+        fs::create_dir_all(&abc_dir).expect("create abc dir");
+        let work = out_root.join("work");
+        fs::create_dir_all(&work).expect("create work dir");
+        let mut dirs: Vec<PathBuf> = fs::read_dir("fixtures")
+            .expect("fixtures dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        dirs.sort();
+        // The reference set: the fixture kept both the harvested whole file and the staged page
+        // its harvest recorded (the frozen 205). The twin's text is not an input -- the build
+        // below stages the fixture's own `project/src` and produces the whole file.
+        let cases: Vec<PathBuf> = dirs
+            .into_iter()
+            .filter(|case| {
+                case.join("project/src").is_dir()
+                    && case.join("actual/modules.abc").is_file()
+                    && page_stem(case).is_some()
+            })
+            .collect();
+        let total = cases.len();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let rows: std::sync::Mutex<Vec<Option<String>>> =
+            std::sync::Mutex::new((0..total).map(|_| None).collect());
+        let failures: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..jobs.min(total) {
+                scope.spawn(|| loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if index >= total {
+                        break;
+                    }
+                    let case = &cases[index];
+                    let name = case
+                        .file_name()
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    match build_case(&binary, &work, case) {
+                        Err(error) => failures.lock().unwrap().push(error),
+                        Ok((bytes, reference)) => {
+                            fs::write(abc_dir.join(format!("{name}.abc")), &bytes)
+                                .expect("write our abc");
+                            let row = compare_case(&name, &bytes, &reference);
+                            rows.lock().unwrap()[index] = Some(row);
+                        }
+                    }
+                });
+            }
+        });
+        let mut write_failures = failures.into_inner().unwrap();
+        write_failures.sort();
+        let rows: Vec<String> = rows.into_inner().unwrap().into_iter().flatten().collect();
+        let produced = rows.len();
         fs::write(out_root.join("report.jsonl"), rows.join("\n")).expect("write report");
         println!(
             "RETIRE produced={} rows={} write_failures={:?}",

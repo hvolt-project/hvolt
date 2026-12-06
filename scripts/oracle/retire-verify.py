@@ -33,6 +33,14 @@ script appends it to `src/aim/backend/abc/lower/tests.rs`, runs the entry, and r
 that file to the exact bytes it had (md5 checked, then touched so cargo rebuilds without
 the entry). It refuses to append if `tests.rs` is not at its closing md5. It never writes
 under `fixtures/` and never uses `/tmp`.
+
+Since task-278 (6c-2) the build writes no staged tree beside a fixture, and since D11-6c-1b it
+feeds the writer AIM instead of staged text, so the gauge runs the **product's own build** on a
+private copy of each fixture (`<HVOLT_BIN> build`) and compares the whole `modules.abc` it writes
+with the harvested reference. The reference set is the 205 fixtures that carry both
+`actual/modules.abc` and a harvested staged page `actual/<stem>.ts` (that twin's text is not an
+input; it only marks the set). The binary identity (md5 + `hvolt::syntax::` count) is printed with
+the reading and recorded in the summary.
 """
 
 import argparse
@@ -45,7 +53,7 @@ import shutil
 import subprocess
 import sys
 
-CLOSING_TESTS_MD5 = "47e37e38a28d4307756db17783b74059"
+CLOSING_TESTS_MD5 = "5365fbe95642770a0e4290d7c1bb55b8"
 ENTRY_NAME = "retire-verify-entry.rs"
 
 CATEGORIES = (
@@ -132,7 +140,38 @@ def md5(path):
     return digest.hexdigest()
 
 
-def run_entry(repo, out):
+def target_dir(repo):
+    """The cargo target directory this environment selects (`CARGO_TARGET_DIR` aware)."""
+    value = os.environ.get("CARGO_TARGET_DIR")
+    if not value:
+        return repo / "target"
+    path = pathlib.Path(value)
+    return path if path.is_absolute() else repo / path
+
+
+def binary_path(repo, explicit):
+    """The product binary the gauge builds every fixture with (absolute: the entry chdirs)."""
+    if not explicit:
+        return (target_dir(repo) / "debug" / "hvolt").resolve()
+    path = pathlib.Path(explicit)
+    return path if path.is_absolute() else (repo / path).resolve()
+
+
+def binary_identity(binary):
+    """The reading's arm identity: md5 + the typed front end's symbol count (AGENTS.md)."""
+    if not binary.is_file():
+        return f"missing {binary}"
+    symbols = "?"
+    try:
+        listing = subprocess.run(
+            ["nm", "-C", str(binary)], capture_output=True, text=True).stdout
+        symbols = sum(1 for line in listing.splitlines() if "hvolt::syntax::" in line)
+    except OSError:
+        pass
+    return f"md5={md5(binary)} hvolt::syntax::={symbols} path={binary}"
+
+
+def run_entry(repo, out, binary):
     """Append the Rust entry to tests.rs, run it, then restore tests.rs byte for byte."""
     tests = repo / "src" / "aim" / "backend" / "abc" / "lower" / "tests.rs"
     entry = pathlib.Path(__file__).resolve().parent / ENTRY_NAME
@@ -144,13 +183,23 @@ def run_entry(repo, out):
         sys.stderr.write(f"the Rust entry is missing: {entry}\n")
         return False
     out.mkdir(parents=True, exist_ok=True)
-    (out / "tmp").mkdir(exist_ok=True)
-    (out / "logs").mkdir(exist_ok=True)
-    (out / "before").mkdir(exist_ok=True)
+    for part in ("tmp", "logs", "before"):
+        (out / part).mkdir(exist_ok=True)
+    # The gauge runs the product's own build: make sure the binary is this tree's build.
+    built = subprocess.run(["cargo", "build", "--offline"], cwd=repo)
+    if built.returncode != 0:
+        sys.stderr.write("cargo build failed; the gauge builds every fixture with that binary\n")
+        return False
+    if not binary.is_file():
+        sys.stderr.write(f"no binary at {binary} after cargo build\n")
+        return False
+    print(f"RETIRE BINARY {binary_identity(binary)}")
     backup = out / "before" / "tests.rs"
     shutil.copy2(tests, backup)
     env = dict(os.environ)
     env["HVOLT_RETIRE_OUT"] = str(out)
+    env["HVOLT_BIN"] = str(binary)
+    env.setdefault("HVOLT_RETIRE_JOBS", "4")
     env["TMPDIR"] = str(out / "tmp")
     command = [
         "cargo",
@@ -224,8 +273,10 @@ def categories(row):
 def reconcile(args):
     repo = pathlib.Path(args.repo_root).resolve()
     out = pathlib.Path(args.out).resolve()
-    if args.run and not run_entry(repo, out):
+    binary = binary_path(repo, args.bin)
+    if args.run and not run_entry(repo, out, binary):
         return 1
+    print(f"RETIRE BINARY {binary_identity(binary)}")
     report = out / "report.jsonl"
     if not report.is_file():
         sys.stderr.write(f"no report at {report}; pass --run to produce one\n")
@@ -383,6 +434,7 @@ def reconcile(args):
             exemptions.append(row["fixture"])
 
     summary = {
+        "binary": binary_identity(binary),
         "fixtures": {
             "produced": produced,
             "with_reference": len(rows_with_reference),
@@ -486,6 +538,9 @@ def main():
     parser.add_argument("--out", default=None,
                         help="run directory (default: <repo-root>/.scratch/es2abc-retire-verify/out)")
     parser.add_argument("--summary", default=None, help="write the summary JSON here")
+    parser.add_argument("--bin", default=None,
+                        help="product binary the gauge builds every fixture with "
+                             "(default: $CARGO_TARGET_DIR/debug/hvolt, else <repo>/target/debug/hvolt)")
     parser.add_argument("--run", action="store_true", help="run the Rust entry first")
     args = parser.parse_args()
     repo = pathlib.Path(args.repo_root).resolve()

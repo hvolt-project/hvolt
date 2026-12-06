@@ -12,8 +12,12 @@ pub mod project;
 pub mod sdk;
 pub mod sign;
 pub mod support;
-// hvolt's own grammar-driven parser front end; off unless the `syntax`
-// feature is on, so the default build does not compile it at all.
+// hvolt's own grammar-driven parser front end. **Required**, not optional (2026-12-06 user
+// ruling): rowan is the only reader left, so a build without `syntax` has no front end at all.
+// `usb` and `typed-checker` both carry the feature; a configuration that still disables it is
+// refused here with one message instead of 55 unresolved references across the build.
+#[cfg(not(feature = "syntax"))]
+compile_error!("the `syntax` feature is required: rowan is the only front end (2026-12-06 ruling)");
 #[cfg(feature = "syntax")]
 pub mod syntax;
 pub mod translator;

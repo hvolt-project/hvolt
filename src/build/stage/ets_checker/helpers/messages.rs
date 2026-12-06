@@ -197,10 +197,16 @@ pub(in crate::build::stage::ets_checker) fn validate_ui_syntax_rules(
     // C14 的接线：`--features syntax` 下这两条 `10905xxx` 判据走 typed 臂
     // （`typed_semantic_arm::ui_syntax_faults` 的 `TypedUiJudge`，C13 已对拍 13 条
     // UI 语料两臂相同）；默认构建仍走 `oxc` 的 `env_type_faults`。
+    // The `oxc` reference arm (`env_type_faults`) went with the parser (task-287): the typed arm
+    // is the only implementation left, so a build without `typed-checker` has no `10905251`
+    // judgement to add (the text rules above and below still run).
     #[cfg(feature = "typed-checker")]
     let env_faults = crate::build::stage::arkts_linter::env_type_faults_typed(&view);
     #[cfg(not(feature = "typed-checker"))]
-    let env_faults = crate::build::stage::arkts_linter::env_type_faults(&view);
+    let env_faults = {
+        let _ = &view;
+        Vec::new()
+    };
     out.extend(
         env_faults
             .into_iter()
@@ -215,10 +221,14 @@ pub(in crate::build::stage::ets_checker) fn validate_ui_syntax_rules(
     );
     // `10905366`（`validateSyncMonitorArgExist` @39222）：同一批 `checkMonitorDecorators` 里的
     // ERROR 臂，与上面 `10905365` / `10905367` 同源；同样直接用判据给的 `10905xxx` 字面量。
+    // Same retirement as `env_type_faults` above: no `typed-checker`, no `10905366` judgement.
     #[cfg(feature = "typed-checker")]
     let sync_faults = crate::build::stage::arkts_linter::sync_monitor_path_faults_typed(&view);
     #[cfg(not(feature = "typed-checker"))]
-    let sync_faults = crate::build::stage::arkts_linter::sync_monitor_path_faults(&view);
+    let sync_faults = {
+        let _ = &view;
+        Vec::new()
+    };
     out.extend(
         sync_faults
             .into_iter()

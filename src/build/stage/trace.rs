@@ -53,7 +53,8 @@ pub(crate) enum Switch {
     TraceMiss,
     /// `HVOLT_AIM`: the AIM bridge's mode (`off` / `0` bypass, `trace`, `1`); a routing switch.
     AimMode,
-    /// `HVOLT_AIM_BASE`: the parser the AIM round trip uses (`oxc` / `typed`); a routing switch.
+    /// `HVOLT_AIM_BASE`: the parser the AIM round trip uses (`typed`, the only base); a routing
+    /// switch. Any other value is an error (`aim_stage::base_from`), never a silent fallback.
     AimBase,
 }
 

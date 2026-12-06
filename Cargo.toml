@@ -33,27 +33,29 @@ panic = "unwind"
 # production checker arm. Its parity is measured by `checker::entry_typed`'s typed-vs-reference
 # gates and by the C10 per-code gate (`legacy_walk=true`), not by an arm-to-arm comparison: once
 # both arms share the walker that comparison only sees the tables (E-2; see the C14 module doc
-# in `checker/entry_typed/tests.rs`). `--no-default-features --features usb` is the arm without
-# the typed front end; `--no-default-features --features syntax` keeps the loader-only arm the
-# historical C10/C14 readings were taken on.
+# in `checker/entry_typed/tests.rs`). The build matrix is `default` and
+# `--no-default-features --features usb`; every configuration carries `syntax`.
 default = ["usb", "syntax", "typed-checker"]
 # Native USB device transport (desktop side). Off for embedders: on a device the
 # IDE reaches its own hdcd over TCP, and nusb does not build for ohos.
-usb = ["dep:nusb"]
+# **Carries `syntax`** (2026-12-06 user ruling): rowan is the only reader, so a usb build
+# without the typed front end cannot exist. A configuration that still disables `syntax` is
+# refused by the `compile_error!` in `src/lib.rs`.
+usb = ["dep:nusb", "syntax"]
 # Device-side posture: consumed by the embedder build (libhvolt.so).
 ohos = []
 # Compile the AppGallery Connect backend from an `agc-local/` overlay next to
 # this crate. The overlay is not part of this repository.
 agc-local = []
-# Grammar-driven syntax tree + typed AST (rowan). Default on since P7-A (2026-12-05): the
-# `.ets` loader reads with it. It also compiles the typed checker sources, but those are only
-# *used* under `typed-checker`.
+# Grammar-driven syntax tree + typed AST (rowan). **Required** since 2026-12-06 (user ruling):
+# the `.ets` loader is the only reader left, `usb` and `typed-checker` both carry this feature,
+# and a build that disables it is refused by the `compile_error!` in `src/lib.rs` instead of
+# failing piecemeal. The feature stays declared so the configurations can spell it explicitly.
 syntax = ["dep:rowan", "dep:peg", "dep:char-classes", "dep:rowan-peg-utils"]
 # The checker's typed arm (C10/C12-C14: `checker::typed_walk` + `entry_typed` + `helpers`).
 # **On by default since CMIG-1 (2026-12-06, task-261)**: it is the production checker, and the
 # four readings (oracle 171/0, artifacts 554/0, retire 205/0, the 555-fixture corpus gates) are
-# measured on it (CMIG-0, task-260). The `oxc` checker arm stays compiled as the reference the
-# C10/C12/C13/C14 gates read.
+# measured on it (CMIG-0, task-260).
 typed-checker = ["syntax"]
 
 [lib]
