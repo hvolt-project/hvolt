@@ -348,31 +348,41 @@ pub fn split_top_level_commas(body: &str) -> Vec<String> {
     pieces
 }
 
+/// The text of a declaration together with the comments written directly above it.
+///
+/// Comments are tokens, so the text a declaration owns is found by walking back over comment
+/// tokens whose end is separated from the declaration by whitespace only. No line arithmetic is
+/// involved, and a comment sharing a line with the declaration is included.
+pub(crate) fn with_leading_comments(text: &str, start: usize, end: usize) -> String {
+    let end = end.min(text.len());
+    let mut from = start.min(text.len());
+    let tokens = tokenize(text);
+    while let Some(previous) = tokens.iter().rev().find(|t| t.end <= from) {
+        if previous.kind != Kind::Comment {
+            break;
+        }
+        if !text[previous.end..from].chars().all(char::is_whitespace) {
+            break;
+        }
+        from = previous.start;
+    }
+    text[from..end].to_string()
+}
+
+/// Collapse layout and quoting so a test can assert on what a lowering wrote rather than on
+/// how it laid it out. The staged text keeps the source's own spelling, so a comparison of
+/// generated code normalises the two things a golden is not about.
+#[cfg(test)]
+pub(crate) fn flattened(text: &str) -> String {
+    text.replace('"', "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn attributes_are_read_ahead_of_export() {
-        let source = "@Entry\n@Component\nexport struct LocalBuilderView {\n}\n";
-        let (decorators, exported) = declaration_attributes(source, "LocalBuilderView");
-        assert_eq!(
-            decorators,
-            vec!["Entry".to_string(), "Component".to_string()]
-        );
-        assert!(exported);
-    }
-
-    #[test]
-    fn attributes_are_read_with_arguments() {
-        let source = "@Component\n@Preview({ title: 'x' })\nexport default struct Card {\n}\n";
-        let (decorators, exported) = declaration_attributes(source, "Card");
-        assert_eq!(
-            decorators,
-            vec!["Component".to_string(), "Preview".to_string()]
-        );
-        assert!(exported);
-    }
 
     #[test]
     fn a_template_substitution_does_not_leak_braces() {

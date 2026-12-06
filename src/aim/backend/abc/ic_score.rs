@@ -15,15 +15,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use oxc_allocator::Allocator;
-use oxc_parser::Parser;
-use oxc_span::SourceType;
-
 use super::item_container::ItemContainer;
 use super::lower::{LowerReport, ProgramLowering};
 use super::reader::AbcFile;
 use super::writer::SkeletonProgram;
-use crate::build::lower::ets2aim::frontend::legacy as frontend;
 
 /// The fixture discovery helpers, restated from `lower::tests` (that module is private).
 fn fixtures() -> Vec<PathBuf> {
@@ -174,13 +169,7 @@ fn project_sources(case: &Path) -> Vec<(PathBuf, String)> {
 fn lower_fixture(case: &Path) -> Option<(SkeletonProgram, String, LowerReport)> {
     let record = record_of(case)?;
     let source = fs::read_to_string(case.join("actual.ts")).ok()?;
-    let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, &source, SourceType::ts()).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        return None;
-    }
-    let ctx = frontend::LowerCtx::new(&source);
-    let aim_file = frontend::lower_program(&ctx, &parsed.program);
+    let aim_file = crate::build::lower::staged_text::lower(&source)?;
     let mut lowering = ProgramLowering::new();
     let mut page = Some(aim_file);
     for (path, source_record) in project_sources(case) {
@@ -192,13 +181,9 @@ fn lower_fixture(case: &Path) -> Option<(SkeletonProgram, String, LowerReport)> 
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
-        let alloc = Allocator::default();
-        let parsed = Parser::new(&alloc, &text, SourceType::ts()).parse();
-        if parsed.panicked || !parsed.errors.is_empty() {
+        let Some(other) = crate::build::lower::staged_text::lower(&text) else {
             continue;
-        }
-        let ctx = frontend::LowerCtx::new(&text);
-        let other = frontend::lower_program(&ctx, &parsed.program);
+        };
         let _ = lowering.push(&other, &source_record);
     }
     if page.is_some() {

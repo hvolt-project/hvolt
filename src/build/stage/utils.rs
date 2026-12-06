@@ -24,143 +24,19 @@
 // and the error side — accumulate per file, split by severity, print with a code and a position
 // — is the one `Diagnostic` implements.
 
-use oxc_allocator::Allocator;
-use oxc_ast::ast::{Argument, ArrowFunctionExpression, CallExpression, Expression};
-use oxc_ast_visit::{walk, Visit};
-use oxc_parser::Parser;
-use oxc_span::SourceType;
-
 use crate::build::compile::ets_source_map::{ComponentPositions, SourcePosition};
-
-// ---------------------------------------------------------------------------
-// C5: which arm answers a residual expression read, and the typed primitives
-// the arms share
-// ---------------------------------------------------------------------------
-
-/// Which arm answers one of the residual expression reads C5 covers (`BuilderCallCollector`,
-/// `with_expression` / `with_statements`, `xcomponent_container`, the arrow bodies
-/// `prepare_build_body` reads).
-///
-/// The `syntax` build answers from the typed tree; the `oxc` body of each read stays in the
-/// file and is what the default build runs and what a typed refusal falls back to. Nothing is
-/// deleted by the switch — the two arms are the same question asked of two trees.
-#[allow(dead_code)] // `Typed` is constructed only under `syntax`; the enum is shared by both builds.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum ExprArm {
-    Oxc,
-    Typed,
-}
-
-impl ExprArm {
-    /// The arm this build answers with.
-    pub(crate) fn of_build() -> ExprArm {
-        #[cfg(feature = "syntax")]
-        {
-            ExprArm::Typed
-        }
-        #[cfg(not(feature = "syntax"))]
-        {
-            ExprArm::Oxc
-        }
-    }
-}
-
-#[cfg(all(test, feature = "syntax"))]
-thread_local! {
-    /// The arm a gate forces, overriding [`ExprArm::of_build`] for the current thread.
-    static FORCED_ARM: std::cell::Cell<Option<ExprArm>> = const { std::cell::Cell::new(None) };
-}
-
-/// The arm the residual expression reads answer with.
-#[cfg_attr(not(feature = "syntax"), allow(dead_code))] // the default build has one arm only
-pub(crate) fn expr_arm() -> ExprArm {
-    #[cfg(all(test, feature = "syntax"))]
-    if let Some(arm) = FORCED_ARM.with(|cell| cell.get()) {
-        return arm;
-    }
-    ExprArm::of_build()
-}
-
-/// Force one arm, for the C5 gate's same-text comparison of the two readings.
-#[cfg(all(test, feature = "syntax"))]
-pub(crate) fn force_expr_arm(arm: Option<ExprArm>) {
-    FORCED_ARM.with(|cell| cell.set(arm));
-}
-
-/// What the typed arm refused to read, counted apart — a refusal is never an empty answer.
-///
-/// `parse_failures` and `recovery_regions` are the two ways a text has no typed reading at all
-/// (`SyntaxTree::parse`'s `Err`, and a tree whose `errors()` is non-empty); `fallbacks` counts
-/// the reads the `oxc` arm had to answer for. The three are separate because the second is a
-/// recovered tree, not a failed one, and collapsing them would hide which happened.
-#[cfg(feature = "syntax")]
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub(crate) struct Refusals {
-    pub(crate) parse_failures: usize,
-    pub(crate) recovery_regions: usize,
-    pub(crate) fallbacks: usize,
-}
-
-#[cfg(feature = "syntax")]
-thread_local! {
-    static REFUSALS: std::cell::Cell<Refusals> = const {
-        std::cell::Cell::new(Refusals {
-            parse_failures: 0,
-            recovery_regions: 0,
-            fallbacks: 0,
-        })
-    };
-}
-
-/// Read the refusal counts and clear them, the way the stage's other counters are read.
-#[cfg(feature = "syntax")]
-#[cfg_attr(not(test), allow(dead_code))] // read by the C5 gate, not by a production pass
-pub(crate) fn take_refusals() -> Refusals {
-    REFUSALS.with(|cell| cell.replace(Refusals::default()))
-}
-
-#[cfg(feature = "syntax")]
-fn record_refusal(parse_failure: bool) {
-    REFUSALS.with(|cell| {
-        let mut refusals = cell.get();
-        if parse_failure {
-            refusals.parse_failures += 1;
-        } else {
-            refusals.recovery_regions += 1;
-        }
-        cell.set(refusals);
-    });
-}
 
 /// Parse one text with the typed grammar.
 ///
-/// `None` means the text has no typed reading — a parse failure or a recovered tree — and the
-/// caller must fall back to the `oxc` arm; it never means "read and found nothing". Both
-/// refusals are counted apart.
+/// `None` means the text has no typed reading — a parse failure or a recovered tree; it never
+/// means "read and found nothing".
 #[cfg(feature = "syntax")]
 pub(crate) fn typed_parse(source: &str) -> Option<crate::syntax::ast::SyntaxTree> {
-    match crate::syntax::ast::SyntaxTree::parse(source) {
-        Err(_) => {
-            record_refusal(true);
-            None
-        }
-        Ok(tree) if !tree.errors().is_empty() => {
-            record_refusal(false);
-            None
-        }
-        Ok(tree) => Some(tree),
+    let tree = crate::syntax::ast::SyntaxTree::parse(source).ok()?;
+    if !tree.errors().is_empty() {
+        return None;
     }
-}
-
-/// Run the `oxc` body after a typed refusal, counting the fallback.
-#[cfg(feature = "syntax")]
-pub(crate) fn fall_back<T>(oxc: impl FnOnce() -> T) -> T {
-    REFUSALS.with(|cell| {
-        let mut refusals = cell.get();
-        refusals.fallbacks += 1;
-        cell.set(refusals);
-    });
-    oxc()
+    Some(tree)
 }
 
 /// The typed primitives both arms of C5 read the same facts with.
@@ -492,12 +368,10 @@ pub(crate) struct FieldInfo {
     pub(crate) key_expr: Option<String>,
     /// Where the key argument sits in the prepared source, as a stage-own `(start, end)` pair.
     ///
-    /// A printed string literal needs its original position for `print_program`'s source-text
-    /// pass to keep the quote style the file wrote (`'key'` stays single-quoted, `"key"` stays
-    /// double). Without it the printer falls back to its own default and every key changes
-    /// quotes. The pair carries the parser span's two byte offsets, nothing else: the AIM
-    /// boundary (`ets2aim/members.rs`) converts it to `AimSpan`, so `stage` does not import
-    /// `oxc_span::Span` (nor `aim`) for this field.
+    /// The AIM writers keep the quote style the file wrote (`'key'` stays single-quoted,
+    /// `"key"` stays double), so the key carries its original position. The pair carries the
+    /// parser span's two byte offsets, nothing else: the AIM boundary (`ets2aim/members.rs`)
+    /// converts it to `AimSpan`, so `stage` does not import `aim` for this field.
     pub(crate) key_span: Option<(usize, usize)>,
     /// That argument's text when it is a string literal.
     pub(crate) key_value: Option<String>,
@@ -759,22 +633,8 @@ impl ComponentInfo {
     }
 }
 
-pub(crate) fn decorator_name(expr: &oxc_ast::ast::Expression<'_>) -> Option<String> {
-    match expr {
-        oxc_ast::ast::Expression::Identifier(id) => Some(id.name.to_string()),
-        oxc_ast::ast::Expression::CallExpression(call) => {
-            if let oxc_ast::ast::Expression::Identifier(callee) = &call.callee {
-                Some(callee.name.to_string())
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
 pub(crate) fn take_with_comments(prepared: &str, start: usize, end: usize) -> String {
-    let text = crate::build::lower::ets_output::with_leading_comments(prepared, start, end);
+    let text = crate::build::lex::with_leading_comments(prepared, start, end);
     // `with_leading_comments` reaches back over every comment, including one written after the
     // previous statement on its own line. That one belongs to the previous declaration (the
     // reference keeps it on the declaration's line), so it is not part of this node's text
@@ -981,25 +841,6 @@ fn opens_template(body: &str) -> bool {
 /// Whether this line closes the template literal the previous lines opened.
 fn closes_template(body: &str) -> bool {
     opens_template(body)
-}
-
-/// Where a class statement's text begins: at its first decorator, when it has one.
-///
-/// ArkTS writes a class decorator ahead of the keyword it decorates (`@Observed export class`),
-/// and the parser starts the exported statement at `export` — the decorators sit outside its
-/// span. Slicing from there dropped them, so a `@Observed` class arrived without the marker the
-/// runtime observation machinery keys on. The class node keeps the decorators, so their own
-/// span gives the text back; a class without decorators keeps the statement's start.
-pub(crate) fn class_decorator_start(
-    class: &oxc_ast::ast::Class<'_>,
-    statement_start: usize,
-) -> usize {
-    class
-        .decorators
-        .first()
-        .map(|decorator| decorator.span.start as usize)
-        .filter(|start| *start < statement_start)
-        .unwrap_or(statement_start)
 }
 
 /// Element type of `xxx[]` / `Array<xxx>` / `xxx`, as written.
@@ -1247,123 +1088,7 @@ fn matching_paren(text: &str) -> Option<usize> {
 /// (`fixtures/builder-arrow-call`: the call inside `builder: () => { … }` keeps its plain form).
 #[cfg(feature = "syntax")]
 fn user_arrow_body_ranges(body: &str) -> Vec<(usize, usize)> {
-    match typed_arrow_bodies::user_arrow_body_ranges(body) {
-        Some(ranges) => ranges,
-        None => fall_back(|| user_arrow_body_ranges_oxc(body)),
-    }
-}
-
-/// The `oxc` body of [`user_arrow_body_ranges`] — the default build's reading and the typed
-/// arm's refusal fallback (function body 0 行改动).
-fn user_arrow_body_ranges_oxc(body: &str) -> Vec<(usize, usize)> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, body, SourceType::ts()).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        // `parse_build_at` parses the same text right after this pass and reports the failure
-        // there; with no node to read there is no arrow to tell apart either.
-        return Vec::new();
-    }
-    let mut collector = ArrowBodies::default();
-    collector.visit_program(&parsed.program);
-    let mut bodies = collector.all;
-    bodies.retain(|span| !collector.expanded.contains(span));
-    bodies
-}
-
-/// Every arrow body in a build body, and the ones the reference expands as a component block.
-#[derive(Default)]
-struct ArrowBodies {
-    all: Vec<(usize, usize)>,
-    expanded: Vec<(usize, usize)>,
-}
-
-impl<'a> Visit<'a> for ArrowBodies {
-    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        // `() => expr` has no statement list: there is nothing to rewrite inside it.
-        if !arrow.expression {
-            let span = arrow.body.span;
-            self.all.push((span.start as usize, span.end as usize));
-        }
-        walk::walk_arrow_function_expression(self, arrow);
-    }
-
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        // The decision is made where the argument position is known, not from the callee's
-        // spelling alone.
-        let generator = is_loop_call(call) || is_repeat_generator(call);
-        let child_block = is_component_construction(call);
-        for (index, argument) in call.arguments.iter().enumerate() {
-            let Argument::ArrowFunctionExpression(arrow) = argument else {
-                continue;
-            };
-            if arrow.expression {
-                continue;
-            }
-            let expanded = if generator {
-                // `ForEach(source, (item) => { … }, key)`: only the generator is expanded.
-                index == 1
-            } else if child_block {
-                // A component's child block is written without parameters; the trailing arrow
-                // of a construction that carries a callback keeps it (`@BuilderParam` sites are
-                // read the same way the source wrote them).
-                index + 1 == call.arguments.len() && arrow.params.items.is_empty()
-            } else {
-                false
-            };
-            if expanded {
-                let span = arrow.body.span;
-                self.expanded.push((span.start as usize, span.end as usize));
-            }
-        }
-        walk::walk_call_expression(self, call);
-    }
-}
-
-/// `ForEach(source, item => …)` / `LazyForEach(…)`: the loop whose item generator the reference
-/// renders as a component block.
-fn is_loop_call(call: &CallExpression<'_>) -> bool {
-    matches!(callee_identifier(call), Some("ForEach" | "LazyForEach"))
-}
-
-/// `Repeat(source).each(source, (item) => …)` / `.template(…)`: the same role, one link later.
-///
-/// The link is on the `Repeat` chain, so the receiver is unwrapped until the name is known:
-/// `Repeat(…)` directly, or a chain of attribute calls standing on it.
-fn is_repeat_generator(call: &CallExpression<'_>) -> bool {
-    let Expression::StaticMemberExpression(member) = &call.callee else {
-        return false;
-    };
-    if member.property.name != "each" && member.property.name != "template" {
-        return false;
-    }
-    let mut object = &member.object;
-    loop {
-        match object {
-            Expression::CallExpression(inner) => {
-                if callee_identifier(inner) == Some("Repeat") {
-                    return true;
-                }
-                object = &inner.callee;
-            }
-            Expression::StaticMemberExpression(inner) => object = &inner.object,
-            _ => return false,
-        }
-    }
-}
-
-/// Whether the call constructs a component: its callee is a bare name, which the walker prints
-/// with a capital (`Column(…)`, `ListItemGroup(…)`). A member call is an attribute or a plain
-/// function of the file and never takes a child block.
-fn is_component_construction(call: &CallExpression<'_>) -> bool {
-    callee_identifier(call).is_some_and(|name| name.starts_with(|c: char| c.is_ascii_uppercase()))
-}
-
-/// The name a call invokes, when the callee is a bare identifier.
-fn callee_identifier<'a>(call: &'a CallExpression<'a>) -> Option<&'a str> {
-    match &call.callee {
-        Expression::Identifier(id) => Some(id.name.as_str()),
-        _ => None,
-    }
+    typed_arrow_bodies::user_arrow_body_ranges(body).unwrap_or_default()
 }
 
 /// Parse the `@Entry @Component struct` blocks and their fields.

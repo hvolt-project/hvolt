@@ -322,19 +322,6 @@ mod repro_clashbox {
         );
     }
 
-    /// Printing keeps every declaration: an import, an exported function, an exported class and
-    /// a plain constant all survive the round trip through the printer.
-    #[test]
-    fn codegen_keeps_every_declaration() {
-        let src =
-            "import { A } from './A';\nexport function f() {}\nexport class C {}\nconst x = 1;\n";
-        let out = crate::build::lower::ets_output::print_module(src).expect("print");
-        assert!(out.contains("import { A } from './A';"), "{out}");
-        assert!(out.contains("export function f()"), "{out}");
-        assert!(out.contains("export class C"), "{out}");
-        assert!(out.contains("const x = 1;"), "{out}");
-    }
-
     #[test]
     fn a_plain_module_keeps_its_imports_and_export_block() {
         let src = r#"import { A } from "./A"
@@ -379,11 +366,11 @@ export {
             route: None,
         };
         let out = transpile(src, &opts).expect("transpile").text();
-        // The printer owns layout, so the expectations are read off the flattened text. The
+        // The layout owns whitespace only, so the expectations are read off the flattened text.
         // type arguments are type positions AIM carries as source bytes (task-239: S9-3 had
         // deleted the slot and this test pinned the resulting erasure), so every written `<T>`
         // prints back where the reference writes it.
-        let flat = crate::build::lower::ets_output::flattened(&out);
+        let flat = crate::build::lex::flattened(&out);
         for kept in [
             "AppStorage.get<boolean>('crash')",
             "Xb_PreferenceUtil.get<string>('config_sort', '')",
@@ -423,7 +410,7 @@ struct TypeArgPage {
             out.contains("class TypeArgPage extends ViewPU"),
             "the component route must be the one taken:\n{out}"
         );
-        let flat = crate::build::lower::ets_output::flattened(&out);
+        let flat = crate::build::lex::flattened(&out);
         for kept in [
             "AppStorage.get<boolean>('crash')",
             "Xb_PreferenceUtil.get<string>('config_sort', '')",

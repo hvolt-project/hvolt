@@ -918,11 +918,12 @@ export struct Caller {
         assert_eq!(caller.1.state_vars, vec!["title"]);
     }
 
-    /// A file that calls a component another file declares parses only once that name is
-    /// known: the child-block rewrite needs it, exactly as the lowering's own parse needs the
-    /// project table. The scan runs first, so the source waits for [`super::resolve_deferred`].
+    /// A file that calls a component another file declares parses on its own: the typed reader
+    /// recognises a builder statement from its shape, not from a project name table, so the
+    /// caller no longer waits for [`super::resolve_deferred`] (which stays as the retry for a
+    /// source a reader did refuse).
     #[test]
-    fn a_source_naming_an_imported_component_is_retried_when_the_table_is_complete() {
+    fn a_source_naming_an_imported_component_parses_without_the_name_table() {
         let caller = r#"
 @CustomDialog
 export struct Caller {
@@ -943,23 +944,24 @@ export struct SomeImported {
   build() { Column() { this.content() } }
 }
 "#;
-        assert!(
-            scan_declarations("entry", "pages/Caller", caller).is_empty(),
-            "the caller parses only once SomeImported is known"
+        assert_eq!(
+            scan_declarations("entry", "pages/Caller", caller)
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Caller"],
+            "the typed reader does not need the imported component's name"
         );
         assert_eq!(
             scan_declarations("xb_components", "view/Imported", imported).len(),
             1
         );
+        // The retry queue is fed only by a scan that refused, so this source never enters it.
         let mut map = std::collections::BTreeMap::new();
         super::resolve_deferred(&mut map);
         assert!(
-            map.contains_key(&(
-                "entry".to_string(),
-                "pages/Caller".to_string(),
-                "Caller".to_string()
-            )),
-            "the deferred source is retried: {:?}",
+            map.is_empty(),
+            "a source the reader accepted is not deferred: {:?}",
             map.keys().collect::<Vec<_>>()
         );
     }

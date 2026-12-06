@@ -308,12 +308,28 @@ pub(crate) fn module_type_names(tree: &SyntaxTree) -> Vec<String> {
 /// them, so this reading walks the whole declaration index.
 pub(crate) fn declared_type_names(tree: &SyntaxTree) -> Vec<String> {
     let declarations = Declarations::of(tree);
-    declarations
-        .entries()
-        .iter()
-        .filter(|entry| matches!(entry.kind(), ItemKind::Interface | ItemKind::TypeAlias))
-        .filter_map(|entry| entry.name().map(str::to_string))
-        .collect()
+    let mut names = Vec::new();
+    for entry in declarations.entries() {
+        // `export declare interface X {}`: the interface sits inside an ambient
+        // declaration (`AMBIENT_DECLARATION`), one level below the declaration
+        // `Entry::declaration` reports. The inner item is the one that names the type.
+        let declaration = entry.declaration();
+        let ambient = if declaration.kind() == ItemKind::AmbientDeclaration {
+            declaration.declaration()
+        } else {
+            None
+        };
+        let (kind, name) = match &ambient {
+            Some(inner) => (inner.kind(), inner.name()),
+            None => (declaration.kind(), entry.name().map(str::to_string)),
+        };
+        if matches!(kind, ItemKind::Interface | ItemKind::TypeAlias) {
+            if let Some(name) = name {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
 }
 
 /// Whether the file declares an enum called `name` with a **literal** member
@@ -564,9 +580,11 @@ pub(crate) fn property_call_sites(tree: &SyntaxTree, key: &str) -> Vec<PropertyC
     out
 }
 
-/// `callee(start, end)` and its written argument range, for an expression that is
-/// exactly one call of a bare identifier.
-fn call_shape(expression: &Expr) -> Option<(String, usize, usize, Option<(usize, usize)>)> {
+/// `callee(start, end)` and its written argument range, for an expression that is exactly one
+/// call of a bare identifier.
+type CallShape = (String, usize, usize, Option<(usize, usize)>);
+
+fn call_shape(expression: &Expr) -> Option<CallShape> {
     let tails = expression.tails();
     if tails.len() != 1 || tails[0].kind() != ExprTailKind::Call {
         return None;

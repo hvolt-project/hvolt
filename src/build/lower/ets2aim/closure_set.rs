@@ -36,7 +36,6 @@ use std::path::{Path, PathBuf};
 
 use crate::aim::backend::abc::mangle;
 use crate::build::compile::component_index::{self, ComponentMap};
-use crate::build::lower::ets2aim::frontend::legacy::{lower_program, LowerCtx};
 use crate::build::lower::ets_transpile::{transpile, RouteInfo, TranspileOptions};
 
 /// The record a fixture's page is lowered under. Only the `&<record>&` prefix of a mangled
@@ -80,15 +79,10 @@ fn expand(source: &str, builders: &[String]) -> Option<String> {
 
 /// Every mangled name the binder files for the functions and methods in `source`.
 fn names(source: &str) -> Vec<String> {
-    let alloc = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&alloc, source, oxc_span::SourceType::ts()).parse();
-    assert!(
-        !parsed.panicked,
-        "the transpiled text must parse: {:?}",
-        parsed.errors
-    );
-    let ctx = LowerCtx::new(source);
-    let file = lower_program(&ctx, &parsed.program);
+    // The same reading the build gives a staged file (`staged_text::lower`): one typed parse,
+    // then the shared lowering to AIM.
+    let file = crate::build::lower::staged_text::lower(source)
+        .expect("the transpiled text must lower to AIM");
     mangle::scopes(&file, RECORD).names().to_vec()
 }
 

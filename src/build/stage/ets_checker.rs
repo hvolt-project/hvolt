@@ -25,15 +25,6 @@
 //   10605008 `ets/pages/Index.ets:6:20 Use explicit types instead of "any", "unknown" (arkts-no-any-unknown)`
 // and these two positions are what the rules below reproduce.
 
-// Live in every build: the shared entry (`check_with_imports`) and its diagnostic plumbing
-// name these four node types.
-use oxc_ast::ast::{Argument, CallExpression, Expression, Program};
-// The `oxc` reference arm (`check_with_oxc_arm` plus the rule helpers, all gated with
-// `any(test, not(feature = "typed-checker"))`) is the only reader of everything below: the
-// production typed build has no `oxc` walk, so these would be unused imports there.
-use oxc_ast_visit::Visit;
-use oxc_span::GetSpan;
-
 mod checker;
 mod helpers;
 mod rules;
@@ -367,8 +358,6 @@ fn checker_from_tables<'a>(
         legacy_walk: false,
         line_index: LineIndex::new(source),
         out: Vec::new(),
-        #[cfg(any(test, not(feature = "typed-checker")))]
-        data_fields: Vec::new(),
         every_data_field: Vec::new(),
         lints: file.ends_with(".ets"),
         unannotated_fns: tables.unannotated_fns,
@@ -394,26 +383,14 @@ fn checker_from_tables<'a>(
         merged_types: tables.merged_types,
         index_signatures: index_signature_types(source),
         method_parameter_types: tables.method_parameter_types,
-        #[cfg(any(test, not(feature = "typed-checker")))]
-        return_type: None,
-        #[cfg(any(test, not(feature = "typed-checker")))]
-        return_spelling: None,
         members: tables.members,
         statics: tables.statics,
         entries: tables.entries,
         structs: tables.structs,
         v2_classes: tables.v2_classes,
         observed_v2_classes: tables.observed_v2_classes,
-        #[cfg(any(test, not(feature = "typed-checker")))]
-        current_class: None,
         class_locals: std::collections::HashMap::new(),
         assignment_targets: std::collections::HashSet::new(),
-        #[cfg(any(test, not(feature = "typed-checker")))]
-        arrow_depth: 0,
-        #[cfg(any(test, not(feature = "typed-checker")))]
-        method_depth: 0,
-        #[cfg(any(test, not(feature = "typed-checker")))]
-        module_functions: tables.module_functions,
         default_system_imports: std::collections::HashMap::new(),
         shadowed_imports: parameter_names(source),
         shapes: tables.shapes,
@@ -421,8 +398,6 @@ fn checker_from_tables<'a>(
         protected_members: tables.protected_members,
         standalone_this_lines: std::collections::HashSet::new(),
         declarations: model.returns().to_vec(),
-        #[cfg(any(test, not(feature = "typed-checker")))]
-        ui_view: std::cell::OnceCell::new(),
     }
 }
 
@@ -544,22 +519,12 @@ fn check_page_rules(checker: &mut Checker<'_>, source: &str) {
 fn run_page_builder_and_extend_rules(
     checker: &mut Checker<'_>,
     source: &str,
-    ui: &Option<UiView>,
-    ui_program: &Option<Program<'_>>,
     known: std::collections::HashSet<String>,
     unknown_extends: &[String],
 ) {
-    // A `@Builder` method's declared parameter types, likewise.
-    // 文本版已拆除（2026-11-30）：视图造不出时这条规则不产诊断，只走 AST。
-    let builder_types = match (ui, ui_program) {
-        (Some(view), Some(program)) => {
-            builder_type_violations(program, view, &builder_param_spellings(source))
-        }
-        _ => Vec::new(),
-    };
-    for (offset, message) in builder_types {
-        checker.push("ERROR", "10505001", offset, message);
-    }
+    // A `@Builder` method's declared parameter types are the typed arm's
+    // (`ui_typed::builder_type_rule`, `UiFile`); the text view this used to read is gone with
+    // the retired `oxc` reference arm.
     // `component_map` carries each component's constructor signature; `Text` takes
     // `string | Resource`, so a numeric literal is refused at the argument
     // (measured 7:12 of `fixtures/ui-text-argument`).
@@ -759,43 +724,6 @@ const LINTER_CODES: [&str; 76] = [
 ///   linter 不再产出。
 const UNWIRED_LINTER_CODES: [&str; 0] = [];
 
-/// 一份可以被 oxc 解析的视图：`build()` 体保留，UI 子块改写成尾随回调。
-///
-/// [`parser_view`] 把每个 `build() { … }` 体清空（[`blank_build_bodies`]），所以那棵树里
-/// 既没有组件调用、也没有属性链 —— UI 体规则要的节点全在被清掉的那一段里。lowering 一直
-/// 需要另一个视图（`lower/ets_component.rs`）：把 `Foo() { … }` 改写成
-/// `Foo(args, () => { … })` 之后，UI 体就是普通 TypeScript —— 组件是 `CallExpression`，
-/// 子组件是那个回调体里的语句，属性是 `StaticMemberExpression`。
-///
-/// 这份改写**插入**字面量，所以 `text` 里的 offset 不是源 offset：[`UiView::at`] 把它换回来。
-/// 另外两处改写（`struct` → `class`、装饰器遮蔽）都是等长替换，不进这张表。
-#[derive(Clone)]
-struct UiView {
-    // Read only by the `oxc` reference arm's UI rules (`parse_ui(...)` call sites, all gated
-    // with `any(test, not(feature = "typed-checker"))`); the typed production build never reads
-    // the view text. X5 leaves with the reference arm.
-    #[cfg_attr(all(feature = "typed-checker", not(test)), allow(dead_code))]
-    text: String,
-    /// `(text` 里插入开始的位置, 插入的字节数`)`，`text` 坐标。
-    shifts: Vec<(usize, usize)>,
-}
-
-impl UiView {
-    /// 把 `text` 里的一个 offset 换回源 offset。
-    ///
-    /// 每个起点在它之前的插入都把它后面的文本推右了那么多字节，按累计量减回去。锚点不会落在
-    /// 插入文本的中间：插入的是 `, () =>` / `()` 这些记号，没有节点从它们中间开始。
-    fn at(&self, offset: usize) -> usize {
-        let added: usize = self
-            .shifts
-            .iter()
-            .filter(|(starts, _)| *starts <= offset)
-            .map(|(_, bytes)| *bytes)
-            .sum();
-        offset - added.min(offset)
-    }
-}
-
 struct Checker<'a> {
     /// The masked text this checker was built for (`parser_view` / `parser_view_without_bodies`).
     /// The typed runner reads it to offset-mask decorator text; until C11 replaces the mask it is
@@ -819,11 +747,6 @@ struct Checker<'a> {
     /// arithmetic lives there rather than here so there is one implementation of it.
     line_index: LineIndex<'a>,
     out: Vec<Diagnostic>,
-    /// Decorated data fields of the class being walked: name and the type the reference prints
-    /// (`@State private sdkState: string` → `sdkState` → `String`). A call site on one of these
-    /// names is `This expression is not callable`.
-    #[cfg(any(test, not(feature = "typed-checker")))]
-    data_fields: Vec<(String, &'static str)>,
     /// The same fields, kept for the whole file: a call site inside a `build()` body is not in
     /// the parsed tree (that body is blanked for the parser), so it is found in the token stream
     /// instead, and the name has to outlive the class walk.
@@ -904,12 +827,6 @@ struct Checker<'a> {
 
     /// Declared parameter types of the file's class methods, keyed `Class.method`.
     method_parameter_types: std::collections::HashMap<String, Vec<String>>,
-    /// The declared return type of the function being walked, when it names such an interface.
-    #[cfg(any(test, not(feature = "typed-checker")))]
-    return_type: Option<String>,
-    /// The primitive a function's declared return type spells, when it is one.
-    #[cfg(any(test, not(feature = "typed-checker")))]
-    return_spelling: Option<String>,
     /// Members of each class this file declares.
     members: std::collections::HashMap<String, std::collections::HashSet<String>>,
     /// Static members of each class this file declares: `class -> {name}`.
@@ -923,34 +840,14 @@ struct Checker<'a> {
     structs: std::collections::HashSet<String>,
     v2_classes: std::collections::HashSet<String>,
     observed_v2_classes: std::collections::HashSet<String>,
-    /// Which class the walk is inside, for `this.<static>`.
-    #[cfg(any(test, not(feature = "typed-checker")))]
-    current_class: Option<String>,
     /// Locals and parameters annotated with a class of this file: `name -> class name`.
     class_locals: std::collections::HashMap<String, String>,
     /// 赋值左值上的成员名偏移：`options.newFileNames = [...]` 是写成员，不是读成员，
     /// 参考侧不按「类型没有该成员」报（`fixtures/configuration-page` 的 1282:13）。
     assignment_targets: std::collections::HashSet<usize>,
-    /// How many arrow functions enclose the node being visited. A callback's parameter is typed by
-    /// the call it is passed to, so an unannotated one there is not `any` (the reference stays
-    /// silent for the `(err) => …` callbacks of `ets/EntryAbility.ets`).
-    #[cfg(any(test, not(feature = "typed-checker")))]
-    arrow_depth: usize,
-    /// How many class methods enclose the node being visited. `this` is legal inside a method and
-    /// rejected inside a stand-alone function (`arkts-no-standalone-this`).
-    #[cfg(any(test, not(feature = "typed-checker")))]
-    method_depth: usize,
-    /// Offsets of the `function` declarations whose parent is a `SourceFile`/`ModuleBlock`, i.e.
-    /// the ones that are *not* local functions. See [`module_scope_function_declarations`].
-    #[cfg(any(test, not(feature = "typed-checker")))]
-    module_functions: std::collections::HashSet<usize>,
     /// What each declaration says a value's type is. `arkts-no-props-by-index` reads a receiver's
     /// shape from here, because hvolt has no type checker to ask. See [`DeclaredShapes`].
     shapes: DeclaredShapes,
-    /// UI 体的可解析视图（[`UiView`]）。`build()` 体在 [`parser_view`] 里是空的，
-    /// 组件调用与属性链只有这里拿得到。第一次问的时候才算：多数文件没有 UI 体。
-    #[cfg(any(test, not(feature = "typed-checker")))]
-    ui_view: std::cell::OnceCell<Option<UiView>>,
 }
 
 impl Checker<'_> {}

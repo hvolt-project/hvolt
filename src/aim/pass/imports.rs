@@ -89,16 +89,6 @@ pub(crate) fn run(file: &mut AimFile, facts: &PassFacts<'_>) -> Result<PassRepor
     })
 }
 
-/// Settle against the walk alone: the reading a caller has when the source's binding resolution
-/// is not available (see the module docs' last paragraph). The pass itself always has the fact.
-///
-/// Test-only since D11-6b: the one production caller was D11-6a's fingerprint gate, and its
-/// remaining caller is `record.rs`'s consumption gate.
-#[cfg(test)]
-pub(crate) fn settle(file: &mut AimFile) -> usize {
-    settle_against(file, None)
-}
-
 /// Lower every import binding whose last value read the other passes removed, and settle each
 /// statement's `runtime_referenced` from what is left. Answers how many fields changed.
 ///

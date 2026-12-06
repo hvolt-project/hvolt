@@ -231,69 +231,17 @@ pub(crate) fn check_file_with(
     source: &str,
     extra: &HashSet<String>,
 ) -> Vec<Diagnostic> {
-    SemanticArm::of_build().check(file, source, extra)
-}
-
-/// Which reader answers [`check_file_with`]: the `oxc` semantic model, or the typed tree.
-///
-/// The two arms coexist for the length of the migration (`FRONTEND-OXC-SURVEY` §4.1 C3): the
-/// default build keeps the `oxc` program and its `SemanticBuilder`; the `syntax` build reads
-/// `names::reference_spans` + `Symbols::resolve` for references and `Declarations::entries` +
-/// `Member::class_element_kind` for class members. Both arms are handed the same text, so the C3
-/// gate can run them on one snapshot and compare the diagnostics they emit.
-#[cfg_attr(feature = "syntax", allow(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SemanticArm {
-    /// The `oxc` program, its semantic model and its class visitor -- the reference arm
-    /// (tests and the `typed-checker`-off build) and the gate's reference.
-    #[cfg(any(test, not(feature = "typed-checker")))]
-    Oxc,
-    /// The typed tree's name table and declaration index (`syntax` build).
+    // The typed reads are the one reader: the `SemanticArm` switch and its retired `oxc`
+    // reference arm are gone with the rest of `oxc`. A text the typed reads refuse answers no
+    // diagnostics, the same answer an unparsable file gets.
     #[cfg(feature = "typed-checker")]
-    Typed,
-}
-
-impl SemanticArm {
-    /// The arm this build reads.
-    pub(crate) fn of_build() -> SemanticArm {
-        #[cfg(feature = "typed-checker")]
-        {
-            SemanticArm::Typed
-        }
-        #[cfg(not(feature = "typed-checker"))]
-        {
-            SemanticArm::Oxc
-        }
+    {
+        check_file_with_typed(file, source, extra).unwrap_or_default()
     }
-
-    /// This arm's diagnostics for one text.
-    ///
-    /// The typed arm used to fall back to the `oxc` answer for a text the typed reads cannot
-    /// answer; CMIG-3 (2026-12-06, task-263) keeps that fallback for tests and the
-    /// `typed-checker`-off build only, so the default production build is typed-only. The
-    /// refusal still stays a named [`TypedAnswer`] outcome, so a gate cannot count it as an
-    /// agreement.
-    fn check(self, file: &str, source: &str, extra: &HashSet<String>) -> Vec<Diagnostic> {
-        match self {
-            #[cfg(any(test, not(feature = "typed-checker")))]
-            SemanticArm::Oxc => check_file_with_oxc(file, source, extra),
-            #[cfg(feature = "typed-checker")]
-            SemanticArm::Typed => {
-                let typed = check_file_with_typed(file, source, extra);
-                // CMIG-3 (2026-12-06, task-263): the `oxc` fallback is reference-arm only.
-                // The default production build answers a typed refusal with no diagnostics;
-                // CMIG-2's E-3 gate measured `typed-rejected=0` on the production
-                // lowered-text corpus.
-                #[cfg(any(test, not(feature = "typed-checker")))]
-                {
-                    typed.unwrap_or_else(|| check_file_with_oxc(file, source, extra))
-                }
-                #[cfg(not(any(test, not(feature = "typed-checker"))))]
-                {
-                    typed.unwrap_or_default()
-                }
-            }
-        }
+    #[cfg(not(feature = "typed-checker"))]
+    {
+        let _ = (file, source, extra);
+        Vec::new()
     }
 }
 
@@ -303,19 +251,16 @@ impl SemanticArm {
 /// the three refusal kinds on their own, so no caller can read a refusal as "no violation"
 /// (`FRONTEND-OXC-SURVEY` §4.1 common guardrail: parse failures and non-empty recovery regions
 /// are counted explicitly).
-// The payloads are read by the C3 gate; the production fallback only needs the refusal kind.
+/// The typed reads' answer for one text: the two questions answered, or a refusal.
 #[cfg(feature = "syntax")]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
 enum TypedAnswer {
     /// The typed reads answered the two questions.
     Diagnostics(Vec<Diagnostic>),
-    /// The PEG grammar did not produce a tree (`message` is the parse error).
-    ParseFailed(String),
-    /// The tree exists but holds this many S6 recovery regions.
-    Recovered(usize),
-    /// The tree parsed, but the text writes a binding shape the typed query layer does not
-    /// answer: a destructuring `catch (…)` parameter, or a destructuring `for (…)` target.
-    Unsupported(&'static str),
+    /// No reading: the grammar refused the text, the tree held recovery regions, or the text
+    /// writes a binding shape the query layer does not answer. The answer is no diagnostics,
+    /// which is what an unparsable file gets.
+    Refused,
 }
 
 /// Run the typed arm on one text: parse, refuse on recovery, then the two readings.
@@ -328,14 +273,14 @@ enum TypedAnswer {
 fn typed_answer(file: &str, source: &str, extra: &HashSet<String>) -> TypedAnswer {
     let tree = match SyntaxTree::parse(source) {
         Ok(tree) => tree,
-        Err(error) => return TypedAnswer::ParseFailed(format!("{error}")),
+        Err(_) => return TypedAnswer::Refused,
     };
     if !tree.errors().is_empty() {
-        return TypedAnswer::Recovered(tree.errors().len());
+        return TypedAnswer::Refused;
     }
     match typed_diagnostics(&tree, source, file, extra) {
         Ok(diagnostics) => TypedAnswer::Diagnostics(diagnostics),
-        Err(shape) => TypedAnswer::Unsupported(shape),
+        Err(_) => TypedAnswer::Refused,
     }
 }
 
@@ -357,9 +302,7 @@ fn check_file_with_typed(
 ) -> Option<Vec<Diagnostic>> {
     match typed_answer(file, source, extra) {
         TypedAnswer::Diagnostics(diagnostics) => Some(diagnostics),
-        TypedAnswer::ParseFailed(_) | TypedAnswer::Recovered(_) | TypedAnswer::Unsupported(_) => {
-            None
-        }
+        TypedAnswer::Refused => None,
     }
 }
 

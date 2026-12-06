@@ -6,7 +6,6 @@ use super::super::writer::write_program;
 use super::*;
 
 use crate::aim::node as aim;
-use crate::build::lower::ets2aim::frontend::legacy as frontend;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -17,15 +16,8 @@ fn span() -> crate::aim::span::AimSpan {
 }
 
 fn aim_file(source: &str) -> aim::AimFile {
-    let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, source, SourceType::ts()).parse();
-    assert!(
-        !parsed.panicked && parsed.errors.is_empty(),
-        "the test source must parse cleanly: {:?}",
-        parsed.errors
-    );
-    let ctx = frontend::LowerCtx::new(source);
-    frontend::lower_program(&ctx, &parsed.program)
+    // The same reading the build gives a staged text (`staged_text::lower`).
+    crate::build::lower::staged_text::lower(source).expect("the test source must lower")
 }
 
 fn lower_source(source: &str) -> SkeletonProgram {
@@ -1160,14 +1152,10 @@ fn fixtures_go_from_typescript_to_abc_and_meet_the_reference() {
         let Ok(source) = fs::read_to_string(&fixture.ts) else {
             continue;
         };
-        let alloc = Allocator::default();
-        let parsed = Parser::new(&alloc, &source, SourceType::ts()).parse();
-        if parsed.panicked || !parsed.errors.is_empty() {
+        let Some(aim_file) = crate::build::lower::staged_text::lower(&source) else {
             totals.parse_skipped += 1;
             continue;
-        }
-        let ctx = frontend::LowerCtx::new(&source);
-        let aim_file = frontend::lower_program(&ctx, &parsed.program);
+        };
 
         let record = fixture
             .record
@@ -1847,14 +1835,10 @@ fn fixtures_produce_one_record_class_and_meet_the_reference() {
             continue;
         };
         totals.source_read += 1;
-        let alloc = Allocator::default();
-        let parsed = Parser::new(&alloc, &source, SourceType::ts()).parse();
-        if parsed.panicked || !parsed.errors.is_empty() {
+        let Some(aim_file) = crate::build::lower::staged_text::lower(&source) else {
             totals.parse_skipped += 1;
             continue;
-        }
-        let ctx = frontend::LowerCtx::new(&source);
-        let aim_file = frontend::lower_program(&ctx, &parsed.program);
+        };
         let Some(record) = fixture.record.clone() else {
             continue;
         };
@@ -2453,13 +2437,9 @@ mod codegen {
             let Ok(source) = fs::read_to_string(&fixture.ts) else {
                 continue;
             };
-            let alloc = Allocator::default();
-            let parsed = Parser::new(&alloc, &source, SourceType::ts()).parse();
-            if parsed.panicked || !parsed.errors.is_empty() {
+            let Some(aim_file) = crate::build::lower::staged_text::lower(&source) else {
                 continue;
-            }
-            let ctx = frontend::LowerCtx::new(&source);
-            let aim_file = frontend::lower_program(&ctx, &parsed.program);
+            };
             let Some(record) = fixture.record.clone() else {
                 continue;
             };
@@ -2513,13 +2493,10 @@ mod codegen {
                 let aimed: &aim::AimFile = match lowered_page {
                     Some(file) => file,
                     None => {
-                        let alloc = Allocator::default();
-                        let parsed = Parser::new(&alloc, text, SourceType::ts()).parse();
-                        if parsed.panicked || !parsed.errors.is_empty() {
+                        let Some(file) = crate::build::lower::staged_text::lower(text) else {
                             continue;
-                        }
-                        let ctx = frontend::LowerCtx::new(text);
-                        owned = frontend::lower_program(&ctx, &parsed.program);
+                        };
+                        owned = file;
                         &owned
                     }
                 };

@@ -55,27 +55,26 @@ pub(crate) fn read_component_file(
     // positions. Batch 7 answers the two text rewrites on the tree as well, so neither
     // `preprocess` nor `rewrite_builders_with_shifts` is called from this path.
     //
-    // A build without the feature is the retired mask arm (kept for the oracle's comparison and
-    // X2's baseline), where `read_component_file_fallback` is the masking pass.
+    // The typed reader is the only reader: the masked pass it used to fall back to is gone with
+    // the retired front end, and answering a refused file with it would put a second reader on
+    // the production path. A file the typed reader refuses is an error.
     #[cfg(feature = "syntax")]
-    if let Some(file) = typed_file::read(source, project_builders) {
-        return Ok(file);
+    {
+        if let Some(file) = typed_file::read(source, project_builders) {
+            return Ok(file);
+        }
+        Err(format!(
+            "the typed reader refused this `.ets` file ({} bytes)",
+            source.len()
+        ))
     }
-    read_component_file_fallback(source, project_builders)
-}
-
-/// In a `syntax` build (the default) a file the typed reader refuses is an error, not a silent
-/// downgrade: answering it with the masking pass would put two readers on the production path
-/// without the gate that holds them equal.
-#[cfg(all(feature = "syntax", not(test)))]
-fn read_component_file_fallback(
-    source: &str,
-    _project_builders: &[String],
-) -> Result<ComponentFile, String> {
-    Err(format!(
-        "the typed reader refused this `.ets` file ({} bytes); the masked reading is the mask arm's, not the default build's",
-        source.len()
-    ))
+    #[cfg(not(feature = "syntax"))]
+    {
+        let _ = (source, project_builders);
+        Err(String::from(
+            "reading a `.ets` file needs a build with the `syntax` feature",
+        ))
+    }
 }
 
 /// `stateObjectCollection` (`process_component_member.js`): a Set of member names filled as
@@ -144,27 +143,6 @@ fn attach_typed_bodies(
         });
     }
     file
-}
-
-/// Read a file the way the **masked** reader does, for the C4 gates that hold the typed reader
-/// against it. Test-only: the production entry [`read_component_file`] takes this path only with
-/// the `syntax` feature off (or when the grammar refuses the file).
-#[cfg(all(test, feature = "syntax"))]
-pub(crate) fn read_component_file_masked(source: &str) -> Result<ComponentFile, String> {
-    let masked = crate::build::ets::mask::mask_builder_decorators_with_locals(source);
-    read_component_file_inner(source, &[], masked, &[])
-}
-
-/// Read a file and attach each struct's typed `build()` reading — the `ComponentFile`
-/// `expand_component_file_with` emits from. Test-only convenience for the C4 gates.
-#[cfg(all(test, feature = "syntax"))]
-pub(crate) fn read_component_file_typed(source: &str) -> Result<ComponentFile, String> {
-    let Some(file) = typed_file::read(source, &[]) else {
-        return Err("the typed reader refused the file".to_string());
-    };
-    let mut local = file_facts(source);
-    accumulate_object_members(&file.components, &mut local);
-    Ok(attach_typed_bodies(source, file, &local))
 }
 
 /// One component declaration's identifying facts, as the typed tree answers them (P4 step 2).
@@ -521,6 +499,26 @@ pub(crate) mod typed_tables {
     }
 }
 
+/// Lay out one expansion's statements into the staged text: each statement trimmed at its end,
+/// an empty one dropped, one newline after every statement kept.
+///
+/// The statements are the pieces the lowerings wrote -- a source slice kept whole, an import
+/// clause, a class expansion, a route footer -- so nothing here re-prints them: the text is the
+/// spelling its producer gave it. The printer this replaces rewrote every statement through a
+/// code generator, which is the second implementation of syntax D11-7b deletes with `oxc`.
+fn statements_text(items: &[String]) -> String {
+    let mut out = String::new();
+    for item in items {
+        let trimmed = item.trim_end();
+        if trimmed.is_empty() {
+            continue;
+        }
+        out.push_str(trimmed);
+        out.push('\n');
+    }
+    out
+}
+
 /// Expand a component file to the .ts text es2abc compiles.
 /// Which component protocol an expansion targets.
 ///
@@ -574,8 +572,8 @@ pub fn expand_component_file_with(
         crate::build::ets_compile::set_compile_har(route.compile_har);
     }
     // The file is a list of statements in the order the reference emits them. Nothing here
-    // decides how a statement is laid out: `ets_output::print_statements` prints every one of
-    // them, on the same printer the plain path uses.
+    // decides how a statement is spelled: `statements_text` lays every one of them out as
+    // written, one per line.
     let mut items: Vec<String> = Vec::new();
     // Header polyfill. Always `ViewPU`: the reference's `checkFinalizeConstruction` names that
     // class even for a file whose structs all lower to `ViewV2`.
@@ -740,7 +738,7 @@ pub fn expand_component_file_with(
             items.push(init);
         }
     }
-    Ok(crate::build::lower::ets_output::print_statements(&items))
+    Ok(statements_text(&items))
 }
 
 /// The `projectConfig` switches `process_module_package.js` reads when it writes the `@Entry`
@@ -1352,7 +1350,7 @@ fn expand_helper_file(
             items.push(init);
         }
     }
-    Ok(crate::build::lower::ets_output::print_statements(&items))
+    Ok(statements_text(&items))
 }
 
 /// The name a top-level `function name(...)` statement declares, if it is one.
@@ -2164,8 +2162,7 @@ pub(crate) mod typed_file {
         // in front of it is whitespace the span does not reach, so the lowered text starts at
         // its first token — unless a comment was written above, which the reader does carry.
         let text = {
-            let with_comments =
-                crate::build::lower::ets_output::with_leading_comments(source, start, end);
+            let with_comments = crate::build::lex::with_leading_comments(source, start, end);
             let from = end.saturating_sub(with_comments.len());
             if from < start {
                 text
@@ -2301,8 +2298,7 @@ pub(crate) mod typed_file {
         let end = end.min(source.len());
         let start = start.min(end);
         let lowered = lowering.text(source, start, end, false);
-        let with_comments =
-            crate::build::lower::ets_output::with_leading_comments(source, start, end);
+        let with_comments = crate::build::lex::with_leading_comments(source, start, end);
         let from = end.saturating_sub(with_comments.len());
         let line_start = source[..from]
             .rfind('\n')
@@ -2322,8 +2318,7 @@ pub(crate) mod typed_file {
         let end = end.min(source.len());
         let start = start.min(end);
         let rewritten = lowering.text(source, start, end, true);
-        let with_comments =
-            crate::build::lower::ets_output::with_leading_comments(source, start, end);
+        let with_comments = crate::build::lex::with_leading_comments(source, start, end);
         let from = end.saturating_sub(with_comments.len());
         let line_start = source[..from]
             .rfind('\n')
@@ -2387,10 +2382,10 @@ mod tests {
         assert!(!out.contains("interface Card_Params"), "{out}");
         assert!(!out.contains("__title"), "{out}");
         assert!(out.contains("@Param readonly title: string;"), "{out}");
-        // The printer owns layout and quoting, so these two assertions use its own form.
+        // The lowering writes the constructor itself, so the expectation is its own spelling.
         assert!(
-            crate::build::lower::ets_output::flattened(&out).contains(
-                "this.initParam('title', params && 'title' in params ? params.title : '')"
+            crate::build::lex::flattened(&out).contains(
+                "this.initParam('title', (params && 'title' in params) ? params.title : '')"
             ),
             "{out}"
         );
@@ -2399,7 +2394,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            crate::build::lower::ets_output::flattened(&out).contains("this.resetParam('title',"),
+            crate::build::lex::flattened(&out).contains("this.resetParam('title',"),
             "{out}"
         );
         assert!(!out.contains("setInitiallyProvidedValue"), "{out}");
@@ -2466,7 +2461,7 @@ mod tests {
             "@Builder\nfunction badge(on: boolean) {\n  if (on) {\n    Text('a')\n  }\n}\n@Component\nstruct Card {\n  @State on: boolean = false\n  build() {\n    if (this.on) {\n      Text('b')\n    } else {\n      Text('c')\n    }\n  }\n}\n",
             V1_PROTOCOL,
         );
-        let flat = crate::build::lower::ets_output::flattened(&out);
+        let flat = crate::build::lex::flattened(&out);
         // The builder's one written branch takes the parent fallback …
         assert_eq!(
             flat.matches("(parent ? parent : this).ifElseBranchUpdateFunction")
@@ -2499,7 +2494,7 @@ mod tests {
             V1_PROTOCOL,
         );
         assert!(
-            crate::build::lower::ets_output::flattened(&out).contains("__Text__mono(12);"),
+            crate::build::lex::flattened(&out).contains("__Text__mono(12);"),
             "{out}"
         );
         assert!(!out.contains("Text.mono("), "{out}");
@@ -2519,7 +2514,7 @@ mod tests {
             "@Styles\nfunction cardStyle() {\n  .padding(16)\n  .animation({ duration: 100, curve: Curve.Linear })\n}\n@Component\nstruct Card {\n  build() {\n    Column()\n      .alignItems(HorizontalAlign.Start)\n      .cardStyle()\n  }\n}\n",
             V1_PROTOCOL,
         );
-        let flat = crate::build::lower::ets_output::flattened(&out);
+        let flat = crate::build::lex::flattened(&out);
         let at = |needle: &str| {
             flat.find(needle)
                 .unwrap_or_else(|| panic!("{needle} in {out}"))
@@ -2549,7 +2544,7 @@ mod tests {
             V1_PROTOCOL,
         );
         assert!(
-            crate::build::lower::ets_output::flattened(&out)
+            crate::build::lex::flattened(&out)
                 .contains("this.titleText.bind(this)(ObservedObject.GetRawObject(this.title))"),
             "{out}"
         );
@@ -2569,7 +2564,7 @@ mod tests {
             "@Component\nstruct First {\n  @State name: Resource = $r('app.string.x')\n  build() {\n    Text('a')\n  }\n}\n@Component\nstruct Second {\n  @State name: string = ''\n  @State plain: string = ''\n  build() {\n    Text('b')\n      .geometryTransition(this.name)\n      .fontColor(this.plain)\n  }\n}\n",
             V1_PROTOCOL,
         );
-        let flat = crate::build::lower::ets_output::flattened(&out);
+        let flat = crate::build::lex::flattened(&out);
         assert!(
             flat.contains("Text.geometryTransition(ObservedObject.GetRawObject(this.name));"),
             "{out}"
@@ -2616,28 +2611,12 @@ mod tests {
             "@Component\nstruct Card {\n  @StorageLink('heightBp') @Watch('onWindowChange') @Watch('isSecondaryChange') heightBp: string = ''\n  build() {\n    Text(this.heightBp)\n  }\n}\n",
             V1_PROTOCOL,
         );
-        let flat = crate::build::lower::ets_output::flattened(&out);
+        let flat = crate::build::lex::flattened(&out);
         assert!(
             flat.contains("this.declareWatch('heightBp', this.isSecondaryChange);"),
             "{out}"
         );
         assert!(!flat.contains("this.onWindowChange"), "{out}");
-    }
-
-    /// The widening is a running total: an offset before the first insertion stays put, one
-    /// between the two moves by the first alone, and one past both moves by the sum.
-    #[test]
-    fn a_source_offset_moves_by_every_widening_before_it() {
-        // Two insertions: five bytes at source offset 10, seven more at source offset 25 (which
-        // is `30` in the rewritten text, because the first insertion precedes it).
-        let widened = [(10usize, 5usize), (30, 7)];
-        assert_eq!(widen_offset(&widened, 0), 0, "before the first");
-        assert_eq!(widen_offset(&widened, 9), 9, "just before the first");
-        assert_eq!(widen_offset(&widened, 10), 15, "at the first");
-        assert_eq!(widen_offset(&widened, 20), 25, "between the two");
-        assert_eq!(widen_offset(&widened, 25), 37, "at the second");
-        assert_eq!(widen_offset(&widened, 40), 52, "past both");
-        assert_eq!(widen_offset(&[], 40), 40, "a file nothing widened");
     }
 
     /// A helper is emitted where its declaration stood, which is a *statement* offset as far as
@@ -2651,7 +2630,8 @@ mod tests {
             "@Entry\n@Component\nstruct Probe {\n  build() {\n    Column() {\n      Text('a')\n      Row() {\n        Text('b')\n      }\n      Column() {\n        Text('c')\n      }\n      Row() {\n        Text('d')\n      }\n      Column() {\n        Text('e')\n      }\n      Row() {\n        Text('f')\n      }\n      Column() {\n        Text('g')\n      }\n      Row() {\n        Text('h')\n      }\n    }\n  }\n}\nexport default Probe\n\n@Extend(Text)\nfunction tail(pad: number) {\n  .padding(pad)\n}\n",
             V1_PROTOCOL,
         );
-        let export = out.find("export default Probe;").expect("the export");
+        // The statement keeps the spelling the source wrote, so the `;` is the source's.
+        let export = out.find("export default Probe").expect("the export");
         let helper = out
             .find("function __Text__tail(pad: number): void {")
             .expect("the helper");
@@ -2684,7 +2664,7 @@ mod directive_tests {
         )
         .expect("expand");
         // The printer owns quoting; the directive is found in its printed form.
-        let out = crate::build::lower::ets_output::flattened(&out);
+        let out = crate::build::lex::flattened(&out);
         let directive = out.find("'use shared'").expect("directive kept");
         let interface = out
             .find("interface Shared_Params")
@@ -2723,14 +2703,10 @@ mod named_route_tests {
             V1_PROTOCOL,
         )
         .expect("expand");
-        // Both sides go through the printer, so quoting and layout are not the subject.
-        let expected = crate::build::lower::ets_output::print_module(
-            "registerNamedRoute(() => new Xb_Studio(undefined, {}), \"\", { bundleName: \"com.example.app\", moduleName: \"entry\", pagePath: \"view/Xb_Studio\", pageFullPath: \"xb_components/src/main/ets/view/Xb_Studio\", integratedHsp: \"false\", moduleType: \"followWithHap\" });",
-        )
-        .expect("the expectation prints");
+        // Both sides are normalised the same way, so quoting and layout are not the subject.
+        let expected = "registerNamedRoute(() => new Xb_Studio(undefined, {}), \"\", { bundleName: \"com.example.app\", moduleName: \"entry\", pagePath: \"view/Xb_Studio\", pageFullPath: \"xb_components/src/main/ets/view/Xb_Studio\", integratedHsp: \"false\", moduleType: \"followWithHap\" });";
         assert!(
-            crate::build::lower::ets_output::flattened(&out)
-                .contains(&crate::build::lower::ets_output::flattened(&expected)),
+            crate::build::lex::flattened(&out).contains(&crate::build::lex::flattened(expected)),
             "{out}"
         );
     }

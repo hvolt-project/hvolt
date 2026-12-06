@@ -277,12 +277,6 @@ fn lower_typed(source: &str) -> Result<crate::aim::node::AimFile, String> {
     })
 }
 
-/// The typed base as text: the pre-P6.2 pair, kept for the tests and for the text currency.
-#[cfg(all(feature = "syntax", test))]
-fn roundtrip_typed(source: &str) -> Result<String, String> {
-    roundtrip(source, Base::Typed, &SendableFacts::default()).map(|(text, _)| text)
-}
-
 /// What the transpile hands its caller: the AIM nodes (the P6.2 currency) or the printed text
 /// (the pre-P6.2 return value).
 ///

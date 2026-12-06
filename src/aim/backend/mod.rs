@@ -17,7 +17,7 @@ mod tests {
         let retired = concat!("fn print", "_program");
         assert!(
             !source.contains(retired),
-            "the AIM-to-oxc printer is retired (PR-BODY-DELETE.md)"
+            "the AIM-to-text printer is retired (PR-BODY-DELETE.md)"
         );
     }
 }

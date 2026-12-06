@@ -9,8 +9,8 @@
 //! blanked and the imports the reference expands written in. Nothing re-prints the program: a
 //! statement's own bytes are what `es2abc` compiles.
 //!
-//! This module is the plain counterpart of [`crate::build::lower::ets_component`]; both end in
-//! [`crate::build::lower::ets_output`], which owns the layout the two routes still share.
+//! This module is the plain counterpart of [`crate::build::lower::ets_component`]; both hand
+//! the staged text to AIM, which owns the emitted layout.
 
 use std::collections::BTreeMap;
 
@@ -194,8 +194,7 @@ fn rewrite_from_tree(
         // A comment written above the statement belongs to it the way the source wrote it; the
         // import it becomes carries the statement only (`emit_import` reads from the first real
         // token and drops the leading run, which is what the statement printer did too).
-        let with_comments =
-            crate::build::lower::ets_output::with_leading_comments(source, start, end);
+        let with_comments = crate::build::lex::with_leading_comments(source, start, end);
         let from = end - with_comments.len();
         let emitted = emit_import(&with_comments, &value_used, kits);
         if emitted.is_empty() {

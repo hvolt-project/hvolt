@@ -625,47 +625,6 @@ fn value_bindings_typed(text: &str) -> Option<HashSet<String>> {
     ))
 }
 
-/// 回答「这个 import 绑定是值读」的那一臂。
-///
-/// 双基座（X2 / task-247，与 `ets2aim::lower_file` 同形）：生产路由由构建决定——`syntax` 开
-/// （默认构建）只编 `Typed`（`names.rs` 的 per-binding 查询），掩码臂 `Oxc` 不编进默认二进制；
-/// `syntax` 关只编 `Oxc`（掩码链 + `oxc_semantic` per-symbol `is_value`，run-hvolt 的 `mask`
-/// 身份臂 / X2 对拍基线）。两臂在逐文件集合与 `10311002` 发射集合上的等价由 `typed_parity_gate`
-/// 钉住，所以 `test` 构建两臂都编。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValueArm {
-    /// 掩码 + `oxc_semantic`（`syntax` 关的对照臂 / 测试对拍臂）。
-    #[cfg(any(not(feature = "syntax"), test))]
-    Oxc,
-    /// `names::import_bindings_as_values`（`syntax` 臂）。
-    #[cfg(feature = "syntax")]
-    Typed,
-}
-
-impl ValueArm {
-    /// 这个构建读哪一臂。
-    fn of_build() -> ValueArm {
-        #[cfg(feature = "syntax")]
-        {
-            ValueArm::Typed
-        }
-        #[cfg(not(feature = "syntax"))]
-        {
-            ValueArm::Oxc
-        }
-    }
-
-    /// 用这一臂回答一份源文件里的值导入绑定集。
-    fn bindings(self, text: &str) -> Option<HashSet<String>> {
-        match self {
-            #[cfg(any(not(feature = "syntax"), test))]
-            ValueArm::Oxc => value_bindings_oxc(text),
-            #[cfg(feature = "syntax")]
-            ValueArm::Typed => value_bindings_typed(text),
-        }
-    }
-}
-
 /// 解析不了时退到字面判据：`name` 在导入/再导出语句之外还出现过吗。
 ///
 /// 方向是「宁可漏判」：漏掉一条诊断与今天一样（hvolt 不报这条码），而给一个只做类型用的
@@ -777,15 +736,13 @@ pub(crate) fn check(source_root: &Path) -> Result<usize, String> {
 /// pipeline —— 类型检查在 `ets_assemble::assemble_packages` 里跑，所以这里只把诊断算出来，
 /// 由 `native_build` 在那一步之后才交给 `ImportReport::publish`。
 pub(crate) fn check_report(source_root: &Path) -> Result<ImportReport, String> {
-    check_report_arm(source_root, ValueArm::of_build())
+    check_report_arm(source_root)
 }
 
-/// `check_report` 的两臂入口：`arm` 决定值导入判据由哪一臂回答。
-///
-/// 生产只从 `check_report` 进来（`arm = ValueArm::of_build()`，`syntax` 开时恒为 `Typed`，
-/// 掩码臂不编进生产构建）；`typed_parity_gate` 在 `test` 构建里用同一份判据分别跑两臂，
-/// 比较 `10311002` 的发射集合。
-fn check_report_arm(source_root: &Path, arm: ValueArm) -> Result<ImportReport, String> {
+/// The value-binding question is answered by the typed query layer
+/// (`value_bindings_typed`); the masked `oxc` arm this used to compare against is gone with
+/// the rest of `oxc`.
+fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
     let mut files = Vec::new();
     collect(source_root, &mut files);
     if files.is_empty() {
@@ -1116,7 +1073,7 @@ fn check_report_arm(source_root: &Path, arm: ValueArm) -> Result<ImportReport, S
                 // 解析，两个 token 都是绝对路径派生的，不折就跨机不可比。
                 if declaration_only(&target) && !type_only_statement {
                     let semantic =
-                        value_bindings_of_file.get_or_insert_with(|| arm.bindings(&text));
+                        value_bindings_of_file.get_or_insert_with(|| value_bindings_typed(&text));
                     let values: Vec<&str> = names
                         .iter()
                         .map(String::as_str)

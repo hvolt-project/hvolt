@@ -1229,18 +1229,17 @@ pub(crate) fn emit_builder(
         format!("{declared}, parent = null")
     };
     out.push_str(&format!("function {}({params}) {{\n", builder.name));
-    let types = std::collections::HashMap::new();
     let body = builder.body.clone();
     // `parent` is a parameter here, not the `const parent` a `@LocalBuilder` declares, so only
     // the receiver changes.
     let _parent = crate::build::stage::process_component_build::GlobalBuilderScope::enter();
-    match build_body::parse(&body, &types, 1) {
-        Ok(items) => {
+    match build_body::typed_ui::body_items(&body, 1) {
+        Some(items) => {
             let mut body = String::new();
             build_body::emit(&items, &mut body, "    ", builders, extends, styles);
             out.push_str(&capture_single_parameter(builder, &body));
         }
-        Err(_) => {
+        None => {
             // A body the walker cannot read is emitted as written: a wrong shape here would be
             // worse than an unrendered block.
             for line in builder.body.lines() {

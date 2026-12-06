@@ -291,174 +291,54 @@ pub(crate) fn rewrite_tokens(text: &str, binding: Binding) -> String {
 /// template literal, an unbalanced object — so the caller keeps the argument as written.
 ///
 pub(crate) fn builder_param_proxy(builder: &str, arguments: &str) -> Option<String> {
-    builder_param_proxy_with(ObjectSpansArm::of_build(), builder, arguments)
-}
-
-/// [`builder_param_proxy`] with the reading arm named.
-///
-/// The two arms coexist for the length of the migration (`FRONTEND-OXC-SURVEY` §4.1 C2): the
-/// default build passes [`ObjectSpansArm::Oxc`]; the `syntax` build passes
-/// [`ObjectSpansArm::Typed`]. The C2 parity gate passes both over one text and compares the
-/// proxy they report.
-fn builder_param_proxy_with(arm: ObjectSpansArm, builder: &str, arguments: &str) -> Option<String> {
-    let text = arguments.trim();
-    let (spans, object_start, object_end) = arm.spans(text)?;
-    if object_start != 0 || object_end != text.len() {
-        return None;
-    }
-    // The members keep the separators the source wrote between them: the reference edits the
-    // object in place, so a member that starts on its own line stays there and a member written
-    // on the same line stays on it. Nothing about the layout is re-decided here.
-    let mut body = String::with_capacity(text.len());
-    let mut cursor = 0usize;
-    for (start, end) in spans {
-        let member = text.get(start..end)?.trim();
-        if member.is_empty() {
-            continue;
+    // The one reading is the typed tree (`Atom::object_entries`). The retired `oxc` arm this
+    // used to fall back to is gone with the rest of `oxc`; a build without the grammar has no
+    // reading at all and keeps the argument as written, which is the same answer a shape the
+    // scan does not model gives.
+    #[cfg(feature = "syntax")]
+    {
+        let text = arguments.trim();
+        let (spans, object_start, object_end) = object_member_spans_typed(text)?;
+        if object_start != 0 || object_end != text.len() {
+            return None;
         }
-        body.push_str(text.get(cursor..start)?);
-        body.push_str(&thunked_member(member)?);
-        cursor = end;
+        // The members keep the separators the source wrote between them: the reference edits the
+        // object in place, so a member that starts on its own line stays there and a member
+        // written on the same line stays on it. Nothing about the layout is re-decided here.
+        let mut body = String::with_capacity(text.len());
+        let mut cursor = 0usize;
+        for (start, end) in spans {
+            let member = text.get(start..end)?.trim();
+            if member.is_empty() {
+                continue;
+            }
+            body.push_str(text.get(cursor..start)?);
+            body.push_str(&thunked_member(member)?);
+            cursor = end;
+        }
+        body.push_str(text.get(cursor..)?);
+        Some(format!("makeBuilderParameterProxy(\"{builder}\", {body})"))
     }
-    body.push_str(text.get(cursor..)?);
-    Some(format!("makeBuilderParameterProxy(\"{builder}\", {body})"))
+    #[cfg(not(feature = "syntax"))]
+    {
+        let _ = (builder, arguments);
+        None
+    }
 }
 
-/// The spans [`object_member_spans`] reports: every member's, then the object's own.
+/// The spans the object reader reports: every member's, then the object's own.
 type ObjectMemberSpans = (Vec<(usize, usize)>, usize, usize);
 
-/// The members of the one object literal a builder call passes, as spans into `text`.
+/// The members of the one object literal a builder call passes, read off the typed tree: the
+/// `f(` wrapper is parsed by the typed grammar, and the shape comes off
+/// [`Atom::object_entries`] (`syntax/ast/expr.rs:1026`) and [`ObjectEntry`]'s `kind` / `span`
+/// (`:1729-1847`).
 ///
-/// `transDoubleDollarInCustomBuilder` reads the call's own arguments, and only a call whose
-/// single argument is an object literal takes the proxy form; the parser is what says so.
-/// `None` when the text is not that shape or a member is not a plain `key: value` property.
-fn object_member_spans(text: &str) -> Option<ObjectMemberSpans> {
-    const WRAPPER: &str = "f(";
-    let wrapped = format!("{WRAPPER}{text})");
-    let allocator = oxc_allocator::Allocator::default();
-    let ret = oxc_parser::Parser::new(&allocator, &wrapped, oxc_span::SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    let statement = ret.program.body.first()?;
-    let oxc_ast::ast::Statement::ExpressionStatement(statement) = statement else {
-        return None;
-    };
-    let oxc_ast::ast::Expression::CallExpression(call) = &statement.expression else {
-        return None;
-    };
-    let [oxc_ast::ast::Argument::ObjectExpression(object)] = call.arguments.as_slice() else {
-        return None;
-    };
-    let shift = WRAPPER.len();
-    let mut spans = Vec::new();
-    for property in &object.properties {
-        let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = property else {
-            return None;
-        };
-        spans.push((
-            (property.span.start as usize).checked_sub(shift)?,
-            (property.span.end as usize).checked_sub(shift)?,
-        ));
-    }
-    Some((
-        spans,
-        (object.span.start as usize).checked_sub(shift)?,
-        (object.span.end as usize).checked_sub(shift)?,
-    ))
-}
-
-/// Which tree [`object_member_spans`] reads the wrapped call's shape off.
-///
-/// The two arms coexist for the length of the migration (`FRONTEND-OXC-SURVEY` §4.1 C2): the
-/// default build reads the `oxc` parse of the `f(` wrapper; the `syntax` build reads the typed
-/// tree's [`Atom::object_entries`](crate::syntax::ast::Atom::object_entries). Both are handed
-/// the same text, so the C2 parity gate runs both on one snapshot and compares what they report.
-#[cfg_attr(feature = "syntax", allow(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ObjectSpansArm {
-    /// The `oxc` parse of the `f(` wrapper (default build, and the gate's reference).
-    Oxc,
-    /// `Atom::object_entries` on the typed tree (`syntax` build).
-    #[cfg(feature = "syntax")]
-    Typed,
-}
-
-impl ObjectSpansArm {
-    /// The arm this build reads.
-    pub(crate) fn of_build() -> ObjectSpansArm {
-        #[cfg(feature = "syntax")]
-        {
-            ObjectSpansArm::Typed
-        }
-        #[cfg(not(feature = "syntax"))]
-        {
-            ObjectSpansArm::Oxc
-        }
-    }
-
-    /// [`object_member_spans`] answered by this arm.
-    ///
-    /// The typed arm falls back to the `oxc` answer for a text the grammar refuses; the
-    /// refusal stays visible through [`take_typed_refusals`], so a gate cannot count it as an
-    /// agreement.
-    pub(crate) fn spans(self, text: &str) -> Option<ObjectMemberSpans> {
-        match self {
-            ObjectSpansArm::Oxc => object_member_spans(text),
-            #[cfg(feature = "syntax")]
-            ObjectSpansArm::Typed => {
-                object_member_spans_typed(text).or_else(|| object_member_spans(text))
-            }
-        }
-    }
-}
-
-// How many texts the typed arm refused since the last `take_typed_refusals`:
-// `(parse failures, texts with recovery regions)`.
-//
-// A refusal is **not** "no difference": `object_member_spans_typed` answers `None` and
-// `ObjectSpansArm::spans` keeps the `oxc` answer, so the C2 parity gate counts the refusals on
-// their own and does not let `None` read as "no violation" (`FRONTEND-OXC-SURVEY` §4.1 common
-// guardrail: parse failures and non-empty recovery regions are counted explicitly). The count is
-// per thread, which is where a test runs.
-#[cfg(feature = "syntax")]
-thread_local! {
-    static TYPED_REFUSALS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-}
-
-/// Read and clear the typed arm's refusal count: `(parse failures, recovery regions)`.
-#[cfg(feature = "syntax")]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn take_typed_refusals() -> (usize, usize) {
-    TYPED_REFUSALS.with(|cells| {
-        let counts = cells.get();
-        cells.set((0, 0));
-        counts
-    })
-}
-
-/// Record one typed refusal: a parse failure, or a tree with a non-empty recovery region.
-#[cfg(feature = "syntax")]
-fn record_typed_refusal(recovered: bool) {
-    TYPED_REFUSALS.with(|cells| {
-        let (failed, recovered_so_far) = cells.get();
-        cells.set(if recovered {
-            (failed, recovered_so_far + 1)
-        } else {
-            (failed + 1, recovered_so_far)
-        });
-    });
-}
-
-/// The typed arm of [`object_member_spans`]: the same `f(` wrapper, parsed by the typed grammar
-/// instead of `oxc`, with the shape read off [`Atom::object_entries`]
-/// (`syntax/ast/expr.rs:1026`) and [`ObjectEntry`]'s `kind` / `span` (`:1729-1847`).
-///
-/// The rejection boundary is the `oxc` arm's: `None` when the wrapped text does not parse, is not
-/// one statement whose whole expression is a call, does not write exactly one argument, that
-/// argument is not a lone object literal, or an entry is not a plain `key: value` pair
-/// (`ObjectEntryKind::Pair`). The coordinate algorithm is unchanged: the entries and the object
-/// are read on the wrapped text and shifted back by `WRAPPER.len()`.
+/// The rejection boundary is the one the retired `oxc` arm held: `None` when the wrapped text
+/// does not parse, is not one statement whose whole expression is a call, does not write exactly
+/// one argument, that argument is not a lone object literal, or an entry is not a plain
+/// `key: value` pair (`ObjectEntryKind::Pair`). The entries and the object are read on the
+/// wrapped text and shifted back by `WRAPPER.len()`.
 #[cfg(feature = "syntax")]
 fn object_member_spans_typed(text: &str) -> Option<ObjectMemberSpans> {
     use crate::syntax::ast::{
@@ -467,15 +347,8 @@ fn object_member_spans_typed(text: &str) -> Option<ObjectMemberSpans> {
 
     const WRAPPER: &str = "f(";
     let wrapped = format!("{WRAPPER}{text})");
-    let tree = match SyntaxTree::parse(&wrapped) {
-        Ok(tree) => tree,
-        Err(_) => {
-            record_typed_refusal(false);
-            return None;
-        }
-    };
+    let tree = SyntaxTree::parse(&wrapped).ok()?;
     if !tree.errors().is_empty() {
-        record_typed_refusal(true);
         return None;
     }
     let item = tree.items().next()?;
@@ -483,7 +356,7 @@ fn object_member_spans_typed(text: &str) -> Option<ObjectMemberSpans> {
         return None;
     };
     let expression = statement.expression()?;
-    // The same question `oxc` asks: the statement's whole expression is a `CallExpression`.
+    // The statement's whole expression is the call the wrapper wrote.
     let tails = expression.tails();
     let [tail] = tails.as_slice() else {
         return None;
@@ -491,8 +364,8 @@ fn object_member_spans_typed(text: &str) -> Option<ObjectMemberSpans> {
     if tail.kind() != ExprTailKind::Call {
         return None;
     }
-    // `oxc` refuses a second argument and a spread argument alike; both show up here as a
-    // written list that is not exactly one expression.
+    // A second argument and a spread argument both show up as a written list that is not
+    // exactly one expression.
     let arguments = tail.arguments();
     let [Argument::Expression(argument)] = arguments.as_slice() else {
         return None;

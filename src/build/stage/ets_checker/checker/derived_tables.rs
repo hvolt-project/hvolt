@@ -26,7 +26,6 @@
 //! class-member tables, so they belong with the other member tables — that is the "symbol table
 //! needs instance bindings" half of the C9 施工单.
 
-use super::super::*;
 use super::inference::DeclaredShapes;
 
 /// Every table `new_checker` derives from the parsed program.
@@ -77,19 +76,6 @@ pub(crate) struct DerivedTables {
 }
 
 impl DerivedTables {
-    /// The typed base (`--features syntax`). `None` = this source has no usable typed tree
-    /// (parse failure or recovery regions non-empty); the caller then keeps the `oxc` answer —
-    /// "the tree did not answer" is never read as "the table is empty".
-    /// The gate's raw typed arm (`tests.rs` is its only caller).
-    #[cfg(feature = "syntax")]
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn from_tree(source: &str) -> Option<DerivedTables> {
-        // The typed arm parses the **original** source and skips what the checker's view blanked
-        // (see `typed.rs`); it needs the view to know which bytes those are.
-        let view = parser_view(source);
-        Self::from_tree_with_view(source, &view)
-    }
-
     /// The tables the syntax arm reads, for **the view that arm actually parsed**.
     ///
     /// The entry tries two views (`parser_view`, then `parser_view_without_bodies`); when the

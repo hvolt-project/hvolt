@@ -349,21 +349,6 @@ thread_local! {
     static TYPED_REFUSALS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
-/// Read and clear the typed arm's refusal count: `(parse failures, recovery regions)`.
-///
-/// Only the C1 parity gate reads it, so the production `syntax` build does not call it; the
-/// counts are still filled by [`value_used_names_typed`], which is why the cell lives in the
-/// production side.
-#[cfg(feature = "syntax")]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn take_typed_refusals() -> (usize, usize) {
-    TYPED_REFUSALS.with(|cells| {
-        let counts = cells.get();
-        cells.set((0, 0));
-        counts
-    })
-}
-
 /// The reading production uses: `names::value_used_names` (`syntax/query/names.rs:91`) on the
 /// source's [`crate::syntax::ast::SyntaxTree`].
 ///

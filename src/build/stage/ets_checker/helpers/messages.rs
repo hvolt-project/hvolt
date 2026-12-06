@@ -59,35 +59,14 @@ pub(in crate::build::stage::ets_checker) fn linter_diagnostics(
     };
     #[cfg(feature = "syntax")]
     let diagnostics = {
-        // CMIG-3 (2026-12-06, task-263): the `oxc` linter arm is reference-only. It is
-        // compiled for tests and the `typed-checker`-off build; the default production build
-        // always takes the typed entry (production passes `typed_arm == true`).
-        #[cfg(any(test, not(feature = "typed-checker")))]
-        {
-            if typed_arm {
-                crate::build::stage::arkts_linter::lint_with_imports_typed(
-                    view,
-                    model.bases(),
-                    model.declarations(),
-                )
-            } else {
-                crate::build::stage::arkts_linter::lint_with_imports(
-                    view,
-                    crate::build::stage::arkts_linter::ets_source_language(),
-                    model.bases(),
-                    model.declarations(),
-                )
-            }
-        }
-        #[cfg(not(any(test, not(feature = "typed-checker"))))]
-        {
-            let _ = typed_arm;
-            crate::build::stage::arkts_linter::lint_with_imports_typed(
-                view,
-                model.bases(),
-                model.declarations(),
-            )
-        }
+        // The typed linter is the one entry: the `oxc` reference arm is gone with the retired
+        // parser, so the `typed_arm` switch has nothing to switch any more.
+        let _ = typed_arm;
+        crate::build::stage::arkts_linter::lint_with_imports_typed(
+            view,
+            model.bases(),
+            model.declarations(),
+        )
     };
     diagnostics
         .into_iter()

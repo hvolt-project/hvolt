@@ -1,8 +1,8 @@
 //! The ArkTS language layer: everything the lowering needs to turn ArkTS source into the
 //! TypeScript that `es2abc` accepts.
 //!
-//! Each module answers one question, and none of them emits a file layout — that belongs to
-//! [`crate::build::lower::ets_output`].
+//! Each module answers one question, and none of them emits a file layout: the lowering ends
+//! in AIM, and the layout comes from the AIM writers.
 //!
 //! | module | question |
 //! |--------|----------|
@@ -10,7 +10,6 @@
 //! | [`preprocess`] | how does ArkTS spelling become TypeScript spelling |
 //! | [`mask`]       | which declarations cannot reach a parser, and what do they mean |
 //! | [`children`]   | which call takes a child block, and how is it passed |
-//! | [`build_body`] | what does a `build()` body render |
 //! | [`builders`]   | what does a `@Builder` / `@Extend` / `@Styles` declaration compile to |
 //! | [`sendable`]   | where does a `@Sendable` directive go |
 //! | [`api_available`] | how does an API-level check become a comparison |

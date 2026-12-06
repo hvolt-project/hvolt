@@ -1,22 +1,14 @@
 use super::*;
 
 use crate::aim::node as aim;
-use crate::build::lower::ets2aim::frontend::legacy as frontend;
 
 /// The empty body's bytes: the prologue (`mov v0,a0` … `mov v2,a2`), `ldundefined`,
 /// `returnundefined`.
 const EMPTY_BODY: &str = "4440445144620065";
 
 fn file_of(source: &str) -> aim::AimFile {
-    let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, source, SourceType::ts()).parse();
-    assert!(
-        !parsed.panicked && parsed.errors.is_empty(),
-        "the test source must parse cleanly: {:?}",
-        parsed.errors
-    );
-    let ctx = frontend::LowerCtx::new(source);
-    frontend::lower_program(&ctx, &parsed.program)
+    // The same reading the build gives a staged text (`staged_text::lower`).
+    crate::build::lower::staged_text::lower(source).expect("the test source must lower")
 }
 
 /// The first top-level function declaration of the test source.

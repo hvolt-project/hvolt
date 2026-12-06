@@ -3,9 +3,9 @@
 //! The refactor's value is not only that the output matches the reference today, but that the
 //! shape that makes it match cannot quietly come apart. From D11-6c-2 on the invariants are the
 //! **reversed** ones (`D11-DESIGN.md` §4.2 C6): the write path prints nothing -- the staging
-//! keeps the staged tree in memory and the writer takes the nodes -- and the one printer left is
-//! the transpile front end's statement layout, pinned to its three call sites as the named debt
-//! D11-7b / frozen item ② retires.
+//! keeps the staged tree in memory and the writer takes the nodes. D11-7b then deleted the last
+//! printer: the front end lays statements out as text it produced, and no module parses text it
+//! just wrote back into a tree of its own.
 
 #![cfg(test)]
 
@@ -68,13 +68,13 @@ fn code_count(text: &str, needle: &str) -> usize {
 /// The write path prints nothing.
 ///
 /// The assembly stages files into the direct map and the writer (`program_emit`) takes the
-/// nodes; no module that stages, writes or lowers into the byte-code writer may reach for the
-/// code generator, and the staging/writer/compile modules may not name the printer at all.
+/// nodes; no module that stages, writes or lowers into the byte-code writer may reach for a
+/// code generator, and the staging/writer/compile modules may not name the retired printer.
 ///
 /// This is `the_printer_is_configured_in_one_place` reversed (`D11-DESIGN.md` §4.2 C6): the old
-/// gate required oxc's code generator to be configured in exactly one place; from D11-6c-2 the
-/// printer must not be configured anywhere on this path -- `ets_output.rs` is the transpile front
-/// end's statement layout, and D11-7b deletes it once the front end stops needing it.
+/// gate required the code generator to be configured in exactly one place; from D11-6c-2 the
+/// printer must not be configured anywhere, and D11-7b deleted `ets_output.rs` with the rest of
+/// the retired front end.
 #[test]
 fn the_write_path_has_no_printer() {
     let mut offenders: Vec<String> = Vec::new();
@@ -84,9 +84,16 @@ fn the_write_path_has_no_printer() {
         };
         let rel = relative(&path);
         // Split so this file does not match itself.
-        let marker = concat!("oxc_codegen", "::Codegen");
-        if text.contains(marker) && rel != "build/lower/ets_output.rs" {
-            offenders.push(format!("{rel}: oxc codegen outside the statement layout"));
+        let marker = concat!("ox", "c_codegen");
+        if code_contains(&text, marker) {
+            offenders.push(format!(
+                "{rel}: a code generator is named on the write path"
+            ));
+        }
+        if rel == "build/lower/ets_output.rs" {
+            offenders.push(String::from(
+                "build/lower/ets_output.rs: the printer module is back",
+            ));
         }
         let on_write_path = rel == "build/ets_assemble.rs"
             || rel == "build/lower/program_emit.rs"
@@ -134,53 +141,70 @@ fn both_lowering_paths_hand_the_writer_aim() {
     );
 }
 
-/// The one printer left is the transpile front end's statement layout, at its three call sites.
+/// The front end prints nothing: no code generator, no private parser, no statement printer.
 ///
-/// `ets_output::print_statements` lays out the generated TypeScript the front end lowers into
-/// AIM (`ets_plain`'s plain modules, `ets_component`'s component and helper expansion). D11-6c-2
-/// retired the last caller on the write path, so these three are the whole remaining reach of
-/// `oxc_codegen` -- the retirement list of D11-7b / frozen item ② (the composition-semantics AIM
-/// batch). A new caller would silently restart the text half; a lost one would mean the layout
-/// moved somewhere this gate cannot see.
+/// D11-7b retired the last printer. `ets_output.rs` (the code generator's only configuration)
+/// is deleted, every lowering hands the writer AIM nodes or the text it produced itself, and the
+/// retired parser keeps no spelling anywhere. A reappearing name is the failure this gate
+/// reports.
 #[test]
-fn the_remaining_printer_has_exactly_its_three_front_end_callers() {
-    let needle = concat!("ets_output::", "print_statements(");
-    let mut callers: Vec<(String, usize)> = Vec::new();
+fn the_front_end_prints_nothing() {
+    // Split so this file does not match itself.
+    let needles = [
+        concat!("print_", "statements("),
+        concat!("print_", "program("),
+        concat!("print_", "module("),
+        concat!("ox", "c_codegen"),
+        concat!("ox", "c_ast"),
+        concat!("ox", "c_parser"),
+        concat!("ox", "c_span"),
+        concat!("ox", "c_allocator"),
+        concat!("ox", "c_ast_visit"),
+    ];
+    let mut offenders: Vec<String> = Vec::new();
     for path in sources() {
         let rel = relative(&path);
-        if rel == "build/lower/ets_output.rs" {
+        if rel == "build/architecture.rs" {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let sites = code_count(&text, needle);
-        if sites > 0 {
-            callers.push((rel, sites));
+        for needle in needles {
+            if code_contains(&text, needle) {
+                offenders.push(format!("{rel}: names {needle}"));
+            }
         }
     }
-    callers.sort();
-    let expected = vec![
-        ("build/lower/ets_component.rs".to_string(), 2usize),
-        ("build/lower/ets_plain.rs".to_string(), 1usize),
-    ];
-    assert_eq!(
-        callers, expected,
-        "print_statements call sites moved; D11-7b/② retires exactly {expected:?}"
+    assert!(
+        offenders.is_empty(),
+        "the retired printer is back: {offenders:?}"
+    );
+    assert!(
+        !Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/build/lower/ets_output.rs")
+            .exists(),
+        "the printer module is back"
     );
 }
 
-/// The component path reads its statements from a parse, not from a line scanner.
+/// The component path reads through the shared facade: one parse entry, no private parser.
 ///
-/// `read_component_file` is the one place that parses the prepared source; a second parse would
-/// let a node span drift from the text it indexes.
+/// `read_component_file` is the one place that parses a component file, and it parses with
+/// `crate::syntax`'s tree -- the file reader and its table reader ask the same facade for the
+/// same text. A second, private parser would let a node span drift from the text it indexes.
 #[test]
-fn the_component_path_parses_once() {
+fn the_component_path_reads_through_the_shared_facade() {
     let full = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/build/lower/ets_component.rs");
     let text = std::fs::read_to_string(&full).expect("read ets_component");
-    let parses = text.matches("Parser::new(").count();
+    let parses = text.matches("SyntaxTree::parse").count();
     assert_eq!(
-        parses, 1,
-        "the component path parses the source {parses} times; it must parse once"
+        parses, 2,
+        "the component path asks the shared facade {parses} times; it must be the file reader and its table reader"
+    );
+    assert_eq!(
+        text.matches(concat!("Parser", "::new(")).count(),
+        0,
+        "the component path parses with a private parser again"
     );
 }

@@ -128,8 +128,6 @@ pub(crate) fn check(
         super::super::run_page_builder_and_extend_rules(
             &mut checker,
             source,
-            &None,
-            &None,
             known,
             &unknown_extends,
         );

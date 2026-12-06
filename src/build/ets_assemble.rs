@@ -6062,12 +6062,13 @@ mod type_import_tests {
         ));
     }
 
-    /// A declaration list with no bodies is how a sibling module's types are summarised; the
-    /// parser rejects it, and the token scan still reads the names.
+    /// A target the grammar cannot read falls back to the token scan that still knows the two
+    /// declaration keywords.
     #[test]
     fn a_target_that_does_not_parse_falls_back_to_its_tokens() {
-        assert!(declares_as_type("interface Group\ntype Mode\n", "Group"));
-        assert!(declares_as_type("interface Group\ntype Mode\n", "Mode"));
+        let broken = "interface Group\ntype Mode\n)))\n";
+        assert!(declares_as_type(broken, "Group"));
+        assert!(declares_as_type(broken, "Mode"));
     }
 }
 

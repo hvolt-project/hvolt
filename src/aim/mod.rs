@@ -17,7 +17,5 @@
 pub(crate) mod backend;
 pub(crate) mod node;
 pub(crate) mod pass;
-#[cfg(test)]
-mod roundtrip;
 pub(crate) mod span;
 pub(crate) mod types;

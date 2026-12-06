@@ -63,10 +63,6 @@ pub(crate) fn mask_builder_decorators_with_locals(
     )
 }
 
-pub(crate) fn rewrite_builders(source: &str, builder_names: &[String]) -> String {
-    crate::build::ets::children::rewrite_builders(source, builder_names)
-}
-
 pub(crate) fn rewrite_builders_with_locals(
     source: &str,
     builder_names: &[String],
@@ -97,10 +93,21 @@ pub(crate) fn observed_class(decorator: &str, is_simple: bool) -> &'static str {
 
 pub(crate) fn parse_build_at(
     body: &str,
-    array_types: &HashMap<String, String>,
+    _array_types: &HashMap<String, String>,
     start_line: usize,
 ) -> Result<Vec<UiItem>, String> {
-    crate::build::ets::build_body::parse(body, array_types, start_line)
+    #[cfg(feature = "syntax")]
+    {
+        crate::build::ets::build_body::typed_ui::body_items(body, start_line)
+            .ok_or_else(|| format!("the typed reader refused this body ({} bytes)", body.len()))
+    }
+    #[cfg(not(feature = "syntax"))]
+    {
+        let _ = (body, start_line);
+        Err(String::from(
+            "reading a body needs a build with the `syntax` feature",
+        ))
+    }
 }
 
 pub(crate) fn emit_ui(
