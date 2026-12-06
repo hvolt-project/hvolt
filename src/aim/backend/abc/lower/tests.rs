@@ -7,9 +7,6 @@ use super::*;
 
 use crate::aim::node as aim;
 use crate::build::lower::ets2aim::frontend::legacy as frontend;
-use oxc_allocator::Allocator;
-use oxc_parser::Parser;
-use oxc_span::SourceType;
 
 use std::collections::BTreeSet;
 use std::fs;

@@ -38,21 +38,3 @@ pub(crate) fn lower(text: &str) -> Option<aim::AimFile> {
     let input = crate::build::lower::ets2aim::frontend::typed_input::TypedInput::new(&tree);
     crate::build::lower::ets2aim::frontend::lower_program(&input, text)
 }
-
-/// The `syntax`-off arm: `oxc_parser` recognises the syntax and `aim::frontend` builds the nodes,
-/// the pair production used before P6.1. It keeps the retired mask arm runnable until X5 deletes
-/// the dependency (and the configuration) together.
-#[cfg(not(feature = "syntax"))]
-pub(crate) fn lower(text: &str) -> Option<aim::AimFile> {
-    use oxc_allocator::Allocator;
-    use oxc_parser::Parser;
-    use oxc_span::SourceType;
-
-    let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, text, SourceType::ts()).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        return None;
-    }
-    let ctx = crate::build::lower::ets2aim::frontend::legacy::LowerCtx::new(text);
-    Some(crate::build::lower::ets2aim::frontend::legacy::lower_program(&ctx, &parsed.program))
-}

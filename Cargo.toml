@@ -90,14 +90,6 @@ hapsigner = { version = "0.2.0", default-features = false }
 # Already pulled in by hapsigner; used directly to read a certificate's notAfter.
 x509-cert = "0.2"
 der = "0.7"
-oxc_parser = "0.75.0"
-oxc_allocator = "0.75.0"
-oxc_span = "0.75.0"
-oxc_ast = "0.75.0"
-oxc_ast_visit = "0.75.1"
-oxc_syntax = "0.75.1"
-oxc_semantic = "0.75.1"
-oxc_codegen = "0.75.0"
 rcgen = { version = "0.14.7", features = ["pem"] }
 p12 = "0.6"
 pkcs8 = "0.10"

@@ -279,14 +279,6 @@ pub(in crate::build::stage::ets_checker) fn linter_code(code: &str) -> &'static 
         .unwrap_or("-")
 }
 
-/// `HVOLT_UI_TRACE` 打开时，把这份视图的结局打一行（哪条路被走了、为什么）。
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(in crate::build::stage::ets_checker) fn ui_trace(message: &str) {
-    if trace::Switch::UiTrace.on() {
-        eprintln!("[ui] {message}");
-    }
-}
-
 pub(in crate::build::stage::ets_checker) fn trace_rule(tag: &str, message: String) -> String {
     if trace::Switch::RuleTrace.on() {
         eprintln!("[rule] {tag} :: {message}");

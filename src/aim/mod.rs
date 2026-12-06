@@ -15,8 +15,6 @@
 #![allow(clippy::todo)]
 
 pub(crate) mod backend;
-#[cfg(test)]
-mod gate;
 pub(crate) mod node;
 pub(crate) mod pass;
 #[cfg(test)]

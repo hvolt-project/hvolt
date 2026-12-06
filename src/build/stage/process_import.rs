@@ -510,18 +510,6 @@ impl ValueArm {
     }
 }
 
-/// The production entry: the file's source and its `oxc` program, answered by the build's arm.
-///
-/// The source is what the call site already has — the exact text the `oxc` program was parsed
-/// from — so the typed arm reads the same snapshot the default arm does.
-#[cfg(any(not(feature = "syntax"), test))]
-pub(crate) fn value_used_names_of(
-    source: &str,
-    program: &oxc_ast::ast::Program<'_>,
-) -> std::collections::HashSet<String> {
-    ValueArm::of_build().names(source, program)
-}
-
 pub fn emit_import(
     line: &str,
     value_used: &std::collections::HashSet<String>,
@@ -624,41 +612,4 @@ pub(crate) struct SplitBinding {
     pub(crate) symbol: String,
     /// Local binding (after `as`).
     pub(crate) bind: String,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn value_used(source: &str) -> std::collections::HashSet<String> {
-        let allocator = oxc_allocator::Allocator::default();
-        let ret = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::ts()).parse();
-        assert!(!ret.panicked && ret.errors.is_empty(), "{:?}", ret.errors);
-        value_used_names(&ret.program)
-    }
-
-    /// `class A implements B` is erased with the class, so `B` is named in a type position.
-    ///
-    /// Counted as a value use, the kit expansion kept `rpc` a value import
-    /// (`EntryAbility.ets` writes `import { rpc } from '@kit.IPCKit'` and only
-    /// `rpc.MessageSequence` / `implements rpc.Parcelable` after it), so the statement stayed
-    /// `import rpc from "@ohos:rpc"` where the reference emits `import type rpc`; es2abc then
-    /// kept `@ohos:rpc` in the module's request array — 27 entries against the reference's 26,
-    /// which is the whole of that file's bytecode divergence (18 mnemonic blocks, 2 lines).
-    #[test]
-    fn implements_clause_is_not_a_value_use() {
-        let used = value_used(
-            "class P implements rpc.Parcelable {\n\
-                 marshalling(dataOut: rpc.MessageSequence): boolean { return true; }\n\
-             }\n",
-        );
-        assert!(!used.contains("rpc"), "{used:?}");
-    }
-
-    /// `extends` is read at run time (the base class object), so it keeps a value import.
-    #[test]
-    fn extends_clause_is_a_value_use() {
-        let used = value_used("class A extends Base {}\n");
-        assert!(used.contains("Base"), "{used:?}");
-    }
 }

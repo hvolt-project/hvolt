@@ -44,79 +44,6 @@ fn rewritten(source: &str) -> Vec<u8> {
     bytes
 }
 
-/// [`UiView`]，解析不了时 `None`（调用方就不产那些依赖视图的规则诊断 —— 文本兜底已拆除，
-/// 2026-11-30）。
-///
-/// 名字表与 lowering 用的是同一组（`lower/ets_component.rs`）：一个名字跟着子块，当它是内建
-/// 组件、`@Builder`、本文件或导入的 struct、或者当前 struct 的方法。少一个名字，它的子块就
-/// 留在原地，整份文件解析不了。
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(in crate::build::stage::ets_checker) fn ui_view(source: &str) -> Option<UiView> {
-    let masked = crate::build::stage::process_ui_syntax::mask_builder_decorators(source);
-    let mut builders = masked.builders;
-    let mut locals = masked.locals;
-    // `struct` → `class`：六个字节换六个（[`rewritten`] 的同一条规则），偏移仍然有意义。
-    let mut bytes = masked.source.into_bytes();
-    for token in crate::build::lex::tokenize(source) {
-        if token.kind != crate::build::lex::Kind::Ident
-            || source.get(token.start..token.end) != Some("struct")
-        {
-            continue;
-        }
-        bytes[token.start..token.start + 6].copy_from_slice(b"class ");
-    }
-    let base = String::from_utf8(bytes).ok()?;
-    // 挂在链尾的子块（`Column().width(1) { … }`）会被**搬动**到链前面，而搬动不是平移：
-    // 搬过之后里面每个 offset 都不再对应源文本。这种文件退回文本扫描。
-    if crate::build::ets::arkui::rewrite_chain_blocks(&base) != base {
-        ui_trace("fallback: chain block moved");
-        return None;
-    }
-    for name in crate::build::ets::children::imported_names(&base) {
-        if !builders.contains(&name) {
-            builders.push(name);
-        }
-    }
-    // `base` has already replaced every `struct` with `class `, so asking it for struct names
-    // returns nothing — and a name missing from this list leaves its child block in place,
-    // which makes the whole file unparseable. Read the original source instead.
-    for name in crate::build::ets::children::declared_struct_names(source) {
-        if !builders.contains(&name) {
-            builders.push(name);
-        }
-    }
-    for name in crate::build::ets_compile::builtin_component_names() {
-        if !builders.contains(name) {
-            builders.push(name.clone());
-        }
-    }
-    for name in crate::build::stage::utils::struct_method_names(source) {
-        if !locals.contains(&name) {
-            locals.push(name);
-        }
-    }
-    let (text, shifts) =
-        crate::build::ets::children::rewrite_builders_with_shifts(&base, &builders, &locals);
-    Some(UiView { text, shifts })
-}
-
-/// [`UiView::text`] 交给 oxc；有解析错误就是 `None`。
-///
-/// `allocator` 必须比返回的树活得久，所以由调用方持有 —— 这里只借用。
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(in crate::build::stage::ets_checker) fn parse_ui<'a>(
-    text: &'a str,
-    allocator: &'a Allocator,
-) -> Option<Program<'a>> {
-    let parsed = Parser::new(allocator, text, SourceType::default().with_typescript(true)).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        ui_trace(&format!("fallback: ui parse {:?}", parsed.errors.first()));
-        return None;
-    }
-    ui_trace("ast: ui view parsed");
-    Some(parsed.program)
-}
-
 /// The code token at or after `index`, skipping comments.
 fn code_token_at(tokens: &[Token<'_>], mut index: usize) -> usize {
     while index < tokens.len() && tokens[index].kind == Kind::Comment {
@@ -363,28 +290,6 @@ pub(in crate::build::stage::ets_checker) fn line_starts(source: &str) -> Vec<usi
         }
     }
     starts
-}
-
-/// `arkts-no-aliases-by-index` (10605028): an indexed access type, at the type it indexes
-/// (measured 11:16 of `fixtures/arkts-indexed-and-apply`).
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(in crate::build::stage::ets_checker) fn indexed_access_violation(
-    it: &oxc_ast::ast::TSIndexedAccessType<'_>,
-) -> usize {
-    it.object_type.span().start as usize
-}
-
-/// Offset of a destructured parameter's pattern (`arkts-no-destruct-params`, 10605091).
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(in crate::build::stage::ets_checker) fn destructuring_parameter(
-    it: &FormalParameter<'_>,
-) -> Option<usize> {
-    matches!(
-        it.pattern.kind,
-        oxc_ast::ast::BindingPatternKind::ObjectPattern(_)
-            | oxc_ast::ast::BindingPatternKind::ArrayPattern(_)
-    )
-    .then(|| it.pattern.span().start as usize)
 }
 
 /// Reads one `build()` body from the source text.
@@ -747,37 +652,6 @@ pub(in crate::build::stage::ets_checker) fn is_dollar_name(name: &str) -> bool {
     }
     rest.chars()
         .all(|character| character.is_ascii_alphanumeric() || character == '_')
-}
-
-/// `struct` / `class` 关键字的起点和它本来写的那个词。
-///
-/// `struct` 在视图里被改写成 `class`（六个字节换六个），所以两个词落在同一个位置；这里读的是
-/// **源文本**，因此能说出这个名字本来的写法 —— 10905228 / 10905229 只判 `struct`，10905226
-/// 只判 `class`。
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(in crate::build::stage::ets_checker) fn declaration_keyword(
-    source: &str,
-    at: usize,
-) -> Option<(usize, &'static str)> {
-    let head = source.get(..at)?.trim_end();
-    for keyword in ["struct", "class"] {
-        let Some(start) = head.len().checked_sub(keyword.len()) else {
-            continue;
-        };
-        if !head.ends_with(keyword) {
-            continue;
-        }
-        // `myclass` 的尾巴也长成 `class`，但不是一个关键字。
-        if head[..start]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
-        {
-            continue;
-        }
-        return Some((start, keyword));
-    }
-    None
 }
 
 /// Offsets of the name in every `this.<member>` the text contains.

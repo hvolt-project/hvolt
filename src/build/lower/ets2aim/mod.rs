@@ -212,36 +212,6 @@ fn pending_item(source: &str, item: &crate::syntax::ast::Item) -> aim::Statement
     statement
 }
 
-/// The masked statement half, unchanged: the three-step mask makes the file parseable
-/// TypeScript, and `aim::frontend::lower_program` lowers that text.
-///
-/// Outside a `syntax` build this is the production reading (the mask arm); inside one it exists
-/// only for the gate that holds the typed path against it
-/// (`typed_gate::the_ets_corpus_reads_through_the_typed_base`). X2 (task-247) retires the
-/// production mask reading; the masked arm below stays as the `syntax`-off comparison base (the
-/// `nm = 0` identity arm), so it is not deleted here — R4 does that.
-#[cfg(any(not(feature = "syntax"), test))]
-fn lower_file_masked(
-    source: &str,
-    components: Vec<aim::Component>,
-) -> Result<aim::AimFile, String> {
-    // The same three-step mask `read_component_file` applies, stopping before it reads the
-    // components: `AimFile` needs the masked text itself, and `ComponentFile` does not carry
-    // it (its doc comment says `prepared`, the struct has no such field).
-    let masked = crate::build::ets::mask::mask_builder_decorators_with_locals(source).source;
-    let masked = crate::build::ets::children::rewrite_builders(
-        &crate::build::ets::preprocess::preprocess(&masked),
-        &[],
-    );
-    let allocator = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, &masked, oxc_span::SourceType::ts()).parse();
-    let ctx = crate::build::lower::ets2aim::frontend::legacy::LowerCtx::new(&masked);
-    let mut file =
-        crate::build::lower::ets2aim::frontend::legacy::lower_program(&ctx, &parsed.program);
-    file.components = components;
-    Ok(file)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

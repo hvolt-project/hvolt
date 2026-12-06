@@ -2,9 +2,6 @@ use super::*;
 
 use crate::aim::node as aim;
 use crate::build::lower::ets2aim::frontend::legacy as frontend;
-use oxc_allocator::Allocator;
-use oxc_parser::Parser;
-use oxc_span::SourceType;
 
 /// The empty body's bytes: the prologue (`mov v0,a0` … `mov v2,a2`), `ldundefined`,
 /// `returnundefined`.

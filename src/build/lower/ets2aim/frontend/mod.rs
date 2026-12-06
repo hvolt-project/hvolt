@@ -59,17 +59,6 @@
 use crate::aim::node as aim;
 use crate::aim::span::AimSpan;
 
-/// The `oxc`-based AIM front end, moved here from `aim::frontend` (S9-3): the AIM layer holds
-/// no parser once the printer stops needing source type text, so the module lives beside the
-/// shared lowering that judges it (`PIPELINE.md` section 3.10).
-pub(crate) mod legacy;
-/// Test-only in the `syntax` build: there the typed base is the production reader and
-/// `oxc_input` is the adapter the double-input gate compares against, so nothing in the
-/// non-test build names it. Gating it keeps `--features syntax` compiling no `oxc` adapter
-/// (the same shape `build.rs` uses for its walker), while the default build -- which still
-/// reads with `oxc` -- compiles it exactly as before.
-#[cfg(any(not(feature = "syntax"), test))]
-pub(crate) mod oxc_input;
 #[cfg(feature = "syntax")]
 pub(crate) mod typed_input;
 

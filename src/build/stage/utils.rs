@@ -25,13 +25,9 @@
 // — is the one `Diagnostic` implements.
 
 use oxc_allocator::Allocator;
-#[cfg(any(not(feature = "syntax"), test))]
-use oxc_ast::ast::Statement;
 use oxc_ast::ast::{Argument, ArrowFunctionExpression, CallExpression, Expression};
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
-#[cfg(any(not(feature = "syntax"), test))]
-use oxc_span::GetSpan;
 use oxc_span::SourceType;
 
 use crate::build::compile::ets_source_map::{ComponentPositions, SourcePosition};
@@ -574,25 +570,6 @@ impl FieldInfo {
     }
 }
 
-/// A method declaration without the decorators it opens with (`@Builder`, `@LocalBuilder`).
-///
-/// The method's span opens at its first decorator, and the node records every decorator's own
-/// span, so the declaration begins where the last one ends. The old version re-tokenized the
-/// text to find that boundary; the node already carries it.
-#[cfg(any(not(feature = "syntax"), test))]
-pub(crate) fn strip_leading_decorators<'a>(
-    prepared: &'a str,
-    method: &oxc_ast::ast::MethodDefinition<'_>,
-    end: usize,
-) -> &'a str {
-    let start = method
-        .decorators
-        .last()
-        .map_or(method.span().start, |decorator| decorator.span.end)
-        .max(method.span().start);
-    prepared.get(start as usize..end).unwrap_or("")
-}
-
 /// A struct-level `@Builder` method: a component-producing body compiled like `build()`.
 pub(crate) struct StructBuilderMethod {
     /// Declaration up to its opening brace, modifiers included (`private badge(text: string)`).
@@ -794,18 +771,6 @@ pub(crate) fn decorator_name(expr: &oxc_ast::ast::Expression<'_>) -> Option<Stri
         }
         _ => None,
     }
-}
-
-/// An import statement: `import …`, `import type …`, or `import x = require(…)`.
-///
-/// The statement node decides it, so a leading comment that spells `import` is not mistaken for
-/// one and a re-export stays an ordinary top-level statement.
-#[cfg(any(not(feature = "syntax"), test))]
-pub(crate) fn is_import_stmt(statement: &Statement<'_>) -> bool {
-    matches!(
-        statement,
-        Statement::ImportDeclaration(_) | Statement::TSImportEqualsDeclaration(_)
-    )
 }
 
 pub(crate) fn take_with_comments(prepared: &str, start: usize, end: usize) -> String {
@@ -1286,12 +1251,6 @@ fn user_arrow_body_ranges(body: &str) -> Vec<(usize, usize)> {
         Some(ranges) => ranges,
         None => fall_back(|| user_arrow_body_ranges_oxc(body)),
     }
-}
-
-/// [`user_arrow_body_ranges`] on the default build: the `oxc` visitor's reading only.
-#[cfg(not(feature = "syntax"))]
-fn user_arrow_body_ranges(body: &str) -> Vec<(usize, usize)> {
-    user_arrow_body_ranges_oxc(body)
 }
 
 /// The `oxc` body of [`user_arrow_body_ranges`] — the default build's reading and the typed

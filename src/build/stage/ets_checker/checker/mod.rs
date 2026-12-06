@@ -14,25 +14,11 @@
 // forwards, which are now test/reference-only; the default production build is typed-only
 // (`checker::entry_typed`). `inference.rs` stays unconditional: it also holds methods the
 // typed runner calls (`unannotated_binding_at`, `class_as_object`, `scan_call_sites`).
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(crate) mod class_rules;
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(crate) mod declaration_rules;
 pub(crate) mod derived_tables;
 pub(crate) mod diagnostics;
-#[cfg(any(test, not(feature = "typed-checker")))]
-mod dispatch;
 #[cfg(feature = "syntax")]
 pub(crate) mod entry_typed;
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(crate) mod expression_rules;
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(crate) mod imports;
 pub(crate) mod inference;
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(crate) mod member_rules;
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(crate) mod type_rules;
 #[cfg(feature = "syntax")]
 pub(crate) mod typed_walk;
 #[cfg(feature = "syntax")]

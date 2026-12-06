@@ -1062,48 +1062,6 @@ pub(in crate::build::stage::ets_checker) fn required_not_initialized_violations(
     found
 }
 
-/// A property of an object literal whose literal value disagrees with the declared member type:
-/// `{ count: "s" }` against `interface Holder { count: number }`.
-#[cfg(any(test, not(feature = "typed-checker")))]
-pub(in crate::build::stage::ets_checker) fn object_literal_violations(
-    literal: &oxc_ast::ast::ObjectExpression<'_>,
-    expected: &std::collections::HashMap<String, String>,
-) -> Vec<(usize, String)> {
-    let mut found = Vec::new();
-    for property in &literal.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            continue;
-        };
-        let PropertyKey::StaticIdentifier(key) = &property.key else {
-            continue;
-        };
-        let Some(wanted) = expected.get(key.name.as_str()) else {
-            continue;
-        };
-        // 只有三种字面量类型能与成员类型直接比；接口/类/数组等成员类型只判存在性，
-        // 比值交给它们自己的检查（否则 `icon: $r(…)` 会被比成 string vs object）。
-        if !matches!(wanted.as_str(), "number" | "string" | "boolean") {
-            continue;
-        }
-        let found_spelling = match &property.value {
-            Expression::StringLiteral(_) => "string",
-            Expression::NumericLiteral(_) => "number",
-            Expression::BooleanLiteral(_) => "boolean",
-            _ => continue,
-        };
-        if found_spelling != wanted {
-            found.push((
-                key.span.start as usize,
-                trace_rule(
-                    "L13145",
-                    format!("Type '{found_spelling}' is not assignable to type '{wanted}'."),
-                ),
-            ));
-        }
-    }
-    found
-}
-
 /// `this.<field> = "s"` where the declaration types that field `number`: reported at the `this`
 /// (measured 16:5 of `fixtures/type-field-assign`).
 pub(in crate::build::stage::ets_checker) fn field_assignment_violations(

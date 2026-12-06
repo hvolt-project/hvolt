@@ -528,12 +528,6 @@ fn read_used_names(text: &str, program: &Program<'_>) -> UsedNames {
     used_names_typed(text).unwrap_or_else(|| used_names(program))
 }
 
-/// The default configuration's [`used_names`]: the `oxc` arm only.
-#[cfg(not(feature = "syntax"))]
-fn read_used_names(_text: &str, program: &Program<'_>) -> UsedNames {
-    used_names(program)
-}
-
 /// The names a module reads in a value position, resolved against the module's own scopes.
 ///
 /// The reading is the lowering's own — a name written inside a type is not a value — with one
@@ -1365,18 +1359,6 @@ impl KitExportKey {
     }
 }
 
-/// The Kit re-exports the source writes above its first class, in source order.
-///
-/// Double base (X2 / task-247, same shape as `ets2aim::lower_file`): with `syntax` (the default
-/// build) the typed arm is the only reading — no masking preparation, no `oxc` fallback; without
-/// it the `oxc` arm is the build's reading (the `mask` comparison arm `run-hvolt.sh` expects to
-/// see `nm = 0`); `test` builds compile both so `typed_parity_gate` can hold the `KitExportKey`
-/// sequences against each other. R4 retires the primitives; until then keep the `oxc` arm.
-#[cfg(not(feature = "syntax"))]
-fn early_kit_export_keys(source: &str) -> Vec<KitExportKey> {
-    early_kit_export_keys_oxc(source)
-}
-
 /// [`early_kit_export_keys`] through the typed arm alone (`syntax`): production has no mask
 /// fallback. A source the facade refuses yields no keys — the same answer the `oxc` arm gives a
 /// source it cannot parse.
@@ -1403,77 +1385,6 @@ fn early_kit_export_keys_typed(source: &str) -> Option<Vec<KitExportKey>> {
             })
             .collect(),
     )
-}
-
-/// The `oxc` arm of [`early_kit_export_keys`]: the prepared text, parsed and read statement by
-/// statement. Compiled only for the `syntax`-off build and the parity gate.
-#[cfg(any(not(feature = "syntax"), test))]
-fn early_kit_export_keys_oxc(source: &str) -> Vec<KitExportKey> {
-    let prepared = prepared_source(source);
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, &prepared, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return Vec::new();
-    }
-    let mut keys = Vec::new();
-    let mut has_class = false;
-    for statement in &ret.program.body {
-        if matches!(statement, Statement::ClassDeclaration(_)) {
-            has_class = true;
-            break;
-        }
-        match statement {
-            // `export class X` is a class statement with a wrapper; it ends the "before the
-            // first class" range as much as a bare `class` does.
-            Statement::ExportNamedDeclaration(export) if export.declaration.is_some() => {
-                has_class = true;
-                break;
-            }
-            Statement::ExportNamedDeclaration(export) => {
-                let Some(source) = &export.source else {
-                    continue;
-                };
-                if !source.value.starts_with("@kit.") {
-                    continue;
-                }
-                keys.push(KitExportKey {
-                    request: source.value.to_string(),
-                    star: false,
-                    type_only: export.export_kind.is_type(),
-                    bindings: export
-                        .specifiers
-                        .iter()
-                        .map(|specifier| {
-                            (
-                                specifier.local.name().to_string(),
-                                specifier.exported.name().to_string(),
-                            )
-                        })
-                        .collect(),
-                    namespace: None,
-                });
-            }
-            Statement::ExportAllDeclaration(export) => {
-                if !export.source.value.starts_with("@kit.") {
-                    continue;
-                }
-                keys.push(KitExportKey {
-                    request: export.source.value.to_string(),
-                    star: true,
-                    type_only: export.export_kind.is_type(),
-                    bindings: Vec::new(),
-                    namespace: export.exported.as_ref().map(|name| name.name().to_string()),
-                });
-            }
-            _ => {}
-        }
-    }
-    // A file with no class has no deferral to compensate for: the exports are already in
-    // source order, and moving them would reorder the file.
-    if !has_class {
-        return Vec::new();
-    }
-    keys
 }
 
 /// Where the first top-level class starts, the anchor a source-order re-export is put back at.
@@ -2367,19 +2278,6 @@ impl<'a> Reads<'a> {
     }
 }
 
-/// The names the source reads in a value position and anywhere at all, or `None` when it does
-/// not parse.
-///
-/// Double base (X2 / task-247): with `syntax` the typed arm reads the source itself, and neither
-/// this preparation nor the `oxc` arm is compiled in — production has no mask fallback; without it
-/// the text is prepared the way the component pipeline does before parsing a module
-/// (`struct` → `class`, the child blocks rewritten) and read with [`used_names`]; `test` builds
-/// compile both for the parity gate.
-#[cfg(not(feature = "syntax"))]
-fn source_reads(source: &str) -> Option<(HashSet<String>, HashSet<String>)> {
-    source_reads_oxc(source)
-}
-
 /// [`source_reads`] through the typed arm alone (`syntax`): production has no mask fallback.
 /// A source the facade refuses gives `None`, which the caller answers with [`Reads::Textual`] —
 /// the same fallback an `oxc` refusal used to take.
@@ -2395,35 +2293,6 @@ fn source_reads(source: &str) -> Option<(HashSet<String>, HashSet<String>)> {
 fn source_reads_typed(source: &str) -> Option<(HashSet<String>, HashSet<String>)> {
     let names = used_names_typed(source)?;
     Some((names.value, names.all))
-}
-
-/// The `oxc` arm of [`source_reads`]: the prepared text, parsed, read by [`used_names`].
-/// Compiled only for the `syntax`-off build, whose `source_reads` is its only caller (the
-/// `syntax` build reads the typed arm, so compiling this there made it dead code — D11-6b).
-#[cfg(not(feature = "syntax"))]
-fn source_reads_oxc(source: &str) -> Option<(HashSet<String>, HashSet<String>)> {
-    let prepared = prepared_source(source);
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, &prepared, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    let names = used_names(&ret.program);
-    Some((names.value, names.all))
-}
-
-/// The source in the shape the TypeScript parser accepts: the masking chain (mask → rewrite the
-/// child blocks → `preprocess`). Compiled only for the `syntax`-off build and the parity gate —
-/// the `syntax` production route reads the source itself through the typed facade.
-#[cfg(any(not(feature = "syntax"), test))]
-fn prepared_source(source: &str) -> String {
-    let (masked, builders, _extends, _styles, locals) =
-        crate::build::ets_compile::mask_builder_decorators_with_locals(source);
-    crate::build::ets_compile::rewrite_builders_with_locals(
-        &crate::build::ets_compile::preprocess(&masked),
-        &builders,
-        &locals,
-    )
 }
 
 /// Whether `name` appears in `text` as an identifier outside an import or re-export statement.
@@ -3357,221 +3226,5 @@ mod emit_js_tests {
         assert!(!emits_js(
             "import type { A } from './a';\nlet a: A | undefined;\n"
         ));
-    }
-}
-
-/// R3b-2's parity gate: the typed arm and the `oxc` arm of the readings this pass makes answer
-/// the same on every fixture — the `Reads` verdicts (`reads_value`/`mentions`) on every import
-/// binding name the rescue consults, and the `KitExportKey` sequence.
-///
-/// `ETS_TRANSFORM_PARITY_DUMP=<path>` writes the full report;
-/// `ETS_TRANSFORM_PARITY_ONLY=<substring>` runs one file.
-#[cfg(all(test, feature = "syntax"))]
-mod typed_parity_gate {
-    use std::collections::HashSet;
-    use std::fs;
-    use std::path::{Path, PathBuf};
-
-    use oxc_allocator::Allocator;
-    use oxc_parser::Parser;
-    use oxc_span::SourceType;
-
-    use super::{
-        early_kit_export_keys_oxc, early_kit_export_keys_typed, import_statements_in,
-        prepared_source, source_reads_typed, used_names,
-    };
-
-    /// Every `.<extension>` file under `fixtures/`, walked exactly as the `names.rs` gate and
-    /// `ets_component.rs:3844` walk it (`symlink_metadata`, so a fixture's self-referential
-    /// `project` link does not recurse).
-    fn corpus(extension: &str) -> Vec<PathBuf> {
-        fn walk(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) {
-            let Ok(entries) = fs::read_dir(dir) else {
-                return;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Ok(metadata) = fs::symlink_metadata(&path) else {
-                    continue;
-                };
-                if metadata.is_dir() {
-                    walk(&path, extension, out);
-                } else if metadata.is_file()
-                    && path.extension().and_then(|found| found.to_str()) == Some(extension)
-                {
-                    out.push(path);
-                }
-            }
-        }
-        let mut out = Vec::new();
-        walk(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures"),
-            extension,
-            &mut out,
-        );
-        out.sort();
-        out
-    }
-
-    /// `a ∩ restriction == b ∩ restriction`: the two arms answer the same verdict for every name
-    /// the consumer asks about.
-    fn same_on(a: &HashSet<String>, b: &HashSet<String>, restriction: &HashSet<String>) -> bool {
-        let left: HashSet<&String> = a
-            .iter()
-            .filter(|name| restriction.contains(*name))
-            .collect();
-        let right: HashSet<&String> = b
-            .iter()
-            .filter(|name| restriction.contains(*name))
-            .collect();
-        left == right
-    }
-
-    fn restricted_detail(
-        typed: &HashSet<String>,
-        oxc: &HashSet<String>,
-        restriction: &HashSet<String>,
-    ) -> String {
-        let mut typed_only: Vec<String> = typed
-            .iter()
-            .filter(|name| restriction.contains(*name) && !oxc.contains(*name))
-            .cloned()
-            .collect();
-        let mut oxc_only: Vec<String> = oxc
-            .iter()
-            .filter(|name| restriction.contains(*name) && !typed.contains(*name))
-            .cloned()
-            .collect();
-        typed_only.sort();
-        oxc_only.sort();
-        format!("typed-only={typed_only:?} oxc-only={oxc_only:?}")
-    }
-
-    #[derive(Default)]
-    struct Counts {
-        files: usize,
-        unreadable: usize,
-        typed_refusals: usize,
-        oxc_refusals: usize,
-        compared: usize,
-        diffs: usize,
-        reads_diffs: usize,
-        kit_diffs: usize,
-    }
-
-    fn run_corpus(extension: &str, report: &mut String) -> Counts {
-        let only = std::env::var("ETS_TRANSFORM_PARITY_ONLY").ok();
-        let mut counts = Counts::default();
-        for path in corpus(extension) {
-            if let Some(only) = &only {
-                if !path.to_string_lossy().contains(only.as_str()) {
-                    continue;
-                }
-            }
-            counts.files += 1;
-            let Ok(text) = fs::read_to_string(&path) else {
-                counts.unreadable += 1;
-                continue;
-            };
-            let typed = source_reads_typed(&text);
-            if typed.is_none() {
-                counts.typed_refusals += 1;
-            }
-            let prepared = prepared_source(&text);
-            let allocator = Allocator::default();
-            let ret = Parser::new(&allocator, &prepared, SourceType::ts()).parse();
-            if ret.panicked || !ret.errors.is_empty() {
-                counts.oxc_refusals += 1;
-                continue;
-            }
-            counts.compared += 1;
-            // The restriction the consumer asks about: the local name of every import binding
-            // `rescue_from_source` (`:1923`) consults.
-            let mut bindings: HashSet<String> = HashSet::new();
-            for statement in import_statements_in(&prepared, &ret.program) {
-                if statement.is_export {
-                    continue;
-                }
-                for (_, local) in &statement.bindings {
-                    bindings.insert(local.clone());
-                }
-                if let Some(default) = &statement.default_binding {
-                    bindings.insert(default.clone());
-                }
-            }
-            let oxc_used = used_names(&ret.program);
-            let mut pushed = Vec::new();
-            let mut reads_differed = false;
-            if let Some((typed_value, typed_all)) = &typed {
-                if !same_on(typed_value, &oxc_used.value, &bindings) {
-                    reads_differed = true;
-                    pushed.push(format!(
-                        "R reads_value: {}",
-                        restricted_detail(typed_value, &oxc_used.value, &bindings)
-                    ));
-                }
-                if !same_on(typed_all, &oxc_used.all, &bindings) {
-                    reads_differed = true;
-                    pushed.push(format!(
-                        "R mentions: {}",
-                        restricted_detail(typed_all, &oxc_used.all, &bindings)
-                    ));
-                }
-            }
-            if reads_differed {
-                counts.reads_diffs += 1;
-            }
-            let oxc_keys = early_kit_export_keys_oxc(&text);
-            if let Some(typed_keys) = early_kit_export_keys_typed(&text) {
-                if typed_keys != oxc_keys {
-                    counts.kit_diffs += 1;
-                    pushed.push(format!("K kit-keys: typed={typed_keys:?} oxc={oxc_keys:?}"));
-                }
-            }
-            if !pushed.is_empty() {
-                counts.diffs += 1;
-                report.push_str(&format!("{}: {}\n", path.display(), pushed.join(" | ")));
-            }
-        }
-        report.push_str(&format!(
-            "\n[{extension}] files={} compared={} typed-refusals={} unreadable={} \
-             oxc-refusals={} differing-files={}\n",
-            counts.files,
-            counts.compared,
-            counts.typed_refusals,
-            counts.unreadable,
-            counts.oxc_refusals,
-            counts.diffs
-        ));
-        report.push_str(&format!(
-            "  R reads_value/mentions per import binding: differing-files={}\n",
-            counts.reads_diffs
-        ));
-        report.push_str(&format!(
-            "  K KitExportKey sequence: differing-files={}\n",
-            counts.kit_diffs
-        ));
-        counts
-    }
-
-    #[test]
-    fn the_typed_arm_answers_the_masked_arm() {
-        let mut report = String::new();
-        let ets = run_corpus("ets", &mut report);
-        let ts = run_corpus("ts", &mut report);
-        print!("{report}");
-        if let Ok(path) = std::env::var("ETS_TRANSFORM_PARITY_DUMP") {
-            std::fs::write(&path, &report).expect("write the report");
-        }
-        assert_eq!(
-            ets.typed_refusals + ts.typed_refusals,
-            0,
-            "the typed tree stopped reading a fixture file:\n{report}"
-        );
-        assert_eq!(
-            ets.diffs + ts.diffs,
-            0,
-            "the typed arm differs from the oxc arm:\n{report}"
-        );
     }
 }
