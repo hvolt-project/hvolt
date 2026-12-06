@@ -411,16 +411,13 @@ impl ValueArm {
 
     /// Every name `source` reads as a value, answered on the tree.
     ///
-    /// `_program` is the caller's own parse of that same source (the plain path still hands one
-    /// over until batch ④ rewires it); this arm answers from the source and ignores it. The
-    /// signature stays two-argument so that call site keeps compiling through the migration.
     /// A refused source answers no names — the refusal stays visible through
     /// [`take_typed_refusals`], so a caller measuring parity cannot count it as an agreement.
-    pub(crate) fn names<P: ?Sized>(
-        self,
-        source: &str,
-        _program: &P,
-    ) -> std::collections::HashSet<String> {
+    ///
+    /// The second argument a parse of that same source used to travel as is gone: the plain
+    /// path lowers from the tree itself now (`ets_plain::rewrite_from_tree`), so nothing holds
+    /// a separate parse to hand over.
+    pub(crate) fn names(self, source: &str) -> std::collections::HashSet<String> {
         #[cfg(feature = "syntax")]
         {
             value_used_names_typed(source).unwrap_or_default()

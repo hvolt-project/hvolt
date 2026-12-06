@@ -8,26 +8,15 @@
 //! `HVOLT_AIM=1` turns it on. A file AIM cannot handle yet falls back to the transpiled
 //! text and says so on stderr, so completing the intermediate layer never breaks a build.
 //!
-//! ## Two syntax bases
+//! ## One syntax base
 //!
-//! The AIM nodes and the printer are the same whichever parser recognised the syntax; only the
-//! recognition differs. `HVOLT_AIM_BASE` picks which parser runs:
-//!
-//! * `typed` — `crate::syntax`'s [`SyntaxTree`] plus `ets2aim`'s shared lowering. The default in
-//!   a build with the `syntax` feature, and the production front end from P6.1 on.
-//! * `oxc` — `oxc_parser` plus `aim::frontend`, the pair production used before P6.1, kept
-//!   here verbatim. The default without the `syntax` feature, because `crate::syntax` is not
-//!   compiled there (and `rowan` stays out of the default build's dependency graph).
-//!
-//! The two switches are also the two inner rollback levels: `HVOLT_AIM_BASE=oxc` returns the
-//! AIM stage to the pre-P6.1 parser and lowering while keeping the stage, and `HVOLT_AIM=off`
-//! bypasses the stage whole.
+//! The AIM nodes and the print are the same whichever parser recognised the syntax; the only
+//! base left is `crate::syntax`'s [`SyntaxTree`] plus `ets2aim`'s shared lowering, the
+//! production front end since P6.1. [`Base`] keeps the name — and `HVOLT_AIM_BASE` keeps
+//! accepting `typed` — because the switch used to select a second base, and a rollback level
+//! must not silently become a no-op: `HVOLT_AIM=off` is the one that bypasses the stage whole.
 //!
 //! [`SyntaxTree`]: crate::syntax::ast::SyntaxTree
-
-use oxc_allocator::Allocator;
-use oxc_parser::Parser;
-use oxc_span::SourceType;
 
 use crate::build::stage::trace::Switch;
 
@@ -50,10 +39,9 @@ fn mode() -> Option<String> {
     }
 }
 
-/// Which syntax base the round trip parses with.
+/// Which syntax base the round trip parses with: `crate::syntax`'s tree is the only one left.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Base {
-    Oxc,
     Typed,
 }
 
@@ -61,18 +49,12 @@ impl Base {
     /// The spelling `HVOLT_AIM_BASE` accepts, for messages.
     fn name(self) -> &'static str {
         match self {
-            Base::Oxc => "oxc",
             Base::Typed => "typed",
         }
     }
 }
 
-/// The base a build uses when `HVOLT_AIM_BASE` says nothing.
-///
-/// `typed` needs `crate::syntax`, which is not compiled without the `syntax` feature; the
-/// default build therefore keeps the `oxc` pair and its dependency graph. This is the one place
-/// the two configurations differ, so the switch cannot drift away from `cargo tree`.
-#[cfg(feature = "syntax")]
+/// The base a build uses when `HVOLT_AIM_BASE` says nothing: the typed base, the only one.
 const DEFAULT_BASE: Base = Base::Typed;
 
 /// The base `HVOLT_AIM_BASE` names, or the default when it is unset.
@@ -82,9 +64,8 @@ const DEFAULT_BASE: Base = Base::Typed;
 fn base_from(value: Option<&str>) -> Result<Base, String> {
     match value {
         None => Ok(DEFAULT_BASE),
-        Some("oxc") => Ok(Base::Oxc),
         Some("typed") => Ok(Base::Typed),
-        Some(other) => Err(format!("HVOLT_AIM_BASE={other} is not a base (oxc|typed)")),
+        Some(other) => Err(format!("HVOLT_AIM_BASE={other} is not a base (typed)")),
     }
 }
 
@@ -99,12 +80,6 @@ fn base() -> Base {
     }
 }
 
-/// Lower `source` into AIM and print it back, with `base` recognising the syntax.
-///
-/// Input and output are both the TypeScript `es2abc` consumes, so the result can replace the
-/// transpiled text directly. The printer is `ets_output::print_program` — the one place
-/// output formatting is defined — which also means a difference here is a difference in the
-/// nodes, not in how they are spelled.
 /// Lower `source` into AIM with `base` recognising the syntax (without printing it).
 ///
 /// From P6.2 on the currency the transpile hands the assembler is the AIM file itself: the nodes
@@ -114,14 +89,17 @@ fn lower(source: &str, base: Base) -> Result<crate::aim::node::AimFile, String> 
         #[cfg(feature = "syntax")]
         Base::Typed => lower_typed(source),
         // `crate::syntax` is not compiled without the feature, so the typed base cannot run.
-        // Naming the build that can honour it is the point of having the switch at all: the
-        // alternative — quietly using `oxc` — is the silent fallback P6.1 has to rule out.
+        // Naming the build that can honour it is the point of keeping the switch: the
+        // alternative — quietly skipping the intermediate layer — is the silent fallback P6.1
+        // has to rule out.
         #[cfg(not(feature = "syntax"))]
-        Base::Typed => Err(format!(
-            "HVOLT_AIM_BASE={} needs a build with the `syntax` feature; this binary has the oxc base only",
-            Base::Typed.name()
-        )),
-        Base::Oxc => lower_oxc(source),
+        Base::Typed => {
+            let _ = source;
+            Err(format!(
+                "HVOLT_AIM_BASE={} needs a build with the `syntax` feature",
+                Base::Typed.name()
+            ))
+        }
     }
 }
 
@@ -279,25 +257,8 @@ fn report_pass(name: &'static str, result: Result<pass::PassReport, pass::PassEr
     }
 }
 
-/// The `oxc` base: `oxc_parser` recognises the syntax, `aim::frontend` builds the AIM nodes.
-///
-/// This is the pair production used before P6.1, kept verbatim so `HVOLT_AIM_BASE=oxc` restores
-/// exactly the text that build produced. The typed base was held to it statement by statement
-/// (the production bridge in `ets2aim/frontend/tests.rs`) and file by file (the whole-file
-/// tally), which is what makes the default switch a one-line risk instead of a rewrite.
-fn lower_oxc(source: &str) -> Result<crate::aim::node::AimFile, String> {
-    let alloc = Allocator::default();
-    let parsed = Parser::new(&alloc, source, SourceType::ts()).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        return Err(format!("parse: {:?}", parsed.errors));
-    }
-
-    let ctx = crate::build::lower::ets2aim::frontend::legacy::LowerCtx::new(source);
-    Ok(crate::build::lower::ets2aim::frontend::legacy::lower_program(&ctx, &parsed.program))
-}
-
-/// The typed base: `crate::syntax`'s tree recognises the syntax, `ets2aim`'s shared lowering
-/// builds the AIM nodes — the same lowering the `oxc` base's nodes were compared against.
+/// The base: `crate::syntax`'s tree recognises the syntax, and `ets2aim`'s shared lowering builds
+/// the AIM nodes — the lowering the nodes were always built with.
 ///
 /// `lower_program` answers `None` when **any** statement of the file is outside its slice. That
 /// is a whole-file refusal, not a per-node one, and it stays visible: the message names the base
