@@ -23,15 +23,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use oxc_allocator::Allocator;
-use oxc_ast::ast::{
-    Class, ClassElement, Declaration, ExportDefaultDeclarationKind, Program, PropertyDefinition,
-    PropertyKey, Statement,
-};
-use oxc_parser::Parser;
-use oxc_span::SourceType;
-
-use crate::build::stage::utils::decorator_name;
+use crate::syntax::ast::{ClassElementKind, Decorators, Item, ItemKind, Member, SyntaxTree};
 
 /// Which protocol a component follows.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -236,15 +228,17 @@ pub fn scan_declarations(owner: &str, path: &str, source: &str) -> Vec<(String, 
 /// either way.
 fn parse_declarations(source: &str, extra: &[String]) -> Option<Parsed> {
     let prepared = prepare(source, extra);
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, &prepared, SourceType::ts()).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        return None;
-    }
+    let tree = typed_tree(&prepared)?;
     Some(Parsed {
-        declarations: declarations_in(&parsed.program),
-        imports: imports_in(&parsed.program),
+        declarations: declarations_in(&tree),
+        imports: imports_in(&tree),
     })
+}
+
+/// The tree of `text`, or `None` when the grammar refuses it.
+fn typed_tree(text: &str) -> Option<SyntaxTree> {
+    let tree = SyntaxTree::parse(text).ok()?;
+    tree.errors().is_empty().then_some(tree)
 }
 
 /// What one source declares, and what it imports.
@@ -254,29 +248,21 @@ struct Parsed {
     imports: Vec<(String, String)>,
 }
 
-/// The import bindings a program declares: the local name, and the request it came from.
-fn imports_in(program: &Program<'_>) -> Vec<(String, String)> {
+/// The import bindings a file declares: the local name, and the request it came from.
+///
+/// A named or default binding names the module's export; a namespace import is called
+/// `ns.Name`, never by a bare name, so it binds nothing the table can answer.
+fn imports_in(tree: &SyntaxTree) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for statement in &program.body {
-        let Statement::ImportDeclaration(import) = statement else {
+    for clause in crate::syntax::query::assembly::import_clauses(tree) {
+        if clause.is_export {
             continue;
-        };
-        let request = import.source.value.to_string();
-        let Some(specifiers) = &import.specifiers else {
-            continue;
-        };
-        for specifier in specifiers.iter() {
-            let local = match specifier {
-                oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
-                    specifier.local.name.as_str()
-                }
-                oxc_ast::ast::ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => {
-                    specifier.local.name.as_str()
-                }
-                // A namespace import is called `ns.Name`, never by a bare name.
-                oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => continue,
-            };
-            out.push((local.to_string(), request.clone()));
+        }
+        if let Some(default) = clause.default_binding {
+            out.push((default, clause.request.clone()));
+        }
+        for (_, local) in &clause.bindings {
+            out.push((local.clone(), clause.request.clone()));
         }
     }
     out
@@ -500,25 +486,44 @@ pub fn protocol_of(name: &str) -> Option<Protocol> {
 }
 
 /// One component per decorated class, in source order.
-fn declarations_in(program: &Program<'_>) -> Vec<(String, Meta)> {
+fn declarations_in(tree: &SyntaxTree) -> Vec<(String, Meta)> {
     let mut out = Vec::new();
-    for class in classes(program) {
-        let Some(id) = &class.id else {
+    for item in tree.body() {
+        // The wrapper's own decorators are read before the item is moved: `@Dec export class X`
+        // writes them in front of the wrapper, while `@Dec class X` writes them in front of the
+        // declaration the match below unwraps to (a bare class answers both, harmlessly).
+        let wrapper_decorators = decorator_names(item.decorators());
+        let class = match item.kind() {
+            ItemKind::Class => item,
+            // `export class X` and `export default class X` wrap the class in the statement.
+            ItemKind::Export => {
+                let Some(declaration) = item.declaration() else {
+                    continue;
+                };
+                if declaration.kind() != ItemKind::Class {
+                    continue;
+                }
+                declaration
+            }
+            _ => continue,
+        };
+        let Some(name) = class.name() else {
             continue;
         };
-        let decorators = decorator_names(class.decorators.iter());
+        let mut decorators = wrapper_decorators;
+        decorators.extend(decorator_names(class.decorators()));
         let Some(protocol) = protocol_from(&decorators) else {
             continue;
         };
         out.push((
-            id.name.to_string(),
+            name,
             Meta {
                 protocol,
                 is_reusable: has(&decorators, "Reusable"),
                 is_reusable_v2: has(&decorators, "ReusableV2"),
-                builder_param: builder_param_of(class),
-                state_vars: state_vars_of(class, protocol),
-                link_fields: link_fields_of(class),
+                builder_param: builder_param_of(&class),
+                state_vars: state_vars_of(&class, protocol),
+                link_fields: link_fields_of(&class),
                 is_dialog: has(&decorators, "CustomDialog"),
             },
         ));
@@ -526,39 +531,11 @@ fn declarations_in(program: &Program<'_>) -> Vec<(String, Meta)> {
     out
 }
 
-/// Every class declaration at the top level, however it is exported.
-fn classes<'a, 'ast>(program: &'a Program<'ast>) -> Vec<&'a Class<'ast>> {
-    let mut out = Vec::new();
-    for statement in &program.body {
-        let class = match statement {
-            Statement::ClassDeclaration(class) => Some(&**class),
-            Statement::ExportNamedDeclaration(export) => match &export.declaration {
-                Some(Declaration::ClassDeclaration(class)) => Some(&**class),
-                _ => None,
-            },
-            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
-                ExportDefaultDeclarationKind::ClassDeclaration(class) => Some(&**class),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(class) = class {
-            out.push(class);
-        }
-    }
-    out
-}
-
-/// The names of the decorators, with their arguments dropped: `@Preview` and `@CustomDialog`
+/// The names of a decorator block, with their arguments dropped: `@Preview` and `@CustomDialog`
 /// are what the decision needs, not what they carry.
-fn decorator_names<'a, 'ast>(
-    decorators: impl Iterator<Item = &'a oxc_ast::ast::Decorator<'ast>>,
-) -> Vec<String>
-where
-    'ast: 'a,
-{
+fn decorator_names(decorators: Decorators) -> Vec<String> {
     decorators
-        .filter_map(|decorator| decorator_name(&decorator.expression))
+        .filter_map(|decorator| decorator.name())
         .collect()
 }
 
@@ -579,38 +556,36 @@ fn protocol_from(decorators: &[String]) -> Option<Protocol> {
 }
 
 /// The property members of one class, in declaration order.
-fn properties<'a, 'ast>(class: &'a Class<'ast>) -> Vec<&'a PropertyDefinition<'ast>> {
+fn properties(class: &Item) -> Vec<Member> {
     class
-        .body
-        .body
-        .iter()
-        .filter_map(|element| match element {
-            ClassElement::PropertyDefinition(property) => Some(&**property),
-            _ => None,
-        })
+        .members()
+        .filter(|member| member.class_element_kind() == ClassElementKind::Field)
         .collect()
 }
 
-/// The name a property declares, which is the source's spelling. A key written as a string or
-/// a number is not an ArkTS field, so it names nothing here.
-fn property_name<'a, 'ast>(property: &'a PropertyDefinition<'ast>) -> Option<&'a str> {
-    match &property.key {
-        PropertyKey::StaticIdentifier(key) => Some(key.name.as_str()),
-        _ => None,
-    }
+/// The name a property declares, when the source wrote it as a bare identifier. A key written
+/// as a string or a number is not an ArkTS field, so it names nothing here.
+fn property_name(property: &Member) -> Option<String> {
+    let name = property.name()?;
+    let mut characters = name.chars();
+    let first = characters.next()?;
+    let starts_like_an_identifier = first.is_alphabetic() || first == '_' || first == '$';
+    let rest_like_an_identifier = characters
+        .all(|character| character.is_alphanumeric() || character == '_' || character == '$');
+    (starts_like_an_identifier && rest_like_an_identifier).then_some(name)
 }
 
 /// The `@BuilderParam` field of one class, if it declares one.
-fn builder_param_of(class: &Class<'_>) -> Option<String> {
+fn builder_param_of(class: &Item) -> Option<String> {
     properties(class).into_iter().find_map(|property| {
-        let decorators = decorator_names(property.decorators.iter());
+        let decorators = decorator_names(property.decorators());
         has(&decorators, "BuilderParam")
-            .then(|| property_name(property).map(str::to_string))
+            .then(|| property_name(&property))
             .flatten()
     })
 }
 
-fn state_vars_of(class: &Class<'_>, protocol: Protocol) -> Vec<String> {
+fn state_vars_of(class: &Item, protocol: Protocol) -> Vec<String> {
     let wanted: &[&str] = match protocol {
         // `@Prop` and `@ObjectLink` are re-sent; a `@Link` child already holds the parent's
         // backstore, so the compiler omits it (measured: fixtures/link emits an empty object,
@@ -626,7 +601,7 @@ fn state_vars_of(class: &Class<'_>, protocol: Protocol) -> Vec<String> {
 /// A two-way link is constructed from the parent's observed property, not from its value, so
 /// the call site needs the list before it can write the params object (measured 2026-11-06:
 /// `fixtures/link-call-site`).
-fn link_fields_of(class: &Class<'_>) -> Vec<String> {
+fn link_fields_of(class: &Item) -> Vec<String> {
     fields_with(class, &["Link"])
 }
 
@@ -636,14 +611,14 @@ fn link_fields_of(class: &Class<'_>) -> Vec<String> {
 /// names selects it. `name?: T` declares the same member as `name: T`: the optional marker is
 /// on the property node and does not change which set the field belongs to (measured:
 /// `Xb_SideBar` re-sends `icon1?`, `icon2?` and `isBackPress?`).
-fn fields_with(class: &Class<'_>, wanted: &[&str]) -> Vec<String> {
+fn fields_with(class: &Item, wanted: &[&str]) -> Vec<String> {
     properties(class)
         .into_iter()
         .filter(|property| {
-            let decorators = decorator_names(property.decorators.iter());
+            let decorators = decorator_names(property.decorators());
             wanted.iter().any(|wanted| has(&decorators, wanted))
         })
-        .filter_map(|property| property_name(property).map(str::to_string))
+        .filter_map(|property| property_name(&property))
         .collect()
 }
 

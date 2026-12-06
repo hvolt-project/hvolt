@@ -10,14 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
-use oxc_allocator::Allocator;
-use oxc_ast::ast::{TSEnumDeclaration, TSInterfaceDeclaration, TSTypeAliasDeclaration};
-use oxc_parser::Parser;
-use oxc_span::SourceType;
-
 use crate::build::lower::ets_transpile::TranspileOptions;
 use crate::build::stage::process_import::load_kit_configs;
 use crate::build::stage::trace::Switch;
+use crate::syntax::ast::SyntaxTree;
 
 /// Names the installed SDK declares in the global scope, for the redeclaration rule.
 ///
@@ -1714,8 +1710,8 @@ pub fn assemble_packages(
     // Only what the sources import is read, and the owner is the request they wrote
     // (`@kit.ArkUI`, `@linke/ui-color-picker`): `component_index::resolve` follows the import
     // table, whose first candidate owner is that request itself. The declared text goes through
-    // the same `preprocess` + oxc pass the index runs on a source, so a `.d.ets` needs no reader
-    // of its own.
+    // the same `preprocess` pass the index runs on a source, so a `.d.ets` needs no reader of
+    // its own.
     let api_dirs = sdk_api_dirs(kit_configs_dir);
     let mut declarations: std::collections::BTreeSet<(String, std::path::PathBuf)> =
         std::collections::BTreeSet::new();
@@ -2986,26 +2982,17 @@ fn patch_touched_statements(
     Some((file, span_map))
 }
 
-/// The top-level statements of a TS text, as source ranges (`oxc`'s reading: declarations,
-/// imports and exports, no directive prologue).
+/// The top-level statements of a TS text, as source ranges (`Program::body`'s reading:
+/// declarations, imports and exports, no directive prologue).
 fn top_level_statement_spans(text: &str) -> Option<Vec<(usize, usize)>> {
-    use oxc_span::GetSpan;
-    let allocator = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, text, oxc_span::SourceType::ts()).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        return None;
-    }
-    Some(
-        parsed
-            .program
-            .body
-            .iter()
-            .map(|statement| {
-                let span = statement.span();
-                (span.start as usize, span.end as usize)
-            })
-            .collect(),
-    )
+    let tree = typed_tree(text)?;
+    Some(crate::syntax::query::assembly::statement_spans(&tree))
+}
+
+/// The tree of `text`, or `None` when the grammar refuses it.
+fn typed_tree(text: &str) -> Option<SyntaxTree> {
+    let tree = SyntaxTree::parse(text).ok()?;
+    tree.errors().is_empty().then_some(tree)
 }
 
 /// The ranges one transform's edits land on, shifted through the transforms after it: the text
@@ -3880,33 +3867,8 @@ fn declares_as_type(source: &str, name: &str) -> bool {
 
 /// Every `interface` / `type` declaration name in a program, or `None` when it does not parse.
 fn declared_type_names(source: &str) -> Option<Vec<String>> {
-    use oxc_ast_visit::{walk, Visit};
-
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, source, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-
-    struct Collector {
-        names: Vec<String>,
-    }
-
-    impl<'a> Visit<'a> for Collector {
-        fn visit_ts_interface_declaration(&mut self, declaration: &TSInterfaceDeclaration<'a>) {
-            self.names.push(declaration.id.name.to_string());
-            walk::walk_ts_interface_declaration(self, declaration);
-        }
-
-        fn visit_ts_type_alias_declaration(&mut self, declaration: &TSTypeAliasDeclaration<'a>) {
-            self.names.push(declaration.id.name.to_string());
-            walk::walk_ts_type_alias_declaration(self, declaration);
-        }
-    }
-
-    let mut collector = Collector { names: Vec::new() };
-    collector.visit_program(&ret.program);
-    Some(collector.names)
+    let tree = typed_tree(source)?;
+    Some(crate::syntax::query::assembly::declared_type_names(&tree))
 }
 
 /// Whether `name` is an `enum` that carries runtime constants.
@@ -3920,36 +3882,8 @@ fn declared_type_names(source: &str) -> Option<Vec<String>> {
 ///
 /// The rule is read from the declaration's shape, never from the enum's or the module's name.
 fn declares_runtime_enum(source: &str, name: &str) -> bool {
-    use oxc_ast_visit::{walk, Visit};
-
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, source, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return false;
-    }
-
-    struct Collector<'a> {
-        name: &'a str,
-        found: bool,
-    }
-
-    impl<'a> Visit<'a> for Collector<'_> {
-        fn visit_ts_enum_declaration(&mut self, declaration: &TSEnumDeclaration<'a>) {
-            if declaration.id.name.as_str() == self.name {
-                self.found |= declaration.body.members.iter().any(|member| {
-                    member
-                        .initializer
-                        .as_ref()
-                        .is_some_and(|value| value.is_literal())
-                });
-            }
-            walk::walk_ts_enum_declaration(self, declaration);
-        }
-    }
-
-    let mut collector = Collector { name, found: false };
-    collector.visit_program(&ret.program);
-    collector.found
+    typed_tree(source)
+        .is_some_and(|tree| crate::syntax::query::assembly::declares_runtime_enum(&tree, name))
 }
 
 /// The token-level reading of [`declares_as_type`], for a target the parser rejects.

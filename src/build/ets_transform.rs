@@ -8,13 +8,9 @@
 
 use std::collections::HashSet;
 
-use oxc_allocator::Allocator;
-use oxc_ast::ast::{Program, Statement};
-use oxc_parser::Parser;
-use oxc_span::SourceType;
-
 use crate::aim::pass::assembly::{ImportPlan, PlannedKeyword, PlannedStatement};
 use crate::build::lex::{tokenize, Kind};
+use crate::syntax::ast::SyntaxTree;
 
 /// One staged-text replacement: `(start, end, replacement)` in the coordinates of the text the
 /// rewrite ran on.
@@ -29,50 +25,24 @@ pub(crate) struct Specifier {
     pub(crate) type_only: bool,
 }
 
-/// Every module specifier in `text`, or `None` when the program does not parse.
+/// Every module specifier in `text`, or `None` when the text does not parse.
 ///
-/// The lowering hands this module valid TypeScript, so a parse failure is a defect rather than
-/// an input the caller should fall back from; the caller reports it.
+/// The reading is the tree's: an `import` names one request, an `export … from` another, and a
+/// type-only statement is spelled with `type`. The span is the quoted literal's own range,
+/// because the caller replaces the request by span.
 pub(crate) fn module_specifiers(text: &str) -> Option<Vec<Specifier>> {
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    Some(specifiers_in(&ret.program))
-}
-
-fn specifiers_in(program: &Program<'_>) -> Vec<Specifier> {
-    let mut out = Vec::new();
-    for statement in &program.body {
-        match statement {
-            Statement::ImportDeclaration(decl) => {
-                // `import type …` carries the modifier on the kind.
-                push(&mut out, &decl.source, decl.import_kind.is_type());
-            }
-            Statement::ExportNamedDeclaration(export) => {
-                let type_only = export.export_kind.is_type();
-                if let Some(source) = &export.source {
-                    push(&mut out, source, type_only);
-                }
-            }
-            Statement::ExportAllDeclaration(export) => {
-                let type_only = export.export_kind.is_type();
-                push(&mut out, &export.source, type_only);
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-fn push(out: &mut Vec<Specifier>, source: &oxc_ast::ast::StringLiteral<'_>, type_only: bool) {
-    out.push(Specifier {
-        request: source.value.to_string(),
-        start: source.span.start as usize,
-        end: source.span.end as usize,
-        type_only,
-    });
+    let tree = typed_tree(text)?;
+    Some(
+        crate::syntax::query::assembly::module_specifiers(&tree)
+            .into_iter()
+            .map(|specifier| Specifier {
+                request: specifier.request,
+                start: specifier.start,
+                end: specifier.end,
+                type_only: specifier.type_only,
+            })
+            .collect(),
+    )
 }
 
 /// The requests a file loads at runtime: one per statement that keeps something the program
@@ -220,126 +190,31 @@ pub(crate) struct ImportStatement {
     pub(crate) explicit_alias: HashSet<String>,
 }
 
-/// Every top-level import/re-export statement, or `None` when the program does not parse.
+/// Every top-level import/re-export statement, or `None` when the text does not parse.
 pub(crate) fn import_statements(text: &str) -> Option<Vec<ImportStatement>> {
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    Some(import_statements_in(text, &ret.program))
+    let tree = typed_tree(text)?;
+    Some(import_statements_in(text, &tree))
 }
 
-fn import_statements_in(text: &str, program: &Program<'_>) -> Vec<ImportStatement> {
+fn import_statements_in(text: &str, tree: &SyntaxTree) -> Vec<ImportStatement> {
     let mut out = Vec::new();
-    for statement in &program.body {
-        match statement {
-            Statement::ImportDeclaration(decl) => {
-                let mut bindings = Vec::new();
-                let mut default_binding = None;
-                let mut namespace = None;
-                let mut inline_types = HashSet::new();
-                let mut explicit_alias = HashSet::new();
-                for specifier in decl.specifiers.iter().flatten() {
-                    match specifier {
-                        oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named) => {
-                            use oxc_span::GetSpan;
-                            let imported = named.imported.name().to_string();
-                            if named.import_kind.is_type() {
-                                inline_types.insert(imported.clone());
-                            }
-                            let local = named.local.name.to_string();
-                            if named.imported.span() != named.local.span {
-                                explicit_alias.insert(local.clone());
-                            }
-                            bindings.push((imported, local));
-                        }
-                        oxc_ast::ast::ImportDeclarationSpecifier::ImportDefaultSpecifier(
-                            default,
-                        ) => {
-                            default_binding = Some(default.local.name.to_string());
-                        }
-                        oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(ns) => {
-                            namespace = Some(ns.local.name.to_string());
-                        }
-                    }
-                }
-                out.push(ImportStatement {
-                    start: decl.span.start as usize,
-                    end: statement_end(text, decl.span.end as usize),
-                    is_export: false,
-                    type_only: decl.import_kind.is_type(),
-                    default_binding,
-                    request: decl.source.value.to_string(),
-                    request_start: decl.source.span.start as usize,
-                    request_end: decl.source.span.end as usize,
-                    bindings,
-                    namespace,
-                    star: false,
-                    namespace_export: None,
-                    inline_types,
-                    explicit_alias,
-                });
-            }
-            Statement::ExportNamedDeclaration(export) => {
-                let Some(source) = &export.source else {
-                    continue;
-                };
-                let mut inline_types = HashSet::new();
-                let mut explicit_alias = HashSet::new();
-                let bindings = export
-                    .specifiers
-                    .iter()
-                    .map(|specifier| {
-                        use oxc_span::GetSpan;
-                        let local = specifier.local.name().to_string();
-                        if specifier.export_kind.is_type() {
-                            inline_types.insert(local.clone());
-                        }
-                        let exported = specifier.exported.name().to_string();
-                        if specifier.local.span() != specifier.exported.span() {
-                            explicit_alias.insert(exported.clone());
-                        }
-                        (local, exported)
-                    })
-                    .collect();
-                out.push(ImportStatement {
-                    start: export.span.start as usize,
-                    end: statement_end(text, export.span.end as usize),
-                    is_export: true,
-                    type_only: export.export_kind.is_type(),
-                    default_binding: None,
-                    request: source.value.to_string(),
-                    request_start: source.span.start as usize,
-                    request_end: source.span.end as usize,
-                    bindings,
-                    namespace: None,
-                    star: false,
-                    namespace_export: None,
-                    inline_types,
-                    explicit_alias,
-                });
-            }
-            Statement::ExportAllDeclaration(export) => {
-                out.push(ImportStatement {
-                    start: export.span.start as usize,
-                    end: statement_end(text, export.span.end as usize),
-                    is_export: true,
-                    type_only: export.export_kind.is_type(),
-                    default_binding: None,
-                    request: export.source.value.to_string(),
-                    request_start: export.source.span.start as usize,
-                    request_end: export.source.span.end as usize,
-                    bindings: Vec::new(),
-                    namespace: None,
-                    star: true,
-                    namespace_export: export.exported.as_ref().map(|name| name.name().to_string()),
-                    inline_types: HashSet::new(),
-                    explicit_alias: HashSet::new(),
-                });
-            }
-            _ => {}
-        }
+    for clause in crate::syntax::query::assembly::import_clauses(tree) {
+        out.push(ImportStatement {
+            start: clause.start,
+            end: statement_end(text, clause.end),
+            is_export: clause.is_export,
+            type_only: clause.type_only,
+            default_binding: clause.default_binding,
+            request: clause.request,
+            request_start: clause.request_start,
+            request_end: clause.request_end,
+            bindings: clause.bindings,
+            namespace: clause.namespace,
+            star: clause.star,
+            namespace_export: clause.namespace_export,
+            inline_types: clause.inline_types,
+            explicit_alias: clause.explicit_alias,
+        });
     }
     out
 }
@@ -377,34 +252,13 @@ fn statement_end(text: &str, end: usize) -> usize {
 /// The offset is the `export` keyword's end: `export type { … }` is the same statement with one
 /// word added, and re-printing would move every line the file already has.
 fn type_only_local_exports(
-    program: &Program<'_>,
+    tree: &SyntaxTree,
     statements: &[ImportStatement],
 ) -> Vec<(usize, usize, String)> {
-    let mut types: HashSet<String> = HashSet::new();
-    for statement in &program.body {
-        let declaration = match statement {
-            Statement::TSInterfaceDeclaration(declaration) => {
-                types.insert(declaration.id.name.to_string());
-                continue;
-            }
-            Statement::TSTypeAliasDeclaration(declaration) => {
-                types.insert(declaration.id.name.to_string());
-                continue;
-            }
-            // `export interface X` is the same declaration behind a wrapper.
-            Statement::ExportNamedDeclaration(export) => export.declaration.as_ref(),
-            _ => None,
-        };
-        match declaration {
-            Some(oxc_ast::ast::Declaration::TSInterfaceDeclaration(declaration)) => {
-                types.insert(declaration.id.name.to_string());
-            }
-            Some(oxc_ast::ast::Declaration::TSTypeAliasDeclaration(declaration)) => {
-                types.insert(declaration.id.name.to_string());
-            }
-            _ => {}
-        }
-    }
+    // Every interface and type alias this file declares, `export`-wrapped or not.
+    let mut types: HashSet<String> = crate::syntax::query::assembly::module_type_names(tree)
+        .into_iter()
+        .collect();
     // A name the file imported as a type is a type where it is re-exported as well.
     for statement in statements {
         if statement.is_export {
@@ -421,24 +275,15 @@ fn type_only_local_exports(
             );
         }
     }
+    // A local `export { … }` that names nothing the program runs is printed `export type { … }`.
     let mut edits = Vec::new();
-    for statement in &program.body {
-        let Statement::ExportNamedDeclaration(export) = statement else {
-            continue;
-        };
-        if export.export_kind.is_type()
-            || export.source.is_some()
-            || export.declaration.is_some()
-            || export.specifiers.is_empty()
-        {
-            continue;
-        }
-        let every_name_is_a_type = export.specifiers.iter().all(|specifier| {
-            !specifier.export_kind.is_type() && types.contains(specifier.local.name().as_str())
-        });
+    for clause in crate::syntax::query::assembly::local_export_clauses(tree) {
+        let every_name_is_a_type = clause
+            .specifiers
+            .iter()
+            .all(|(name, inline_type)| !inline_type && types.contains(name));
         if every_name_is_a_type {
-            let at = export.span.start as usize + "export".len();
-            edits.push((at, at, " type".to_string()));
+            edits.push((clause.keyword_end, clause.keyword_end, " type".to_string()));
         }
     }
     edits
@@ -452,340 +297,21 @@ pub(crate) struct UsedNames {
     pub(crate) all: HashSet<String>,
 }
 
-/// The two readings of one parsed module. `value` is the resolved reading — a name a local
-/// declaration answers is not a value read of an import spelled the same way ([`value_uses`]) —
-/// so the pass takes the decision the reference's emit resolver makes.
-pub(crate) fn used_names(program: &Program<'_>) -> UsedNames {
-    use oxc_ast_visit::{walk, Visit};
-
-    struct Collector {
-        all: HashSet<String>,
-        reexported: HashSet<String>,
-    }
-
-    impl<'a> Visit<'a> for Collector {
-        fn visit_identifier_reference(&mut self, ident: &oxc_ast::ast::IdentifierReference<'a>) {
-            self.all.insert(ident.name.to_string());
-        }
-
-        // An import statement names its own bindings; naming a binding is not reading it.
-        fn visit_import_declaration(&mut self, _: &oxc_ast::ast::ImportDeclaration<'a>) {}
-
-        // `export { X }` hands a local binding to the module's consumers, so the value is
-        // needed even though no expression in this file reads it.
-        fn visit_export_named_declaration(
-            &mut self,
-            declaration: &oxc_ast::ast::ExportNamedDeclaration<'a>,
-        ) {
-            if declaration.source.is_none() && !declaration.export_kind.is_type() {
-                for specifier in &declaration.specifiers {
-                    self.reexported.insert(specifier.local.name().to_string());
-                }
-            }
-            walk::walk_export_named_declaration(self, declaration);
-        }
-    }
-
-    let mut collector = Collector {
-        all: HashSet::new(),
-        reexported: HashSet::new(),
-    };
-    collector.visit_program(program);
-    let mut value = value_uses(program);
-    value.extend(collector.reexported.iter().cloned());
-    collector.all.extend(collector.reexported);
+/// The two readings of one module, off the tree: `value` is the resolved reading — a name a
+/// local declaration answers is not a value read of an import spelled the same way — and `all`
+/// is every reference, type positions included (`names::used_names`, `syntax/query/names.rs`).
+fn used_names_of(tree: &SyntaxTree) -> UsedNames {
+    let names = crate::syntax::query::names::used_names(tree);
     UsedNames {
-        value,
-        all: collector.all,
-    }
-}
-
-/// The typed arm of [`used_names`] (R3b-2, `syntax`): the same two readings, read off the typed
-/// facade instead of an `oxc` parse — `names::used_names` (`syntax/query/names.rs:109`) answers
-/// `value` through `resolved_value_names` (the shadow rule, resolved by binding) and `all`
-/// through the `All` mode, and both fold in `reexported_names` the way `:471-482` does.
-#[cfg(feature = "syntax")]
-fn used_names_typed(text: &str) -> Option<UsedNames> {
-    let tree = typed_tree(text)?;
-    let names = crate::syntax::query::names::used_names(&tree);
-    Some(UsedNames {
         value: names.value,
         all: names.all,
-    })
+    }
 }
 
-/// The typed tree of `text`, or `None` when the facade refuses it.
-#[cfg(feature = "syntax")]
-fn typed_tree(text: &str) -> Option<crate::syntax::ast::SyntaxTree> {
-    let tree = crate::syntax::ast::SyntaxTree::parse(text).ok()?;
+/// The tree of `text`, or `None` when the grammar refuses it.
+fn typed_tree(text: &str) -> Option<SyntaxTree> {
+    let tree = SyntaxTree::parse(text).ok()?;
     tree.errors().is_empty().then_some(tree)
-}
-
-/// [`used_names`] with the typed arm answering first when the `syntax` feature is on; the `oxc`
-/// arm stays as the fallback for a text the facade refuses.
-#[cfg(feature = "syntax")]
-fn read_used_names(text: &str, program: &Program<'_>) -> UsedNames {
-    used_names_typed(text).unwrap_or_else(|| used_names(program))
-}
-
-/// The names a module reads in a value position, resolved against the module's own scopes.
-///
-/// The reading is the lowering's own — a name written inside a type is not a value — with one
-/// difference: a reference a *local* declaration answers is not a read of an import that happens
-/// to have the same spelling. `GlobalContext.ets` writes `initWindow(window: window.Window)` and
-/// calls `window.getWindowProperties()` inside: every `window` there is the parameter, while the
-/// `window` the file takes from `@kit.ArkUI` appears only under a type.
-///
-/// The reference asks its emit resolver for exactly that (`process_kit_import.js`:
-/// `needSkipTypeSymbolOfNode` → `isReferencedAliasDeclaration`), which answers for the symbol a
-/// reference binds to rather than for its spelling, and so prints `import type window from
-/// "@ohos:window"`. A reading by name calls the parameter's uses reads of the import, prints a
-/// value import, and es2abc then keeps `@ohos:window` in the module request array with a
-/// `REGULAR_IMPORT` tag behind it (measured 2026-11-07: `lines 296/298`, `mnemonic_blocks 7`).
-///
-/// The scopes are the ones an expression can bind into: a function's parameters, a function
-/// body, a block, a `for` header, a `switch` body and a `catch` parameter. The module's own top
-/// level is not one of them — an import is a module-scope binding there, and a second
-/// declaration of the same spelling is an error rather than a shadow.
-fn value_uses(program: &Program<'_>) -> HashSet<String> {
-    use oxc_ast::ast_kind::AstKind;
-    use oxc_ast_visit::{walk, Visit};
-
-    struct Finder {
-        /// One entry per scope currently open, holding the names it declares.
-        scopes: Vec<HashSet<String>>,
-        names: HashSet<String>,
-    }
-
-    impl Finder {
-        fn is_shadowed(&self, name: &str) -> bool {
-            self.scopes.iter().any(|scope| scope.contains(name))
-        }
-    }
-
-    impl<'a> Visit<'a> for Finder {
-        // Scopes are tracked on the node boundary the walker already crosses, so the stack
-        // follows the nesting of the tree: every `enter_node` with a scope has its `leave_node`
-        // in the same subtree.
-        fn enter_node(&mut self, kind: AstKind<'a>) {
-            if let Some(declared) = scope_bindings(kind) {
-                self.scopes.push(declared);
-            }
-        }
-
-        fn leave_node(&mut self, kind: AstKind<'a>) {
-            if opens_scope(kind) {
-                self.scopes.pop();
-            }
-        }
-
-        fn visit_identifier_reference(&mut self, ident: &oxc_ast::ast::IdentifierReference<'a>) {
-            if !self.is_shadowed(ident.name.as_str()) {
-                self.names.insert(ident.name.to_string());
-            }
-        }
-
-        // A type is erased at run time; nothing inside it keeps a binding alive.
-        fn visit_ts_type(&mut self, _ty: &oxc_ast::ast::TSType<'a>) {}
-        fn visit_ts_type_annotation(&mut self, _annotation: &oxc_ast::ast::TSTypeAnnotation<'a>) {}
-        // `class A implements B` is erased with the class: the clause names a type even
-        // though the parser spells it as a type name rather than a `TSType`
-        // (`TSClassImplements.expression`).
-        fn visit_ts_class_implements(&mut self, _implements: &oxc_ast::ast::TSClassImplements<'a>) {
-        }
-        fn visit_ts_type_parameter_instantiation(
-            &mut self,
-            _arguments: &oxc_ast::ast::TSTypeParameterInstantiation<'a>,
-        ) {
-        }
-        fn visit_ts_interface_declaration(
-            &mut self,
-            declaration: &oxc_ast::ast::TSInterfaceDeclaration<'a>,
-        ) {
-            // The heritage clause names values; the body only names types.
-            for clause in &declaration.extends {
-                walk::walk_ts_interface_heritage(self, clause);
-            }
-        }
-        fn visit_ts_type_alias_declaration(
-            &mut self,
-            _declaration: &oxc_ast::ast::TSTypeAliasDeclaration<'a>,
-        ) {
-        }
-    }
-
-    let mut finder = Finder {
-        scopes: Vec::new(),
-        names: HashSet::new(),
-    };
-    finder.visit_program(program);
-    finder.names
-}
-
-/// The names a node declares in the scope it opens, or `None` when it opens none.
-fn scope_bindings(kind: oxc_ast::ast_kind::AstKind<'_>) -> Option<HashSet<String>> {
-    use oxc_ast::ast_kind::AstKind;
-
-    let mut names = HashSet::new();
-    match kind {
-        AstKind::Function(function) => {
-            for parameter in &function.params.items {
-                collect_pattern(&parameter.pattern, &mut names);
-            }
-        }
-        AstKind::ArrowFunctionExpression(arrow) => {
-            for parameter in &arrow.params.items {
-                collect_pattern(&parameter.pattern, &mut names);
-            }
-        }
-        AstKind::FunctionBody(body) => collect_declarations(&body.statements, &mut names),
-        AstKind::BlockStatement(block) => collect_declarations(&block.body, &mut names),
-        AstKind::CatchClause(clause) => {
-            if let Some(param) = &clause.param {
-                collect_pattern(&param.pattern, &mut names);
-            }
-        }
-        AstKind::ForStatement(statement) => {
-            if let Some(oxc_ast::ast::ForStatementInit::VariableDeclaration(declaration)) =
-                &statement.init
-            {
-                collect_variables(declaration, &mut names);
-            }
-        }
-        AstKind::ForInStatement(statement) => {
-            if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(declaration) =
-                &statement.left
-            {
-                collect_variables(declaration, &mut names);
-            }
-        }
-        AstKind::ForOfStatement(statement) => {
-            if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(declaration) =
-                &statement.left
-            {
-                collect_variables(declaration, &mut names);
-            }
-        }
-        AstKind::SwitchStatement(statement) => {
-            for case in &statement.cases {
-                collect_declarations(&case.consequent, &mut names);
-            }
-        }
-        _ => return None,
-    }
-    Some(names)
-}
-
-/// Whether a node opens a scope in [`scope_bindings`].
-fn opens_scope(kind: oxc_ast::ast_kind::AstKind<'_>) -> bool {
-    use oxc_ast::ast_kind::AstKind;
-
-    matches!(
-        kind,
-        AstKind::Function(_)
-            | AstKind::ArrowFunctionExpression(_)
-            | AstKind::FunctionBody(_)
-            | AstKind::BlockStatement(_)
-            | AstKind::CatchClause(_)
-            | AstKind::ForStatement(_)
-            | AstKind::ForInStatement(_)
-            | AstKind::ForOfStatement(_)
-            | AstKind::SwitchStatement(_)
-    )
-}
-
-/// The names a statement list declares in the scope it opens.
-fn collect_declarations(statements: &[oxc_ast::ast::Statement<'_>], out: &mut HashSet<String>) {
-    use oxc_ast::ast::Statement;
-
-    for statement in statements {
-        match statement {
-            Statement::VariableDeclaration(declaration) => collect_variables(declaration, out),
-            Statement::FunctionDeclaration(function) => {
-                if let Some(id) = &function.id {
-                    out.insert(id.name.to_string());
-                }
-            }
-            Statement::ClassDeclaration(class) => {
-                if let Some(id) = &class.id {
-                    out.insert(id.name.to_string());
-                }
-            }
-            Statement::TSEnumDeclaration(declaration) => {
-                out.insert(declaration.id.name.to_string());
-            }
-            // `export class X` declares `X` in this scope as much as a bare `class X` does.
-            Statement::ExportNamedDeclaration(export) => {
-                if let Some(declaration) = &export.declaration {
-                    collect_declaration(declaration, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The names one declaration binds.
-fn collect_declaration(declaration: &oxc_ast::ast::Declaration<'_>, out: &mut HashSet<String>) {
-    use oxc_ast::ast::Declaration;
-
-    match declaration {
-        Declaration::VariableDeclaration(declaration) => collect_variables(declaration, out),
-        Declaration::FunctionDeclaration(function) => {
-            if let Some(id) = &function.id {
-                out.insert(id.name.to_string());
-            }
-        }
-        Declaration::ClassDeclaration(class) => {
-            if let Some(id) = &class.id {
-                out.insert(id.name.to_string());
-            }
-        }
-        Declaration::TSEnumDeclaration(declaration) => {
-            out.insert(declaration.id.name.to_string());
-        }
-        _ => {}
-    }
-}
-
-/// The names a `var`/`let`/`const` statement binds.
-fn collect_variables(
-    declaration: &oxc_ast::ast::VariableDeclaration<'_>,
-    out: &mut HashSet<String>,
-) {
-    for declarator in &declaration.declarations {
-        collect_pattern(&declarator.id, out);
-    }
-}
-
-/// The names a binding pattern binds, destructuring included.
-fn collect_pattern(pattern: &oxc_ast::ast::BindingPattern<'_>, out: &mut HashSet<String>) {
-    use oxc_ast::ast::BindingPatternKind;
-
-    match &pattern.kind {
-        BindingPatternKind::BindingIdentifier(id) => {
-            out.insert(id.name.to_string());
-        }
-        BindingPatternKind::ObjectPattern(object) => {
-            for property in &object.properties {
-                collect_pattern(&property.value, out);
-            }
-            if let Some(rest) = &object.rest {
-                collect_pattern(&rest.argument, out);
-            }
-        }
-        BindingPatternKind::ArrayPattern(array) => {
-            for element in array.elements.iter().flatten() {
-                collect_pattern(element, out);
-            }
-            if let Some(rest) = &array.rest {
-                collect_pattern(&rest.argument, out);
-            }
-        }
-        BindingPatternKind::AssignmentPattern(assignment) => {
-            collect_pattern(&assignment.left, out);
-        }
-    }
 }
 
 /// Settle the statements the lowering produced itself: the per-symbol lines a `@kit.*`
@@ -1013,21 +539,9 @@ fn rewrite_edits(
     declares_type: &dyn Fn(&str, &str) -> bool,
     scope: Scope,
 ) -> Option<TextEdits> {
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    let statements = import_statements_in(text, &ret.program);
-    let decisions = import_decisions(
-        text,
-        source,
-        request,
-        declares_type,
-        scope,
-        &ret.program,
-        &statements,
-    )?;
+    let tree = typed_tree(text)?;
+    let statements = import_statements_in(text, &tree);
+    let decisions = import_decisions(source, request, declares_type, scope, &tree, &statements)?;
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     // A re-export written above the file's first class keeps that position: the reference
     // emits declarations in source order, while the component lowering defers `export { … }`
@@ -1113,9 +627,9 @@ fn rewrite_edits(
         }
         edits.push((statement.start, end, replacement));
     }
-    edits.extend(type_only_local_exports(&ret.program, &statements));
+    edits.extend(type_only_local_exports(&tree, &statements));
     if !early_blocks.is_empty() {
-        if let Some(anchor) = first_class_start(&ret.program) {
+        if let Some(anchor) = crate::syntax::query::assembly::first_class_start(&tree) {
             early_blocks.sort_by_key(|(position, _)| *position);
             let block = early_blocks
                 .iter()
@@ -1169,19 +683,14 @@ pub(crate) fn import_plans(
     request: &dyn Fn(&str) -> Option<String>,
     declares_type: &dyn Fn(&str, &str) -> bool,
 ) -> Option<Vec<ImportPlan>> {
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    let statements = import_statements_in(text, &ret.program);
+    let tree = typed_tree(text)?;
+    let statements = import_statements_in(text, &tree);
     import_decisions(
-        text,
         source,
         request,
         declares_type,
         Scope::All,
-        &ret.program,
+        &tree,
         &statements,
     )
     .map(|decisions| {
@@ -1195,18 +704,17 @@ pub(crate) fn import_plans(
 /// The decisions one file's import clauses become, in statement order.
 ///
 /// The plans the AIM pass applies (`D11-6c-1`) and the text the renderer spells come from here:
-/// the AIM's statement list came from the same program, so a plan is consumed in the same order
-/// and matches the clause it replaces on the fields a rewrite preserves, never on a text offset.
+/// the AIM's statement list came from the same tree, so a plan is consumed in the same order and
+/// matches the clause it replaces on the fields a rewrite preserves, never on a text offset.
 fn import_decisions(
-    text: &str,
     source: Option<&str>,
     request: &dyn Fn(&str) -> Option<String>,
     declares_type: &dyn Fn(&str, &str) -> bool,
     scope: Scope,
-    program: &Program<'_>,
+    tree: &SyntaxTree,
     statements: &[ImportStatement],
 ) -> Option<Vec<ImportDecision>> {
-    let mut used = read_used_names(text, program);
+    let mut used = used_names_of(tree);
     let direct = source.map(direct_component_imports).unwrap_or_default();
     // The lowering erases some decorators (`@InsightIntentLink` goes with the struct), and the
     // reference's usage analysis runs on the source, so a name the source reads keeps its
@@ -1359,9 +867,8 @@ impl KitExportKey {
     }
 }
 
-/// [`early_kit_export_keys`] through the typed arm alone (`syntax`): production has no mask
-/// fallback. A source the facade refuses yields no keys — the same answer the `oxc` arm gives a
-/// source it cannot parse.
+/// [`early_kit_export_keys`] through the tree alone: production has no mask fallback. A
+/// source the grammar refuses yields no keys — nothing is invented for a text it cannot read.
 #[cfg(feature = "syntax")]
 fn early_kit_export_keys(source: &str) -> Vec<KitExportKey> {
     early_kit_export_keys_typed(source).unwrap_or_default()
@@ -1385,24 +892,6 @@ fn early_kit_export_keys_typed(source: &str) -> Option<Vec<KitExportKey>> {
             })
             .collect(),
     )
-}
-
-/// Where the first top-level class starts, the anchor a source-order re-export is put back at.
-fn first_class_start(program: &Program<'_>) -> Option<usize> {
-    for statement in &program.body {
-        match statement {
-            Statement::ClassDeclaration(class) => return Some(class.span.start as usize),
-            Statement::ExportNamedDeclaration(export) => {
-                if let Some(oxc_ast::ast::Declaration::ClassDeclaration(class)) =
-                    &export.declaration
-                {
-                    return Some(class.span.start as usize);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// One `export … from '@kit.X'` statement as the module statements it stands for.
@@ -2149,40 +1638,18 @@ fn replace_request(text: &str, statement: &ImportStatement, request: &str) -> St
 /// at all; no module source writes `ESObject` in a `.ts`. Discriminating exactly would need the
 /// extension threaded through `AssembleOptions`.
 pub(crate) fn es_object_to_any(text: &str) -> String {
-    use oxc_ast_visit::{walk, Visit};
-
-    struct Finder {
-        spans: Vec<(usize, usize)>,
-    }
-
-    impl<'a> Visit<'a> for Finder {
-        fn visit_ts_type_reference(&mut self, reference: &oxc_ast::ast::TSTypeReference<'a>) {
-            if let oxc_ast::ast::TSTypeName::IdentifierReference(name) = &reference.type_name {
-                if name.name == "ESObject" {
-                    self.spans
-                        .push((reference.span.start as usize, reference.span.end as usize));
-                }
-            }
-            walk::walk_ts_type_reference(self, reference);
-        }
-    }
-
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
+    let Some(tree) = typed_tree(text) else {
         return text.to_string();
-    }
-    let mut finder = Finder { spans: Vec::new() };
-    finder.visit_program(&ret.program);
-    if finder.spans.is_empty() {
+    };
+    let spans = crate::syntax::query::assembly::type_reference_spans(&tree, "ESObject");
+    if spans.is_empty() {
         return text.to_string();
     }
     // A nested reference inside an outer `ESObject<…>` shares its replacement: the outer span
     // starts first, and the applier drops the edit that starts inside an already rewritten one.
-    let edits: Vec<(usize, usize, String)> = finder
-        .spans
-        .iter()
-        .map(|(start, end)| (*start, *end, "any".to_string()))
+    let edits: Vec<(usize, usize, String)> = spans
+        .into_iter()
+        .map(|(start, end)| (start, end, "any".to_string()))
         .collect();
     crate::build::ets_assemble::apply_replacements(text, &edits)
 }
@@ -2278,20 +1745,14 @@ impl<'a> Reads<'a> {
     }
 }
 
-/// [`source_reads`] through the typed arm alone (`syntax`): production has no mask fallback.
-/// A source the facade refuses gives `None`, which the caller answers with [`Reads::Textual`] —
-/// the same fallback an `oxc` refusal used to take.
-#[cfg(feature = "syntax")]
+/// The names the source reads, in the two readings [`UsedNames`] carries — parsed by the tree
+/// and read by `names::used_names` (`syntax/query/names.rs`), resolved by binding through
+/// `Symbols`.
+///
+/// `None` when the grammar refuses the source: the caller answers with [`Reads::Textual`], the
+/// fallback a source the component pipeline cannot turn into TypeScript has always taken.
 fn source_reads(source: &str) -> Option<(HashSet<String>, HashSet<String>)> {
-    source_reads_typed(source)
-}
-
-/// The typed arm of [`source_reads`]: the source itself, parsed by the typed facade and read by
-/// `names::used_names` (`syntax/query/names.rs:109`) — the same two readings [`used_names`]
-/// answers, resolved by binding through `Symbols`.
-#[cfg(feature = "syntax")]
-fn source_reads_typed(source: &str) -> Option<(HashSet<String>, HashSet<String>)> {
-    let names = used_names_typed(source)?;
+    let names = used_names_of(&typed_tree(source)?);
     Some((names.value, names.all))
 }
 
@@ -2364,59 +1825,24 @@ pub(crate) struct BuilderSite {
 /// The site is an `ObjectProperty` whose value is a call to a component, so the decision reads
 /// the node rather than a `builder` token that a string or a comment could imitate.
 pub(crate) fn builder_sites(text: &str) -> Option<Vec<BuilderSite>> {
-    use oxc_ast_visit::{walk, Visit};
-    use oxc_span::GetSpan;
-
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-
-    struct Collector<'a> {
-        text: &'a str,
-        sites: Vec<BuilderSite>,
-    }
-
-    impl<'a> Visit<'a> for Collector<'a> {
-        fn visit_object_property(&mut self, property: &oxc_ast::ast::ObjectProperty<'a>) {
-            let is_builder = matches!(
-                &property.key,
-                oxc_ast::ast::PropertyKey::StaticIdentifier(name) if name.name == "builder"
-            );
-            if is_builder {
-                if let oxc_ast::ast::Expression::CallExpression(call) = &property.value {
-                    if let oxc_ast::ast::Expression::Identifier(callee) = &call.callee {
-                        let component = callee.name.to_string();
-                        if crate::build::compile::component_index::protocol_of(&component).is_some()
-                        {
-                            let arguments = if call.arguments.is_empty() {
-                                String::new()
-                            } else {
-                                let first = call.arguments[0].span();
-                                let last = call.arguments[call.arguments.len() - 1].span();
-                                self.text[first.start as usize..last.end as usize].to_string()
-                            };
-                            self.sites.push(BuilderSite {
-                                start: call.span.start as usize,
-                                end: call.span.end as usize,
-                                component,
-                                arguments,
-                            });
-                        }
-                    }
-                }
-            }
-            walk::walk_object_property(self, property);
+    let tree = typed_tree(text)?;
+    let mut sites = Vec::new();
+    for call in crate::syntax::query::assembly::property_call_sites(&tree, "builder") {
+        if crate::build::compile::component_index::protocol_of(&call.callee).is_none() {
+            continue;
         }
+        let arguments = match call.arguments {
+            Some((start, end)) => text[start..end].to_string(),
+            None => String::new(),
+        };
+        sites.push(BuilderSite {
+            start: call.start,
+            end: call.end,
+            component: call.callee,
+            arguments,
+        });
     }
-
-    let mut collector = Collector {
-        text,
-        sites: Vec::new(),
-    };
-    collector.visit_program(&ret.program);
-    Some(collector.sites)
+    Some(sites)
 }
 
 /// The `new CustomDialogController({ … })` constructions that take an owner argument.
@@ -2427,39 +1853,14 @@ pub(crate) fn builder_sites(text: &str) -> Option<Vec<BuilderSite>> {
 /// construction written any other way keeps its call. The offsets are the `new` keyword's,
 /// which is where the call site is recognised.
 pub(crate) fn dialog_controller_owner_sites(text: &str) -> Option<Vec<usize>> {
-    use oxc_ast_visit::{walk, Visit};
-
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-
-    struct Collector {
-        sites: Vec<usize>,
-    }
-
-    impl<'a> Visit<'a> for Collector {
-        fn visit_new_expression(&mut self, expression: &oxc_ast::ast::NewExpression<'a>) {
-            let names_controller = matches!(
-                &expression.callee,
-                oxc_ast::ast::Expression::Identifier(callee) if callee.name == "CustomDialogController"
-            );
-            let one_object = expression.arguments.len() == 1
-                && matches!(
-                    &expression.arguments[0],
-                    oxc_ast::ast::Argument::ObjectExpression(_)
-                );
-            if names_controller && one_object {
-                self.sites.push(expression.span.start as usize);
-            }
-            walk::walk_new_expression(self, expression);
-        }
-    }
-
-    let mut collector = Collector { sites: Vec::new() };
-    collector.visit_program(&ret.program);
-    Some(collector.sites)
+    let tree = typed_tree(text)?;
+    Some(
+        crate::syntax::query::assembly::constructor_sites(&tree)
+            .into_iter()
+            .filter(|site| site.callee == "CustomDialogController" && site.single_object)
+            .map(|site| site.start)
+            .collect(),
+    )
 }
 
 /// What a `$r` / `$rawfile` call site asks the loader to build.
@@ -2491,85 +1892,57 @@ pub(crate) struct ResourceCall {
 /// any first argument: the loader resolves a literal file name at build time, and keeps an
 /// expression for the runtime (`process_ui_syntax.js::processResourceData`).
 pub(crate) fn resource_calls(text: &str) -> Option<Vec<ResourceCall>> {
-    use oxc_ast_visit::{walk, Visit};
-
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-
-    struct Collector<'a> {
-        calls: Vec<ResourceCall>,
-        text: &'a str,
-    }
-
-    impl<'a> Collector<'a> {
-        /// The argument as written, which is what the loader copies into `params`.
-        fn argument_text(&self, argument: &oxc_ast::ast::Argument<'a>) -> String {
-            use oxc_span::GetSpan;
-            let span = argument.span();
-            self.text[span.start as usize..span.end as usize]
-                .trim()
-                .to_string()
-        }
-    }
-
-    impl<'a> Visit<'a> for Collector<'a> {
-        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-            // `$r` is a table resource: only a key literal can be resolved. `$rawfile` is a file
-            // asset, which the loader also turns into a resource literal; a literal name is
-            // resolved here, any other expression is handed to the runtime unchanged.
-            use oxc_ast::ast::Argument;
-            let kind = match &call.callee {
-                oxc_ast::ast::Expression::Identifier(name) if name.name == "$r" => {
-                    match call.arguments.first() {
-                        Some(Argument::StringLiteral(literal)) => Some(ResourceKind::Named {
-                            key: literal.value.to_string(),
-                            params: call
-                                .arguments
-                                .iter()
-                                .skip(1)
-                                .map(|argument| self.argument_text(argument))
-                                .collect(),
-                        }),
-                        _ => None,
-                    }
-                }
-                oxc_ast::ast::Expression::Identifier(name) if name.name == "$rawfile" => {
-                    match call.arguments.first() {
-                        Some(Argument::StringLiteral(literal)) => Some(ResourceKind::RawFileName {
-                            name: literal.value.to_string(),
-                        }),
-                        Some(_) => Some(ResourceKind::RawFileValue {
-                            params: call
-                                .arguments
-                                .iter()
-                                .map(|argument| self.argument_text(argument))
-                                .collect(),
-                        }),
-                        None => None,
-                    }
-                }
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                self.calls.push(ResourceCall {
-                    start: call.span.start as usize,
-                    end: call.span.end as usize,
-                    kind,
-                });
+    let tree = typed_tree(text)?;
+    let mut calls = Vec::new();
+    for call in crate::syntax::query::assembly::call_sites(&tree) {
+        let argument_text = |(start, end): (usize, usize)| text[start..end].trim().to_string();
+        let kind = match call.callee.as_str() {
+            // `$r` is a table resource: only a key literal can be resolved.
+            "$r" => {
+                let Some(key) = call.first_string.clone() else {
+                    continue;
+                };
+                Some(ResourceKind::Named {
+                    key,
+                    params: call
+                        .arguments
+                        .iter()
+                        .skip(1)
+                        .map(|argument| argument_text(*argument))
+                        .collect(),
+                })
             }
-            walk::walk_call_expression(self, call);
-        }
+            // `$rawfile` is a file asset: a literal name is resolved here, any other
+            // expression is handed to the runtime unchanged.
+            "$rawfile" => match call.arguments.first() {
+                Some(first) => {
+                    let _ = first;
+                    if let Some(name) = call.first_string.clone() {
+                        Some(ResourceKind::RawFileName { name })
+                    } else {
+                        Some(ResourceKind::RawFileValue {
+                            params: call
+                                .arguments
+                                .iter()
+                                .map(|argument| argument_text(*argument))
+                                .collect(),
+                        })
+                    }
+                }
+                None => None,
+            },
+            _ => None,
+        };
+        let Some(kind) = kind else {
+            continue;
+        };
+        calls.push(ResourceCall {
+            start: call.start,
+            end: call.end,
+            kind,
+        });
     }
-
-    let mut collector = Collector {
-        calls: Vec::new(),
-        text,
-    };
-    collector.visit_program(&ret.program);
-    Some(collector.calls)
+    Some(calls)
 }
 
 /// Whether the module declares anything a running program can observe.
@@ -2582,34 +1955,8 @@ pub(crate) fn resource_calls(text: &str) -> Option<Vec<ResourceCall>> {
 /// `None` means the text does not parse; the caller must then keep the module rather than
 /// drop a record the runtime will ask for.
 pub(crate) fn has_runtime_code(text: &str) -> Option<bool> {
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    for statement in &ret.program.body {
-        let erased = match statement {
-            Statement::TSInterfaceDeclaration(_) | Statement::TSTypeAliasDeclaration(_) => true,
-            Statement::EmptyStatement(_) => true,
-            // A plain `import './side-effect'` runs code elsewhere, so it keeps the module.
-            Statement::ImportDeclaration(decl) => decl.import_kind.is_type(),
-            Statement::ExportNamedDeclaration(export) => {
-                export.export_kind.is_type()
-                    || (export.declaration.is_none()
-                        && export.source.is_none()
-                        && export.specifiers.is_empty())
-            }
-            // A directive prologue (`"use strict"`) is not a runtime declaration.
-            Statement::ExpressionStatement(expr) => {
-                matches!(&expr.expression, oxc_ast::ast::Expression::StringLiteral(_))
-            }
-            _ => false,
-        };
-        if !erased {
-            return Some(false);
-        }
-    }
-    Some(true)
+    let tree = typed_tree(text)?;
+    Some(crate::syntax::query::assembly::has_runtime_code(&tree))
 }
 
 #[cfg(test)]

@@ -336,81 +336,14 @@ pub(crate) fn split_import(line: &str) -> Option<(&str, &str)> {
     Some((spec, request))
 }
 
-/// Expand one import line into the rewritten lines.
-/// Every name the program reads as a value — the `oxc` arm.
-///
-/// The production entry is [`value_used_names_of`]: it takes the source and the `oxc`
-/// program, and the `syntax` build answers from `names::value_used_names` on the typed tree
-/// of that same source. This visitor stays as the default build's reader and as the arm the
-/// parity gate compares against (`FRONTEND-OXC-SURVEY` §4.1 C1, additive: no oxc asset is
-/// removed here).
-///
-/// Decided on the tree: an identifier reference is a use, except inside a type — annotations,
-/// type arguments, interface and alias bodies — because those are erased before the module
-/// runs.  Reading tokens instead made the answer depend on where the previous statement ended;
-/// a file written without semicolons swallowed the statement body (`di.ets` in clashbox: the
-/// kit import of `PersistenceV2` disappeared because the scan ran past its usage).
-pub(crate) fn value_used_names(
-    program: &oxc_ast::ast::Program<'_>,
-) -> std::collections::HashSet<String> {
-    use oxc_ast_visit::{walk, Visit};
-
-    struct Finder {
-        names: std::collections::HashSet<String>,
-    }
-
-    impl<'a> Visit<'a> for Finder {
-        fn visit_identifier_reference(&mut self, ident: &oxc_ast::ast::IdentifierReference<'a>) {
-            self.names.insert(ident.name.to_string());
-        }
-
-        // A type is erased at run time; nothing inside it keeps a binding alive.
-        fn visit_ts_type(&mut self, _ty: &oxc_ast::ast::TSType<'a>) {}
-        fn visit_ts_type_annotation(&mut self, _annotation: &oxc_ast::ast::TSTypeAnnotation<'a>) {}
-        // `class A implements B` is erased with the class: the clause names a type even
-        // though the parser spells it as a type name rather than a `TSType`
-        // (`TSClassImplements.expression`). Counting it as a value use kept a kit binding a
-        // value import: `implements rpc.Parcelable` alone turned `import type rpc` into
-        // `import rpc`, and es2abc then put `@ohos:rpc` into the module's request array — 27
-        // entries where the reference has 26 (`EntryAbility`, measured 2026-11-07).
-        fn visit_ts_class_implements(&mut self, _implements: &oxc_ast::ast::TSClassImplements<'a>) {
-        }
-        fn visit_ts_type_parameter_instantiation(
-            &mut self,
-            _arguments: &oxc_ast::ast::TSTypeParameterInstantiation<'a>,
-        ) {
-        }
-        fn visit_ts_interface_declaration(
-            &mut self,
-            declaration: &oxc_ast::ast::TSInterfaceDeclaration<'a>,
-        ) {
-            // The heritage clause names values; the body only names types.
-            for clause in &declaration.extends {
-                walk::walk_ts_interface_heritage(self, clause);
-            }
-        }
-        fn visit_ts_type_alias_declaration(
-            &mut self,
-            _declaration: &oxc_ast::ast::TSTypeAliasDeclaration<'a>,
-        ) {
-        }
-    }
-
-    let mut finder = Finder {
-        names: std::collections::HashSet::new(),
-    };
-    finder.visit_program(program);
-    finder.names
-}
-
 // How many texts the typed arm refused since the last `take_typed_refusals`:
 // `(parse failures, texts with recovery regions)`.
 //
-// A refusal is **not** "no difference": `value_used_names_typed` answers `None` and the
-// caller keeps the `oxc` answer, so the parity gate counts the refusals on their own and does
-// not let `None` read as "no violation" (`FRONTEND-OXC-SURVEY` §4.1 common guardrail:
-// parse failures and non-empty recovery regions are counted explicitly). The count is per
-// thread, which is where a test runs.
+// A refusal is **not** "no difference": `value_used_names_typed` answers `None`, and the
+// caller then decides its import from the source it still has. A gate that measured coverage
+// has to count the refusals on their own and must not let `None` read as "no violation"
+// (`FRONTEND-OXC-SURVEY` §4.1 common guardrail: parse failures and non-empty recovery regions
+// are counted explicitly). The count is per thread, which is where a test runs.
 #[cfg(feature = "syntax")]
 thread_local! {
     static TYPED_REFUSALS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
@@ -431,13 +364,11 @@ pub(crate) fn take_typed_refusals() -> (usize, usize) {
     })
 }
 
-/// The typed arm of [`value_used_names`]: `names::value_used_names` (`syntax/query/names.rs:91`)
-/// on the source's [`crate::syntax::ast::SyntaxTree`].
+/// The reading production uses: `names::value_used_names` (`syntax/query/names.rs:91`) on the
+/// source's [`crate::syntax::ast::SyntaxTree`].
 ///
-/// The module's own gate (`names.rs:1197-1206`, arm V) already compares this reading with the
-/// `oxc` one, restricted to import binding names, over the `fixtures/**` corpus. `None` when the
-/// grammar cannot read the text without recovery: the caller keeps the `oxc` answer, and
-/// [`take_typed_refusals`] records that the typed arm was not the arm that answered.
+/// `None` when the grammar cannot read the text without recovery: nothing is invented for a
+/// text it refuses, and [`take_typed_refusals`] records that no reading answered.
 #[cfg(feature = "syntax")]
 pub(crate) fn value_used_names_typed(source: &str) -> Option<std::collections::HashSet<String>> {
     let tree = match crate::syntax::ast::SyntaxTree::parse(source) {
@@ -462,50 +393,42 @@ pub(crate) fn value_used_names_typed(source: &str) -> Option<std::collections::H
 
 /// Which arm answers the value-position name set.
 ///
-/// The two arms coexist for the length of the migration (`FRONTEND-OXC-SURVEY` §4.1 C1): the
-/// default build reads [`value_used_names`] (the `oxc` visitor above); the `syntax` build reads
-/// [`value_used_names_typed`]. Both are fed the same source snapshot at the call site, so the
-/// gate can run the two on one text and compare the files they emit.
-#[cfg_attr(feature = "syntax", allow(dead_code))]
+/// One arm remains: the typed tree. The foreign front end's `Visit` (`value_used_names`) is
+/// gone with the removal, so production has no second reading to fall back to — a text the
+/// grammar refuses answers no value-position name, and the caller decides its import from the
+/// source it still has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ValueArm {
-    /// The `oxc` program and its `Visit` (default build, and the gate's reference).
-    Oxc,
-    /// `names::value_used_names` on the typed tree (`syntax` build).
-    #[cfg(feature = "syntax")]
+    /// `names::value_used_names` on the typed tree.
     Typed,
 }
 
 impl ValueArm {
     /// The arm this build reads.
     pub(crate) fn of_build() -> ValueArm {
+        ValueArm::Typed
+    }
+
+    /// Every name `source` reads as a value, answered on the tree.
+    ///
+    /// `_program` is the caller's own parse of that same source (the plain path still hands one
+    /// over until batch ④ rewires it); this arm answers from the source and ignores it. The
+    /// signature stays two-argument so that call site keeps compiling through the migration.
+    /// A refused source answers no names — the refusal stays visible through
+    /// [`take_typed_refusals`], so a caller measuring parity cannot count it as an agreement.
+    pub(crate) fn names<P: ?Sized>(
+        self,
+        source: &str,
+        _program: &P,
+    ) -> std::collections::HashSet<String> {
         #[cfg(feature = "syntax")]
         {
-            ValueArm::Typed
+            value_used_names_typed(source).unwrap_or_default()
         }
         #[cfg(not(feature = "syntax"))]
         {
-            ValueArm::Oxc
-        }
-    }
-
-    /// Every name `source` reads as a value, answered by this arm.
-    ///
-    /// The typed arm falls back to the `oxc` answer for a text the grammar refuses; the refusal
-    /// stays visible through [`take_typed_refusals`] so a caller measuring parity cannot count
-    /// it as an agreement.
-    #[cfg_attr(not(feature = "syntax"), allow(unused_variables))]
-    pub(crate) fn names(
-        self,
-        source: &str,
-        program: &oxc_ast::ast::Program<'_>,
-    ) -> std::collections::HashSet<String> {
-        match self {
-            ValueArm::Oxc => value_used_names(program),
-            #[cfg(feature = "syntax")]
-            ValueArm::Typed => {
-                value_used_names_typed(source).unwrap_or_else(|| value_used_names(program))
-            }
+            let _ = source;
+            std::collections::HashSet::new()
         }
     }
 }

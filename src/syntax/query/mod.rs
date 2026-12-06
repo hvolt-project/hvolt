@@ -22,6 +22,7 @@
 //! path — `build/stage/semantic_types.rs` keeps its `oxc` base and gains a
 //! second entry beside it.
 
+pub(crate) mod assembly;
 pub(crate) mod decl;
 pub(crate) mod decorators;
 pub(crate) mod facts;
