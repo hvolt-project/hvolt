@@ -1921,6 +1921,12 @@ pub(crate) mod aim_expand {
             return helper_file_aim(&file, source, &kits, page_coordinate(opts).as_deref());
         }
         let tree = syntax_tree(source)?;
+        // R7C: the typed tree already answers the import value-bindings `settle` needs; publish
+        // it so the pass chain does not reparse the source (`aim_stage` 不再 reparse).
+        #[cfg(feature = "syntax")]
+        crate::build::lower::aim_stage::note_import_values(Some(
+            crate::syntax::query::names::import_bindings_as_values(&tree),
+        ));
         let input = TypedInput::new(&tree);
         let views = UiViews::of(&tree);
         let declarations = payload::declarative_declarations(source);
@@ -2221,6 +2227,12 @@ pub(crate) mod aim_expand {
         page: Option<&str>,
     ) -> Result<aim::AimFile, String> {
         let tree = syntax_tree(source)?;
+        // R7C: the typed tree already answers the import value-bindings `settle` needs; publish
+        // it so the pass chain does not reparse the source (`aim_stage` 不再 reparse).
+        #[cfg(feature = "syntax")]
+        crate::build::lower::aim_stage::note_import_values(Some(
+            crate::syntax::query::names::import_bindings_as_values(&tree),
+        ));
         let input = TypedInput::new(&tree);
         let declarations = payload::declarative_declarations(source);
         let mut statements: Vec<aim::Statement> = Vec::new();

@@ -157,7 +157,7 @@ fn settle(mut file: AimFile, source: &str, facts: &SendableFacts) -> Result<AimF
     // equal file by file (`build/imports.rs`'s `typed_parity_gate`), so the pass stays
     // base-independent; the `syntax`-off build has no resolver compiled and passes `None`, which
     // leaves P6 on its own walk (`D11-6A-DIRECT-AIM.md` carve-out).
-    let import_values = import_value_bindings(source);
+    let import_values = take_import_values().unwrap_or_else(|| import_value_bindings(source));
     let pass_facts = PassFacts {
         const_enums: &const_enums,
         emits_js: js_half_file(),
@@ -376,6 +376,29 @@ pub(crate) fn note_js_half(value: bool) {
 /// Whether the file being lowered is the reference's JavaScript half (`note_js_half`).
 fn js_half_file() -> bool {
     JS_HALF.with(|cell| cell.get())
+}
+
+thread_local! {
+    /// The import bindings the file reads in a value position, already answered by the typed
+    /// tree the direct route parsed (R7C: `aim_stage` no longer reparses the source for it).
+    ///
+    /// The outer `Option` is "published or not": a route that holds the typed tree publishes the
+    /// answer (`note_import_values`) and `settle` takes it; a route that does not leaves it empty
+    /// and `settle` falls back to `import_value_bindings`'s own parse. The inner `Option` is the
+    /// answer itself (`None` = no resolver, P6 walks its own identifiers). Taking leaves none
+    /// behind, so one file's answer never reaches the next.
+    static IMPORT_VALUES: std::cell::RefCell<Option<Option<std::collections::HashSet<String>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Publish the import value-bindings the direct route's typed tree already answered.
+pub(crate) fn note_import_values(value: Option<std::collections::HashSet<String>>) {
+    IMPORT_VALUES.with(|cell| *cell.borrow_mut() = Some(value));
+}
+
+/// Take the published import value-bindings, leaving none behind (`None` = nothing published).
+fn take_import_values() -> Option<Option<std::collections::HashSet<String>>> {
+    IMPORT_VALUES.with(|cell| cell.borrow_mut().take())
 }
 
 /// Whether this build hands AIM to its caller: the stage runs (`HVOLT_AIM` is not `off`) and the
