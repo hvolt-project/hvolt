@@ -47,13 +47,23 @@ pub(in crate::aim::backend::abc::body) fn assign_ic_slots(
             spec,
         });
     }
+    // `callruntime.supercallforwardallargs` is the api>=18 optimization of the generated
+    // constructor's `SuperCallSpread` (`ir/expressions/callExpression.cpp:62-87`): it carries
+    // no inline-cache operand of its own, but the reference it canonicalizes to reserves the
+    // two slots `supercallspread` takes (`ic_slot.rs`), so the slot cursor advances by two for
+    // each one — the `SlotNumber` annotation and every later slot match the spread form.
+    let forward_super = items
+        .iter()
+        .filter(|item| matches!(item, Item::Insn(insn) if insn.mnemonic == "callruntime.supercallforwardallargs"))
+        .count() as u32;
+    let extra = forward_super * 2;
     if sites.is_empty() {
-        return Ok(0);
+        return Ok(extra);
     }
     let order: Vec<usize> = (0..sites.len()).collect();
     let (overflow, cursor) = assign_ic_pass(items, &sites, &order)?;
     if !overflow {
-        return Ok(cursor);
+        return Ok(cursor + extra);
     }
     // `ReArrangeIc`: the eight-bit-only instructions first, then the rest, over one cursor.
     let mut rearranged = Vec::with_capacity(order.len());
@@ -70,7 +80,7 @@ pub(in crate::aim::backend::abc::body) fn assign_ic_slots(
             .filter(|slot| !sites[*slot].spec.one_byte),
     );
     let (_, cursor) = assign_ic_pass(items, &sites, &rearranged)?;
-    Ok(cursor)
+    Ok(cursor + extra)
 }
 
 /// One pass of [`assign_ic_slots`] with the cursor starting at zero. `Ok(true)` reports that
