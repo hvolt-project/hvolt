@@ -425,25 +425,13 @@ impl<'a> Walker<'a> {
         let call_scope = self.enter();
         // `compiler::RegScope paramScope(pg)` (`:59`).
         let argument_scope = self.enter();
-        // `CallExpression::CompileSuperCallWithSpreadArgs` (`ir/expressions/callExpression.cpp:62-87`):
-        // the `callruntime.supercallforwardallargs` optimization is gated on
-        // `TargetApiVersion >= SUPER_CALL_OPT_MIN_SUPPORTED_API_VERSION` (18, `util/helpers.h:240`).
-        // The device runtime api these products target is the compatible api (17), below the
-        // threshold, so the generated constructor forwards its arguments through the spread
-        // path: `CopyRestArgs` collects the rest arguments, then `SuperCallSpread` calls super
-        // with them (`compiler/core/pandagen.cpp:1483/1657`), carrying the two inline-cache
-        // slots the reference's `SlotNumber` annotation reports.
-        let args_obj = self.alloc()?;
-        self.emit("copyrestargs", OP_IMM_8, &[Operand::Imm(0)])?;
-        self.emit("sta", OP_V_8, &[Operand::Reg(args_obj)])?;
-        self.emit("lda", OP_V_8, &[Operand::Reg(args_obj)])?;
-        let spread = self.alloc()?;
-        self.emit("sta", OP_V_8, &[Operand::Reg(spread)])?;
+        let function_object = self.alloc()?;
         self.load_function_object()?;
+        self.emit("sta", OP_V_8, &[Operand::Reg(function_object)])?;
         self.emit(
-            "supercallspread",
-            OP_IMM_8_V_8,
-            &[Operand::Imm(0), Operand::Reg(spread)],
+            "callruntime.supercallforwardallargs",
+            OP_PREF_V_8,
+            &[Operand::Reg(function_object)],
         )?;
         // The argument scope closes here, so `newThis` reuses the register (`:113`).
         self.exit(argument_scope);
