@@ -1222,8 +1222,36 @@ fn node_frames(
     classify: &super::ClassifyCtx,
 ) -> Result<Vec<aim::Statement>, String> {
     let name = &node.component;
-    if crate::build::compile::component_index::is_builder(name) {
-        return Err(format!("{name} is a builder call"));
+    // A builder call is not a component frame: the reference binds it (`card.bind(this)(…)` /
+    // `this.card.bind(this)(…)`), a single object argument through `makeBuilderParameterProxy`.
+    let builder_name = name.strip_prefix("this.").unwrap_or(name);
+    if crate::build::compile::component_index::is_builder(builder_name)
+        || super::in_builder_scope(builder_name, builders)
+    {
+        let payload = payloads
+            .nodes
+            .get(&(node.line, node.col))
+            .cloned()
+            .ok_or_else(|| format!("{name}: no typed payload at its position"))?;
+        let callee = if name.starts_with("this.") {
+            member(this_(), builder_name)
+        } else {
+            ident(builder_name)
+        };
+        let arguments = match payload.create.as_slice() {
+            [aim::Argument::Expression(aim::Expression::Object(object))] => {
+                vec![aim::Argument::Expression(builder_parameter_proxy(
+                    builder_name,
+                    object.clone(),
+                )?)]
+            }
+            _ => payload.create,
+        };
+        let bound = call_of(
+            member(callee, "bind"),
+            vec![aim::Argument::Expression(this_())],
+        );
+        return Ok(vec![expr_stmt(call_of(bound, arguments))]);
     }
     let declared = name.rsplit('.').next().unwrap_or(name.as_str());
     if let Some(meta) = crate::build::compile::component_index::meta_of(declared) {
@@ -1242,9 +1270,6 @@ fn node_frames(
     }
     if name == super::LIST_ITEM && super::is_lazy_list_item(node) {
         return list_item_frames(node, payloads, builders, extends, styles, classify);
-    }
-    if !super::xcomponent_module_argument(name, create_method(name, node.has_block)).is_empty() {
-        return Err(format!("{name} takes a module argument"));
     }
     let payload = payloads
         .nodes
@@ -1310,7 +1335,7 @@ fn node_frames(
         .map(|builder| builder.name.clone())
         .chain(payloads.locals.iter().cloned())
         .collect();
-    let arguments: Vec<aim::Argument> = arguments
+    let mut arguments: Vec<aim::Argument> = arguments
         .into_iter()
         .map(|argument| match argument {
             aim::Argument::Expression(expression) => {
@@ -1325,6 +1350,14 @@ fn node_frames(
         })
         .collect();
     let create = create_method(name, node.has_block);
+    // `XComponent` container form appends the assemble coordinate as a trailing string argument
+    // (`XComponent.create({…}, "bundle/module")`, `process_component_build.js`); the text form
+    // spells it `, "bundle/module"`, the AIM carries the same value as a string literal.
+    let module_arg = super::xcomponent_module_argument(name, create);
+    if !module_arg.is_empty() {
+        let value = module_arg.trim_start_matches(',').trim().trim_matches('"');
+        arguments.push(aim::Argument::Expression(string(value)));
+    }
     // `processTabAndNav`: a component from `TabContentAndNavDestination` takes its children as
     // the argument of `create`, not as sibling nodes, and its attributes follow the call.
     let tab_and_nav = crate::build::stage::pre_define::in_tab_content_and_nav_destination(name);
