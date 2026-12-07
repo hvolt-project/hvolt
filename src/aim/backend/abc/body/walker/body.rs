@@ -140,10 +140,18 @@ impl<'a> Walker<'a> {
         if !self.is_generator {
             self.parameter_defaults()?;
         }
-        self.concurrent = block
+        // The `@Concurrent` fact arrives on the header (`DirectiveFlags.concurrent`); the
+        // reference injects the `"use concurrent"` prologue the mask took out of the source
+        // (`build/ets/sendable.rs` `inject_concurrent`), so emit it here when the flag is set
+        // and the body's own prologue does not already carry it.
+        let prologue_concurrent = block
             .directives
             .iter()
             .any(|directive| directive == "use concurrent");
+        if self.concurrent && !prologue_concurrent {
+            self.directives(&["use concurrent".to_string()])?;
+        }
+        self.concurrent = self.concurrent || prologue_concurrent;
         self.directives(&block.directives)?;
         // `Transformer::VisitInstanceProperty` (`parser/transformer/transformer.cpp:670-735`)
         // rewrites every initialised instance property into a `this.<key> = <value>` statement

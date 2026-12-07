@@ -1961,7 +1961,8 @@ pub(crate) fn flattened_sources<'a>(
                                     &function.params,
                                     function.is_async,
                                     function.is_generator,
-                                ),
+                                )
+                                .with_concurrent(function.directives.concurrent),
                                 Some(&function.params),
                                 None,
                                 &mut Enclosing::default(),
@@ -3227,7 +3228,8 @@ fn namespace_declaration_methods<'a>(
             push_source(
                 function.name.clone(),
                 function.body.as_ref(),
-                body::Header::new(&function.params, function.is_async, function.is_generator),
+                body::Header::new(&function.params, function.is_async, function.is_generator)
+                    .with_concurrent(function.directives.concurrent),
                 Some(&function.params),
                 None,
                 &mut Enclosing::default(),
@@ -3647,7 +3649,8 @@ fn declaration_methods<'a>(
             push_source(
                 function.name.clone(),
                 function.body.as_ref(),
-                body::Header::new(&function.params, function.is_async, function.is_generator),
+                body::Header::new(&function.params, function.is_async, function.is_generator)
+                    .with_concurrent(function.directives.concurrent),
                 Some(&function.params),
                 None,
                 &mut Enclosing::default(),

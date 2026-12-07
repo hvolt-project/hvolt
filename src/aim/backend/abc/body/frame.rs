@@ -80,6 +80,9 @@ pub(crate) struct Header {
     /// does not load a captured `this` yet, so such a body refuses as `this` instead of loading
     /// a frame register the arrow does not have.
     pub(in crate::aim::backend::abc::body) has_this: bool,
+    /// `@Concurrent` fact (`DirectiveFlags.concurrent`): the body carries the `"use concurrent"`
+    /// directive prologue and `callruntime.notifyconcurrentresult` before each return.
+    pub(crate) concurrent: bool,
 }
 
 impl core::fmt::Debug for Header {
@@ -148,7 +151,15 @@ impl Header {
             is_async: is_async && !is_generator,
             is_generator: is_generator && !is_async,
             has_this: true,
+            concurrent: false,
         }
+    }
+
+    /// Set the `@Concurrent` fact on a function header (the mask erased the decorator, the
+    /// `DirectiveFlags` carry the fact); the body emits the `"use concurrent"` prologue.
+    pub(crate) fn with_concurrent(mut self, concurrent: bool) -> Header {
+        self.concurrent = concurrent;
+        self
     }
 
     /// The header of a class constructor. `derived` is `ClassDefinition::Super() != nullptr`,
@@ -184,6 +195,7 @@ impl Header {
             is_async: false,
             is_generator: false,
             has_this: true,
+            concurrent: false,
         }
     }
 
@@ -227,6 +239,7 @@ impl Header {
             is_async: false,
             is_generator: false,
             has_this: true,
+            concurrent: false,
         }
     }
 
@@ -243,6 +256,7 @@ impl Header {
             is_async: false,
             is_generator: false,
             has_this: true,
+            concurrent: false,
         }
     }
 
@@ -262,6 +276,7 @@ impl Header {
             is_async: false,
             is_generator: false,
             has_this: true,
+            concurrent: false,
         }
     }
 
@@ -277,6 +292,7 @@ impl Header {
             is_async: false,
             is_generator: false,
             has_this: true,
+            concurrent: false,
         }
     }
 }

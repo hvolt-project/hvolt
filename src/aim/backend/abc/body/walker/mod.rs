@@ -410,7 +410,7 @@ impl<'a> Walker<'a> {
             try_blocks: Vec::new(),
             scopes: vec![Vec::new()],
             optional_label: None,
-            concurrent: false,
+            concurrent: header.concurrent,
             breaks: Vec::new(),
             continues: Vec::new(),
             items: Vec::new(),
