@@ -1587,7 +1587,7 @@ mod retire_verify {
         let jobs: usize = std::env::var("HVOLT_RETIRE_JOBS")
             .ok()
             .and_then(|value| value.parse().ok())
-            .unwrap_or(4)
+            .unwrap_or(2)
             .max(1);
         let abc_dir = out_root.join("abc");
         fs::create_dir_all(&abc_dir).expect("create abc dir");

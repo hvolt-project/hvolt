@@ -9,8 +9,8 @@
 set -uo pipefail
 
 # 这台机器是多人共享的 32 核：编译与测试线程都压到 3，避免把 CPU 打满。
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
-export RUST_TEST_THREADS="${RUST_TEST_THREADS:-3}"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Scratch lives inside the repository, never under /tmp: /tmp sits on the container overlay and
@@ -153,7 +153,7 @@ for dir in "$ORACLE_RUN_ROOT"/*/; do
 done
 # 并发上限固定 3：这台机器是多人共享的 32 核，默认按 nproc 会把 CPU 打满
 # （实测一分钟 load 冲到 14.95）。需要更多时显式给 VERIFY_JOBS。
-artifact_jobs="${VERIFY_JOBS:-3}"
+artifact_jobs="${VERIFY_JOBS:-2}"
 same=0
 different=0
 if [ "${#artifact_dirs[@]}" -gt 0 ]; then

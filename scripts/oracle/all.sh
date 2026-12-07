@@ -178,6 +178,6 @@ check_one() {
 export ROOT
 export -f check_one
 # 同 verify.sh：默认 3 并发，避免把共享机器的 CPU 打满。
-jobs="${ORACLE_JOBS:-3}"
+jobs="${ORACLE_JOBS:-2}"
 printf '%s\n' "${FIXTURES[@]}" | xargs -P "$jobs" -I{} bash -c 'check_one "$@"' _ {} || fail=1
 exit $fail

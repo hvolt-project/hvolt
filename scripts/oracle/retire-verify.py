@@ -53,7 +53,7 @@ import shutil
 import subprocess
 import sys
 
-CLOSING_TESTS_MD5 = "5365fbe95642770a0e4290d7c1bb55b8"
+CLOSING_TESTS_MD5 = "42b000ffc2bb495cf9d79a53558379c4"
 ENTRY_NAME = "retire-verify-entry.rs"
 
 CATEGORIES = (
@@ -199,7 +199,7 @@ def run_entry(repo, out, binary):
     env = dict(os.environ)
     env["HVOLT_RETIRE_OUT"] = str(out)
     env["HVOLT_BIN"] = str(binary)
-    env.setdefault("HVOLT_RETIRE_JOBS", "4")
+    env.setdefault("HVOLT_RETIRE_JOBS", "2")
     env["TMPDIR"] = str(out / "tmp")
     command = [
         "cargo",
