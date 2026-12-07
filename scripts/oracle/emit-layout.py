@@ -231,8 +231,12 @@ def emit_entry(src_root, out, mod, app_cfg, hsp_names):
 
     ets_out = mod_root / "src" / "main" / "ets"
     entry_file = src_root / mod["member"] / entry
-    (ets_out / "entryability").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(entry_file, ets_out / "entryability" / entry)
+    # hvolt's design is the flat source layout (PIPELINE §边界 1): the entry ability is
+    # staged at its own source-relative path, not under an `entryability/` directory, so the
+    # harvested reference record name matches the flat product (`…/ets/EntryAbility`).
+    entry_target = ets_out / entry
+    entry_target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(entry_file, entry_target)
     for route in mod["routes"]:
         target = ets_out / route
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -297,7 +301,7 @@ def emit_entry(src_root, out, mod, app_cfg, hsp_names):
         ]} if hsp_names else {}),
         "abilities": [{
             "name": entry[: -len(".ets")],
-            "srcEntry": f"./ets/entryability/{entry}",
+            "srcEntry": f"./ets/{entry}",
             "description": "$string:EntryAbility_desc",
             "icon": app_cfg.get("icon", "$media:layered_image"),
             "label": "$string:EntryAbility_label",
