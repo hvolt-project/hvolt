@@ -5069,16 +5069,13 @@ fn settle_package_imports_aim(
     rel: &std::path::Path,
 ) {
     let dir = rel.parent().unwrap_or_else(|| std::path::Path::new(""));
-    if let Some(plans) = crate::build::ets_transform::import_plans(
-        src,
-        Some(src),
-        &|_| None,
-        &|request, name| {
+    if let Some(plans) =
+        crate::build::ets_transform::import_plans(src, Some(src), &|_| None, &|request, name| {
             resolve_source(&package.source_root, dir, request)
                 .and_then(|target| std::fs::read_to_string(target).ok())
                 .is_some_and(|text| declares_as_type(&text, name))
-        },
-    ) {
+        })
+    {
         crate::aim::pass::assembly::settle_imports(file, &plans);
     }
     split_package_type_imports_aim(file, package, rel);
@@ -5116,9 +5113,9 @@ fn split_package_type_imports_aim(
             .specifiers
             .iter()
             .filter_map(|s| match s {
-                aim::ImportSpecifier::Named { imported, local, .. } => {
-                    Some((imported.clone(), local.clone()))
-                }
+                aim::ImportSpecifier::Named {
+                    imported, local, ..
+                } => Some((imported.clone(), local.clone())),
                 _ => None,
             })
             .collect();

@@ -54,7 +54,6 @@ pub(crate) fn is_simple_type(type_text: Option<&str>) -> bool {
         })
 }
 
-
 /// The ArkUI components known without reading the SDK's component table.
 ///
 /// A call to one of these takes a child block, so the child-block rewrite needs the name
@@ -278,5 +277,4 @@ mod tests {
         );
         assert_eq!(observed_class("Watch", true), "");
     }
-
 }

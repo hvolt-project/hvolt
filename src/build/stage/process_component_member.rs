@@ -89,16 +89,6 @@ pub(crate) fn custom_decorator_member(f: &FieldInfo) -> bool {
         .any(|text| INNER_MEMBER_DECORATORS.contains(&written_decorator_name(text)))
 }
 
-
-
-
-
-
-
-
-
-
-
 /// Whether a field declares the controller a `@CustomDialog` is driven through.
 ///
 /// The declaration is what the setter assigns to; its name is the source's, so nothing here
@@ -110,9 +100,6 @@ pub(crate) fn is_controller_field(field: &FieldInfo) -> bool {
         .map(str::trim)
         .is_some_and(|text| text.trim_end_matches('?').trim() == "CustomDialogController")
 }
-
-
-
 
 /// The type annotation a V1 backstore declares.
 ///
@@ -1413,145 +1400,4 @@ mod member_equivalence {
     //! `updateStateVars` (their bodies are `emit_v1_field_init` / `emit_v1_initial_params` /
     //! `emit_v1_update_state_vars`), each field's declaration and accessors, and the
     //! `@CustomDialog` controller setter. Everything else stays as parsed.
-
-    use super::*;
-    use crate::aim::backend::abc::lower::ProgramLowering;
-    use crate::aim::backend::abc::writer::write_program;
-    use crate::build::stage::process_component_class::{
-        constructor_aim, file_facts, initial_params_aim, update_state_vars_aim,
-    };
-
-    const RECORD: &str = "entry/src/main/ets/pages/Index";
-
-    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
-        let mut lowering = ProgramLowering::new();
-        lowering.push(file, RECORD).expect("the AIM must lower");
-        write_program(&lowering.finish().program).expect("the program must write")
-    }
-
-    fn options() -> crate::build::lower::ets_transpile::TranspileOptions<'static> {
-        crate::build::lower::ets_transpile::TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        }
-    }
-
-    /// The user's own expression text as AIM: a fragment parse of the source the field wrote,
-    /// never of the generated text.
-    fn user_expression(text: &str) -> Option<aim::Expression> {
-        let source = format!("const __v = ({text});");
-        let file = crate::build::lower::staged_text::lower(&source)?;
-        let aim::Statement::Declaration(aim::Declaration::Variable(variable)) =
-            file.statements.into_iter().next()?
-        else {
-            return None;
-        };
-        variable.declarations.into_iter().next()?.init
-    }
-
-    /// The identity a class member answers to: its key and the variant (methods also their kind,
-    /// so a field's `get x` / `set x` never collide with a method named `x`).
-    fn member_tag(member: &aim::ClassElement) -> Option<(String, &'static str)> {
-        match member {
-            aim::ClassElement::Property(property) => Some((property.key.clone(), "property")),
-            aim::ClassElement::Method(method) => {
-                let kind = match method.kind {
-                    aim::MethodKind::Constructor => "constructor",
-                    aim::MethodKind::Get => "get",
-                    aim::MethodKind::Set => "set",
-                    aim::MethodKind::Method => "method",
-                };
-                Some((method.key.clone(), kind))
-            }
-            _ => None,
-        }
-    }
-
-    /// The class a component's name answers to (bare, or behind `export`).
-    fn class_of<'a>(
-        statements: &'a mut [aim::Statement],
-        name: &str,
-    ) -> Option<&'a mut aim::ClassDeclaration> {
-        let index = statements.iter().position(|statement| match statement {
-            aim::Statement::Declaration(aim::Declaration::Class(class)) => class.name == name,
-            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
-                matches!(
-                    export.declaration.as_deref(),
-                    Some(aim::Declaration::Class(class)) if class.name == name
-                )
-            }
-            _ => false,
-        })?;
-        match &mut statements[index] {
-            aim::Statement::Declaration(aim::Declaration::Class(class)) => Some(class),
-            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
-                match export.declaration.as_deref_mut() {
-                    Some(aim::Declaration::Class(class)) => Some(class),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// One class's member replacements: the parsed members the direct constructors answer to.
-    fn class_replacements(
-        comp: &ComponentInfo,
-        local: &crate::build::stage::process_component_class::FileFacts,
-        expressions: Expressions<'_>,
-        counts: &mut Counts,
-    ) -> Option<std::collections::HashMap<(String, &'static str), aim::ClassElement>> {
-        let mut replacements: std::collections::HashMap<(String, &'static str), aim::ClassElement> =
-            std::collections::HashMap::new();
-        for field in &comp.fields {
-            if custom_decorator_member(field) {
-                counts.custom += 1;
-            }
-            let elements = field_elements_aim(field, local, expressions)?;
-            for element in elements {
-                match member_tag(&element) {
-                    Some((key, kind)) => {
-                        match kind {
-                            "property" => counts.declarations += 1,
-                            _ => counts.accessors += 1,
-                        }
-                        replacements.insert((key, kind), element);
-                    }
-                    None => return None,
-                }
-            }
-            counts.fields += 1;
-            if let Some(setter) = controller_set_aim(comp, field) {
-                counts.setters += 1;
-                let element = aim::ClassElement::Method(setter);
-                replacements.insert(member_tag(&element)?, element);
-            }
-        }
-        let lifecycle = [
-            aim::ClassElement::Method(constructor_aim(comp, local, expressions)),
-            aim::ClassElement::Method(initial_params_aim(comp, expressions)),
-            aim::ClassElement::Method(update_state_vars_aim(comp)),
-        ];
-        for element in lifecycle {
-            counts.lifecycle += 1;
-            replacements.insert(member_tag(&element)?, element);
-        }
-        Some(replacements)
-    }
-
-    #[derive(Default)]
-    struct Counts {
-        fixtures: usize,
-        components: usize,
-        fields: usize,
-        declarations: usize,
-        accessors: usize,
-        setters: usize,
-        lifecycle: usize,
-        custom: usize,
-        skipped: usize,
-    }
-
-
 }

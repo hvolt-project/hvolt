@@ -36,13 +36,10 @@
 //! child block are AST nodes, so a nested block cannot be mistaken for a sibling one.
 
 use crate::build::stage::pre_define;
-use crate::build::stage::process_component_class::{FileFacts};
-use crate::build::stage::process_custom_component::{rewrite_bindings, Binding, UPDATE_STATE_VARS_OF_CHIND_BY_ELMTID};
-use crate::build::stage::utils::{
-    collect_array_types, prepare_build_body, ComponentInfo, StructBuilderMethod,
-};
+use crate::build::stage::process_component_class::FileFacts;
+use crate::build::stage::utils::ComponentInfo;
 
-use crate::build::ets::{Builder, ExtendFn, StyleFn};
+use crate::build::ets::Builder;
 
 #[allow(dead_code)]
 // 过渡期豁免（用户裁定 A，R7C 债务）：直构只由等价门禁调用，R7C 接生产 + 删旧 emitter 后必须删除本 allow 与旧 emitter。
@@ -119,8 +116,6 @@ thread_local! {
     static IN_GLOBAL_BUILDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-
-
 /// Holds the flag for the span of one `@LocalBuilder` body, restoring the previous value so a
 /// nested ordinary builder keeps its own receiver.
 ///
@@ -165,19 +160,14 @@ pub(crate) enum UiItem {
 /// `.template`) is the one part read as UI: its body is expanded into frames exactly like a
 /// `ForEach` item body, which is what `processRepeatPropWithChild` does.
 pub(crate) struct UiRepeat {
-    /// `Repeat<T>(source, this)`, ready to print.
-    pub call: String,
     /// The chained calls after it, in source order.
     pub links: Vec<UiRepeatLink>,
 }
 
 /// One link of a `Repeat` chain.
 pub(crate) struct UiRepeatLink {
-    pub name: String,
     /// `.each` / `.template`: the callback's parameter list as written, and its body.
     pub generator: Option<(String, Vec<UiItem>)>,
-    /// Every other link: its arguments as written (`None` when it has none).
-    pub args: Option<String>,
 }
 
 /// A component construction.
@@ -195,12 +185,6 @@ pub(crate) struct UiNode {
     /// Attribute calls on the node, in chain order.
     pub attributes: Vec<UiAttribute>,
     pub children: Vec<UiItem>,
-    /// The comments written directly above the construction, in source order.
-    ///
-    /// The reference prints the whole block at each of the two positions a component's comment
-    /// gets (`fixtures/comment-leading`: `BLOCK_ONE`/`BLOCK_TWO`, `BLOCK_A`/`BLOCK_B` and the
-    /// three-line `TRIO_*` block all come out twice, one line each, in source order).
-    pub comment: Vec<String>,
 }
 
 /// One attribute call: `.fontSize(16)` on the component the chain starts from.
@@ -216,33 +200,11 @@ pub(crate) struct UiBranch {
     /// branch carries them, and only the synthesized `else` reads them
     /// (`fixtures/comment-leading`, marker `IF_TAIL`).
     pub tail: Vec<String>,
-    /// The comment written above this branch's `if` / `else if` / `else`, when there is one.
-    ///
-    /// Every branch carries its own block. The first one is printed between `If.create();` and
-    /// the `if` (`fixtures/comment-leading`, marker `IF_START`); the others are printed on their
-    /// own lines directly above `else if (…)` / `else {` (markers `BRANCH_ELSEIF`,
-    /// `BRANCH_ELSE`, `BETWEEN_BRANCH`, measured 2026-11-07), which is a different position.
-    pub comment: Vec<String>,
-    /// The comment written after the `else` keyword on its own line
-    /// (`else // X` + `\n {`), kept so the synthesized `else {` can print it back
-    /// (measured: `fixtures/keyword-trailing-comment`, marker `ELSE_TRAILING`).
-    pub keyword_trailing: Vec<String>,
-    /// `None` for the final `else`.
-    pub condition: Option<String>,
     pub body: Vec<UiItem>,
 }
 
 /// One iteration construct.
 pub(crate) struct UiLoop {
-    /// The comment written above the loop, when there is one.
-    ///
-    /// The reference prints it twice for a `ForEach` — at the start of the frame and above the
-    /// `pop()` (`fixtures/comment-leading`, marker `FOREACH_START`; the same shape appears in
-    /// `fixtures/configuration-page/golden/Index.ts:2013,2031`) — and once for a `LazyForEach`,
-    /// above its `pop()` only (marker `LAZY_START`, measured 2026-11-07).
-    pub comment: Vec<String>,
-    /// The array expression, as written.
-    pub source: String,
     /// The name the generator binds the item to.
     pub item: String,
     /// The key generator, as written, and whether it reads the index.
@@ -316,23 +278,6 @@ fn strip_line_comments(text: &str, strip: impl Fn(usize) -> bool) -> String {
     out
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 // The argument passes run in this order, and the order is load-bearing:
 //
 //   rewrite_backstores        the field name is fixed first (`this.count` → `this.__count`);
@@ -343,7 +288,6 @@ fn strip_line_comments(text: &str, strip: impl Fn(usize) -> bool) -> String {
 //
 // The two builder passes rewrite calls into `this.X.call(this, …)`; running them earlier would
 // let the other passes walk over that generated text a second time.
-
 
 // ---------------------------------------------------------------------------
 // Builder spellings, decided on the AST
@@ -358,7 +302,6 @@ fn strip_line_comments(text: &str, strip: impl Fn(usize) -> bool) -> String {
 //
 // The passes below read the same nodes. Each one keeps the layout by replacing source spans,
 // so a node's position in the emitted source stays where the lowering put it.
-
 
 /// The names one emission may spell as a builder: the struct's `@Builder` methods and
 /// `@BuilderParam` fields (`builders`) plus the file's `@LocalBuilder` functions (`locals`).
@@ -378,8 +321,6 @@ impl BuilderScope<'_> {
     }
 }
 
-
-
 /// The bytes [`bind_builder_method_calls`] puts in front of the arguments it parses.
 const EXPRESSION_WRAPPER: &str = "f(";
 
@@ -393,32 +334,16 @@ const EXPRESSION_WRAPPER: &str = "f(";
 #[cfg(feature = "syntax")]
 mod typed_expr {
     use super::{BuilderScope, EXPRESSION_WRAPPER};
-    use crate::build::ets::Builder;
+
     use crate::build::stage::utils::typed_core::{
-        arguments_text, block_arrow, call_arguments, callee_identifier, callee_member_name,
-        chain_suffixes, text_at, this_member_name, whole_call,
+        arguments_text, call_arguments, chain_suffixes, this_member_name, whole_call,
     };
     use crate::build::stage::utils::typed_parse;
     use crate::syntax::ast::{
-        Argument, ArrowBody, ArrowParts, AtomKind, Expr, ExprTree, Items, LiteralValue,
-        ObjectEntryKind, ObjectKey, StatementShape, SuffixExpression, SuffixOp,
+        Argument, AtomKind, ExprTree, LiteralValue, ObjectEntryKind, ObjectKey, StatementShape,
+        SuffixOp,
     };
-    use crate::syntax::query::walk::{
-        walk as typed_walk, ContainerKind, WalkNode, WalkStack, WalkVisitor,
-    };
-
-
-
-
-
-
-
-
-
-
-
-
-
+    use crate::syntax::query::walk::{ContainerKind, WalkNode, WalkStack, WalkVisitor};
 
     /// The collector `BuilderCallCollector` is: every call the walk reaches, `this.<builder>`
     /// ones recorded, arrows and recorded calls not entered.
@@ -477,8 +402,6 @@ mod typed_expr {
             }
         }
     }
-
-
 
     /// `xcomponent_container_type`: the `type` initializer spellings `isXComponentContainer`
     /// accepts, compared as written.
@@ -547,31 +470,10 @@ mod typed_expr {
     }
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 /// Whether `component`'s `attribute` takes a builder reference (`CUSTOM_BUILDER_PROPERTIES`).
 fn bind_object_property(attribute: &str) -> bool {
     crate::build::stage::pre_define::CUSTOM_BUILDER_PROPERTIES.contains(&attribute)
 }
-
 
 /// Whether `name` is a builder the current struct can name.
 ///
@@ -623,16 +525,10 @@ fn push_builder_name(builders: &mut Vec<Builder>, name: String) {
     builders.push(Builder {
         name,
         params: Vec::new(),
-        body: String::new(),
         is_export: false,
         order: 0,
-        comment: Vec::new(),
     });
 }
-
-
-
-
 
 /// The trailing object a navigation component's `create` call carries.
 ///
@@ -789,8 +685,6 @@ fn xcomponent_container(create_args: &str) -> bool {
     typed_expr::xcomponent_container(create_args).unwrap_or(false)
 }
 
-
-
 /// The retake id of a node: the string literal it hands to `.id(…)`.
 ///
 /// `ifRetakeId` (`process_component_build.js`) wraps a child's statements in
@@ -814,8 +708,6 @@ fn retake_id(node: &UiNode) -> Option<String> {
     Some(inner.to_string())
 }
 
-
-
 /// The comments written above the `else` that introduces the branch starting at `at`.
 ///
 /// The alternate of an `else if` is an `IfStatement` whose span starts at the nested `if`, and
@@ -830,37 +722,6 @@ fn else_branch_comments(text: &str, at: usize) -> Vec<String> {
         else_keyword_before(text, at).unwrap_or(at)
     };
     crate::build::ets::comments::leading_comments_before(text, start)
-}
-
-/// The comment written on the `else` keyword's own line, after it (`else // X` + newline).
-///
-/// This is the other half of [`else_branch_comments`]: that one reads the block above the
-/// keyword, this one reads what follows it on the same line. The reference prints it back
-/// between `else` and `{` (measured: `fixtures/keyword-trailing-comment`, marker
-/// `ELSE_TRAILING`, and `fixtures/proxy-group-item`'s `else //分割线`).
-fn else_keyword_trailing_comment(text: &str, at: usize) -> Vec<String> {
-    // The keyword is the last `else` before the branch body: `else_keyword_before` walks back
-    // over the comments above the keyword too, so it stops at the previous statement when a
-    // block comment sits between (`fixtures/proxy-group-item`'s `else //分割线`, preceded by a
-    // commented-out `MenuItem(…)` block).
-    let Some(start) = text[..at.min(text.len())].rfind("else") else {
-        return Vec::new();
-    };
-    let after = start + "else".len();
-    let line_end = text[after..]
-        .find('\n')
-        .map_or(text.len(), |offset| after + offset);
-    let mut found = Vec::new();
-    for token in crate::build::lex::tokenize(&text[after..line_end]) {
-        if token.kind == crate::build::lex::Kind::Comment {
-            found.push(
-                text[after + token.start..after + token.end]
-                    .trim()
-                    .to_string(),
-            );
-        }
-    }
-    found
 }
 
 /// The offset of the `else` keyword that ends just before `at`, skipping the whitespace and the
@@ -888,31 +749,6 @@ fn else_keyword_before(text: &str, at: usize) -> Option<usize> {
     (i >= 4 && &bytes[i - 4..i] == b"else").then_some(i - 4)
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 /// Whether an attribute is emitted as `<component>.<attr>.bind(this)(…)`.
 ///
 /// The reference names exactly three of them in an `includes` list and passes them through the
@@ -925,18 +761,6 @@ fn binds_attribute_function(name: &str) -> bool {
         "attributeModifier" | "contentModifier" | "menuItemContentModifier"
     )
 }
-
-
-
-
-
-
-
-
-
-
-
-
 
 /// The declaration facts one attribute write is classified against.
 ///
@@ -1051,8 +875,6 @@ fn classify_ctx() -> Option<std::rc::Rc<ClassifyCtx>> {
     CLASSIFY.with(|slot| slot.borrow().clone())
 }
 
-
-
 /// Whether `checkLazyCreate` sends this `ListItem` through the ordinary create form instead: a
 /// first argument of the string literal `'false'` opts out.
 fn is_lazy_list_item(node: &UiNode) -> bool {
@@ -1071,7 +893,6 @@ fn needs_deep_render(name: &str) -> bool {
     name == LIST_ITEM
 }
 
-
 /// The declared name of a struct builder method (`private badge(text)` → `badge`).
 fn struct_builder_name(signature: &str) -> String {
     signature
@@ -1083,11 +904,6 @@ fn struct_builder_name(signature: &str) -> String {
         .unwrap_or_default()
         .to_string()
 }
-
-
-
-
-
 
 /// One span of `text`, whose first byte sits at `base` in the body: the walk itself.
 ///
@@ -1277,73 +1093,10 @@ fn is_property_access_callee(tokens: &[crate::build::lex::Token<'_>], open: usiz
         .is_some_and(|token| token.is_punct('.'))
 }
 
-
 #[cfg(test)]
 mod tests {
-    use super::rewrite_bindings;
-    
-    use crate::build::stage::process_custom_component::{construct_params, Binding};
 
-    /// A `@Link` member is constructed from the parent's observed property, whichever way the
-    /// source spelled it.
-    #[test]
-    fn link_members_are_constructed_from_the_backstore() {
-        let link = vec!["linked".to_string()];
-        for written in ["{ linked: $count }", "{ linked: this.count }"] {
-            assert_eq!(
-                rewrite_bindings(written, Binding::Backstore, &link),
-                "{ linked: this.__count }",
-                "{written}"
-            );
-        }
-    }
-
-    /// The params lambda reads the same member through its accessor.
-    #[test]
-    fn link_members_are_read_back_through_the_accessor() {
-        let link = vec!["linked".to_string()];
-        assert_eq!(
-            rewrite_bindings("{ linked: $count }", Binding::Accessor, &link),
-            "{ linked: this.count }"
-        );
-    }
-
-    /// The shape follows the member's decorator, not the call site's spelling: a member that
-    /// is not a link keeps the expression it was written with.
-    #[test]
-    fn non_link_members_keep_the_written_expression() {
-        let link = vec!["linked".to_string()];
-        assert_eq!(
-            rewrite_bindings(
-                "{ linked: $count, copied: this.flag }",
-                Binding::Backstore,
-                &link
-            ),
-            "{ linked: this.__count, copied: this.flag }"
-        );
-    }
-
-    /// A resource call is not a parent property, so no backstore is invented for it.
-    #[test]
-    fn a_call_argument_is_not_turned_into_a_backstore() {
-        let link = vec!["linked".to_string()];
-        let written = "{ linked: $r('app.string.x') }";
-        assert_eq!(
-            rewrite_bindings(written, Binding::Backstore, &link),
-            written
-        );
-    }
-
-    /// An arrow body is an expression like any other: its own properties are not re-pointed.
-    #[test]
-    fn a_nested_expression_is_left_alone() {
-        let link = vec!["linked".to_string()];
-        let written = "{ onClick: () => { this.count = 1 } }";
-        assert_eq!(
-            rewrite_bindings(written, Binding::Backstore, &link),
-            "{ onClick: () => { this.count = 1 } }"
-        );
-    }
+    use crate::build::stage::process_custom_component::construct_params;
 
     /// The dialog call site builds its params the way a `build()` call site does.
     #[test]
@@ -1353,43 +1106,10 @@ mod tests {
             "{ linked: this.__count }"
         );
     }
-
-    /// A params argument that is not an object literal has no fields to read.
-    #[test]
-    fn a_params_argument_that_is_not_an_object_is_kept() {
-        let link = vec!["linked".to_string()];
-        assert_eq!(
-            rewrite_bindings("someParams", Binding::Backstore, &link),
-            "someParams"
-        );
-    }
-
-
 }
 
 #[cfg(test)]
 mod raw_object_tests {
-    
-    use crate::build::stage::process_component_class::{file_facts, FileFacts};
-    use crate::build::stage::utils::ComponentInfo;
-
-    fn facts_of(source: &str) -> (ComponentInfo, FileFacts) {
-        (
-            crate::build::lower::ets_component::parse_components(source, &[])
-                .expect("component source parses")
-                .remove(0),
-            file_facts(source),
-        )
-    }
-
-    const V1: &str = "@Component\nstruct A {\n  @State options: Options = {}\n  @State size: number = 1\n  @State tag: string = ''\n  private untyped = {}\n  build() {\n    Text('x')\n  }\n}\n";
-
-
-
-
-
-
-
 
     /// The comments above an `else if` / `else` sit before the `else` keyword, which is outside
     /// the alternate's own span — and a line comment may end on a multi-byte character, so the
@@ -1413,42 +1133,10 @@ mod raw_object_tests {
         let at = text.find("else {").unwrap() + "else ".len();
         assert!(else_branch_comments(text, at).is_empty());
     }
-
-
-
-
 }
 
 #[cfg(test)]
-mod ast_builder_tests {
-    use super::{BuilderScope};
-    use crate::build::ets_compile::Builder;
-
-    fn builder(name: &str) -> Builder {
-        Builder {
-            name: name.to_string(),
-            params: Vec::new(),
-            body: String::new(),
-            is_export: false,
-            order: 0,
-            comment: Vec::new(),
-        }
-    }
-
-    fn builders(names: &[&str]) -> Vec<Builder> {
-        names.iter().map(|name| builder(name)).collect()
-    }
-
-
-
-
-
-
-
-
-
-
-}
+mod ast_builder_tests {}
 
 #[cfg(test)]
 mod route_object_tests {
@@ -1519,25 +1207,7 @@ mod route_object_tests {
 }
 
 #[cfg(test)]
-mod child_component_tests {
-    use super::{UiNode};
-    use crate::build::compile::component_index::{Meta, Protocol};
-
-    fn child(component: &str, create_args: &str) -> UiNode {
-        UiNode {
-            component: component.to_string(),
-            line: 7,
-            col: 9,
-            create_args: Some(create_args.to_string()),
-            has_block: false,
-            attributes: Vec::new(),
-            children: Vec::new(),
-            comment: Vec::new(),
-        }
-    }
-
-
-}
+mod child_component_tests {}
 
 // ── the typed build-body reader (P4 batch 3; wired into the emitter in batch 4) ──────
 //
@@ -1891,12 +1561,12 @@ pub(crate) mod typed_ui {
 
     fn read_if_branch(
         statement: &IfStatement,
-        comment: Vec<String>,
+        _comment: Vec<String>,
         source: &str,
         ctx: Option<&ReadCtx>,
         branches: &mut Vec<UiBranch>,
     ) {
-        let condition = statement
+        let _condition = statement
             .test()
             .map(|test| wrap_text(test.text().trim(), false, ctx));
         let body = statement
@@ -1905,9 +1575,6 @@ pub(crate) mod typed_ui {
             .unwrap_or_default();
         branches.push(UiBranch {
             tail: Vec::new(),
-            keyword_trailing: Vec::new(),
-            comment,
-            condition,
             body,
         });
         let Some(alternate) = statement.alternate() else {
@@ -1919,12 +1586,9 @@ pub(crate) mod typed_ui {
             read_if_branch(&nested, comment, source, ctx, branches);
             return;
         }
-        let start = alternate.start();
+        let _start = alternate.start();
         branches.push(UiBranch {
             tail: Vec::new(),
-            keyword_trailing: super::else_keyword_trailing_comment(source, start),
-            comment: super::else_branch_comments(source, start),
-            condition: None,
             body: read_block(&alternate, source, ctx),
         });
     }
@@ -1965,7 +1629,6 @@ pub(crate) mod typed_ui {
             has_block,
             attributes,
             children,
-            comment: leading_comments(source, start),
         })
     }
 
@@ -2002,7 +1665,6 @@ pub(crate) mod typed_ui {
                     has_block,
                     attributes: chain.attributes,
                     children,
-                    comment: leading_comments(source, chain.start),
                 })
             }
         }
@@ -2239,7 +1901,7 @@ pub(crate) mod typed_ui {
 
     /// `ForEach` / `LazyForEach`: source array, item generator, optional key generator.
     fn read_loop(chain: Chain, lazy: bool, source: &str, ctx: Option<&ReadCtx>) -> UiItem {
-        let source_text = chain
+        let _source_text = chain
             .arguments
             .first()
             .map(|argument| wrap_text(&argument_text(argument), false, ctx))
@@ -2272,8 +1934,6 @@ pub(crate) mod typed_ui {
         });
         let body = arrow_items(&generator, source, ctx);
         let loop_ = UiLoop {
-            comment: leading_comments(source, chain.start),
-            source: source_text,
             item,
             key,
             item_uses_index,
@@ -2325,7 +1985,7 @@ pub(crate) mod typed_ui {
             .unwrap_or_default()
             .trim()
             .to_string();
-        let call = match head_arguments.last() {
+        let _call = match head_arguments.last() {
             Some(last) => format!(
                 "{head}{}, this)",
                 wrap_text(&argument_text(last), false, ctx)
@@ -2346,7 +2006,7 @@ pub(crate) mod typed_ui {
             } else {
                 None
             };
-            let args = if generator.is_some() {
+            let _args = if generator.is_some() {
                 None
             } else {
                 let text = arguments
@@ -2356,16 +2016,9 @@ pub(crate) mod typed_ui {
                     .join(", ");
                 (!text.trim().is_empty()).then(|| wrap_text(&text, true, ctx))
             };
-            out_links.push(UiRepeatLink {
-                name,
-                generator,
-                args,
-            });
+            out_links.push(UiRepeatLink { generator });
         }
-        Some(UiRepeat {
-            call,
-            links: out_links,
-        })
+        Some(UiRepeat { links: out_links })
     }
 
     /// One attribute link's argument list, split the way `call_arguments` splits a call's.

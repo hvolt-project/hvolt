@@ -4,8 +4,7 @@
 // (`process_component_class.js:48`) returns `createClassDeclaration(modifiers, name,
 // typeParameters, updateHeritageClauses(node, errors), members)`: the heritage cla
 
-
-use crate::build::stage::utils::{ComponentInfo, Protocol};
+use crate::build::stage::utils::ComponentInfo;
 
 /// What one source file says that every class of it needs, read once from its tokens.
 ///
@@ -75,12 +74,6 @@ pub(crate) struct FileFacts {
     pub(crate) object_members:
         std::collections::BTreeMap<usize, std::collections::BTreeSet<String>>,
 }
-
-
-
-
-
-
 
 /// Whether a declared type is one the reference's `getDeclarationType`
 /// (`process_component_member.js`) calls simple.
@@ -365,7 +358,6 @@ fn is_basic_type_text(part: &str, facts: &FileFacts, depth: usize) -> bool {
         || decl_is_simple(part, facts, depth)
 }
 
-
 /// Read the file's `@LocalBuilder` declarations from its tokens.
 ///
 /// The scan is token-level because the same characters inside a comment or a string are not a
@@ -494,10 +486,6 @@ pub(crate) fn file_facts(source: &str) -> FileFacts {
         object_members: std::collections::BTreeMap::new(),
     }
 }
-
-
-
-
 
 /// `@Component({ freezeWhenInactive: … })` on the struct named `name`: the initializer the
 /// reference passes to `super["initAllowComponentFreeze"](…)`.
@@ -785,278 +773,6 @@ fn mem_opt_value(source: &str, arguments: &[crate::build::lex::Token<'_>]) -> Op
         index += 1;
     }
     None
-}
-
-
-
-
-
-
-
-
-
-
-#[cfg(test)]
-mod tests {
-    use super::{file_facts, freeze_when_inactive_option, is_simple_type_text, reuse_mem_opt_option};
-
-    /// The file-level flag and the declared names come from the decorator, whatever modifier
-    /// the declaration carries (`process_component_class.js` `isBuilderOrLocalBuilder`).
-    #[test]
-    fn a_local_builder_declaration_names_its_method() {
-        let source = "@ComponentV2\nstruct X {\n  @LocalBuilder\n  private title(g: string) {\n    Text(g)\n  }\n}\n";
-        let local = file_facts(source);
-        assert!(local.present);
-        assert!(local.names.contains("title"), "{:?}", local.names);
-    }
-
-    /// `@Builder` is the other decorator: it keeps the `parent = null` method form, so it must
-    /// not turn the file flag on (`validate_ui_syntax.js` `setLocalBuilderInFile` compares the
-    /// decorator name, not a substring).
-    #[test]
-    fn a_plain_builder_is_not_a_local_builder() {
-        let source =
-            "@Component\nstruct X {\n  @Builder\n  badge(t: string) {\n    Text(t)\n  }\n}\n";
-        let local = file_facts(source);
-        assert!(!local.present);
-        assert!(local.names.is_empty());
-    }
-
-    /// The same characters in a comment or a string are not a declaration.
-    #[test]
-    fn a_comment_or_string_is_not_a_declaration() {
-        let source = "// @LocalBuilder\nconst s = \"@LocalBuilder\\n  ghost()\";\n";
-        let local = file_facts(source);
-        assert!(!local.present);
-        assert!(local.names.is_empty());
-    }
-
-    /// `@ReusableV2` names a struct, in either decorator order; the flag drives the one
-    /// per-file reflect helper (`process_ui_syntax.js` `hasReusableV2`).
-    #[test]
-    fn a_reusable_v2_struct_sets_the_file_flag() {
-        assert!(file_facts("@ComponentV2\n@ReusableV2\nstruct X {}\n").has_reusable_v2);
-        assert!(file_facts("@ReusableV2\n@ComponentV2\nstruct X {}\n").has_reusable_v2);
-        assert!(!file_facts("@ComponentV2\nstruct X {}\n").has_reusable_v2);
-    }
-
-    /// The decorator only counts on a struct: the same characters in a comment, a string or on
-    /// a class are not a declaration.
-    #[test]
-    fn a_reusable_v2_decorator_elsewhere_is_not_a_struct() {
-        assert!(!file_facts("// @ReusableV2\nstruct X {}\n").has_reusable_v2);
-        assert!(!file_facts("const s = \"@ReusableV2 struct X\";\n").has_reusable_v2);
-        assert!(!file_facts("@ReusableV2\nclass X {}\n").has_reusable_v2);
-    }
-
-    /// A field whose declared type is a local alias is judged by the alias body, not by the
-    /// name (`fixtures/observed-property-kind`, measured 2026-11-07): a string-literal union, a
-    /// `boolean` (the checker's `true | false` union) and an enum are simple; a stand-alone
-    /// `number`/`string` reached through the alias is not.
-    #[test]
-    fn an_alias_is_judged_by_its_body() {
-        let source = "type L = 'a' | 'b'\ntype B = boolean\ntype E = LocalKind\ntype N = number\ntype S = string\ntype T = string | number\nenum LocalKind {\n  A = 1\n}\n";
-        let facts = file_facts(source);
-        assert!(
-            is_simple_type_text(Some("L"), &facts),
-            "string-literal union alias"
-        );
-        assert!(is_simple_type_text(Some("B"), &facts), "boolean alias");
-        assert!(is_simple_type_text(Some("E"), &facts), "enum alias");
-        assert!(
-            is_simple_type_text(Some("T"), &facts),
-            "primitive union alias"
-        );
-        assert!(!is_simple_type_text(Some("N"), &facts), "number alias");
-        assert!(!is_simple_type_text(Some("S"), &facts), "string alias");
-    }
-
-    /// An alias body that is not a union, a `boolean` or an enum names an object.
-    #[test]
-    fn an_object_alias_is_not_simple() {
-        let source = "class C {}\ntype O = C\ntype A = C[]\n";
-        let facts = file_facts(source);
-        assert!(!is_simple_type_text(Some("O"), &facts));
-        assert!(!is_simple_type_text(Some("A"), &facts));
-    }
-
-    /// A type name the file does not declare is read from the project table, and a name the
-    /// file does declare wins over it (`fixtures/observed-property-kind-import`).
-    #[test]
-    fn the_project_table_answers_for_imported_names() {
-        let table = super::collect_type_declarations(&[
-            "export enum Kind {\n  A = 1\n}\nexport type Alias = 'x' | 'y';\nexport type Num = number;\nexport class Obj {}\nexport interface Shape {\n  a: string\n}\n".to_string(),
-        ]);
-        super::set_project_types(&table);
-        let facts = file_facts("struct X {}\n");
-        assert!(
-            super::is_simple_type_text(Some("Kind"), &facts),
-            "imported enum"
-        );
-        assert!(
-            super::is_simple_type_text(Some("Alias"), &facts),
-            "imported alias union"
-        );
-        assert!(
-            super::is_simple_type_text(Some("Alias | undefined"), &facts),
-            "nullable imported alias"
-        );
-        assert!(
-            !super::is_simple_type_text(Some("Num"), &facts),
-            "imported number alias"
-        );
-        assert!(
-            !super::is_simple_type_text(Some("Obj"), &facts),
-            "imported class"
-        );
-        assert!(
-            !super::is_simple_type_text(Some("Shape"), &facts),
-            "imported interface"
-        );
-        // 文件自己声明的名字优先：同名类是对象，即使项目表里是 enum。
-        let local = file_facts("class Kind {}\nstruct X {}\n");
-        assert!(
-            !super::is_simple_type_text(Some("Kind"), &local),
-            "local class wins"
-        );
-        super::set_project_types(&[]);
-    }
-
-    /// 同名但声明不同时整条丢：用点处无法判断指哪一个。
-    #[test]
-    fn a_name_declared_twice_is_dropped() {
-        let table = super::collect_type_declarations(&[
-            "export enum Dup {\n  A = 1\n}\n".to_string(),
-            "export type Dup = 'x' | 'y';\n".to_string(),
-        ]);
-        assert!(table.is_empty(), "{table:?}");
-        let same = super::collect_type_declarations(&[
-            "export type Same = 'x' | 'y';\n".to_string(),
-            "export type Same = 'x' | 'y';\n".to_string(),
-        ]);
-        assert_eq!(same.len(), 1, "同一个声明出现两次不算冲突");
-    }
-
-
-    /// A union of primitives is simple while a union with `undefined` is not: `getDeclarationType`
-    /// drops the nullable members first and then judges the survivors, so `string | number` keeps
-    /// two primitive members (`isBasicType`) and `number | undefined` is left with one type node
-    /// that carries no `EnumLike` flag (measured 2026-11-07, `fixtures/state-type-shapes`).
-    #[test]
-    fn a_union_of_primitives_is_simple_and_a_nullable_one_is_not() {
-        let facts = file_facts("enum Kind { A }\n");
-        assert!(is_simple_type_text(Some("string | number"), &facts));
-        assert!(!is_simple_type_text(Some("number | undefined"), &facts));
-    }
-
-    /// A stand-alone literal type is not one of `simpleTypes` and the checker path rejects it;
-    /// the same literals in a union are simple because each member is a basic type.
-    #[test]
-    fn a_bare_literal_type_is_not_simple_but_a_literal_union_is() {
-        let facts = file_facts("");
-        assert!(!is_simple_type_text(Some("'a'"), &facts));
-        assert!(is_simple_type_text(Some("'a' | 'b'"), &facts));
-    }
-
-    /// One survivor after dropping `undefined` is read as a stand-alone type node: an enum is
-    /// simple, a class is not.
-    #[test]
-    fn a_nullable_enum_is_simple_and_a_nullable_class_is_not() {
-        let facts = file_facts("enum Kind { A }\n");
-        assert!(is_simple_type_text(Some("Kind | undefined"), &facts));
-        assert!(is_simple_type_text(Some("Kind"), &facts));
-        assert!(!is_simple_type_text(Some("Model | undefined"), &facts));
-    }
-
-    /// The guard belongs to the struct that declares the option: a plain `@Component` sharing the
-    /// file with a frozen child has no option object, or one without the property.
-    #[test]
-    fn only_the_declaring_struct_has_the_freeze_option() {
-        let source = "@Entry\n@Component\nstruct Parent {}\n\n@Component({ freezeWhenInactive: true })\nstruct Child {}\n";
-        assert_eq!(
-            freeze_when_inactive_option(source, "Child").as_deref(),
-            Some("true")
-        );
-        assert_eq!(freeze_when_inactive_option(source, "Parent"), None);
-    }
-
-    /// `@Reusable({ memoryOptimizationStrategy: … })` is read off the struct's own decorator run,
-    /// and what the constructor hands to the base class is the initializer as written.
-    #[test]
-    fn the_reuse_memory_strategy_is_passed_through_as_written() {
-        let source = "@Component\nstruct Plain {}\n\n@Reusable({ memoryOptimizationStrategy: ReusableMemOptStrategy.DEFAULT })\n@Component\nstruct Reused {}\n";
-        assert_eq!(
-            reuse_mem_opt_option(source, "Reused").as_deref(),
-            Some("ReusableMemOptStrategy.DEFAULT")
-        );
-        assert_eq!(reuse_mem_opt_option(source, "Plain"), None);
-        // `@Reusable` on its own names no strategy.
-        assert_eq!(
-            reuse_mem_opt_option("@Reusable\n@Component\nstruct Bare {}\n", "Bare"),
-            None
-        );
-    }
-
-    /// The reference asks every decorator of the struct (`getAllDecorators`), so the property is
-    /// found wherever it sits in the run, and a quoted key carries the same text it compares.
-    #[test]
-    fn the_reuse_memory_strategy_is_found_anywhere_in_the_decorator_run() {
-        let source =
-            "@Reusable({ memoryOptimizationStrategy: strategy })\n@Component\nstruct First {}\n";
-        assert_eq!(
-            reuse_mem_opt_option(source, "First").as_deref(),
-            Some("strategy")
-        );
-        let quoted = "@Reusable({ \"memoryOptimizationStrategy\": ReusableMemOptStrategy.HIGH })\n@Component\nstruct Quoted {}\n";
-        assert_eq!(
-            reuse_mem_opt_option(quoted, "Quoted").as_deref(),
-            Some("ReusableMemOptStrategy.HIGH")
-        );
-    }
-
-    /// The value is the property's own initializer — the reference passes that node through — and
-    /// the property is found wherever it sits in the object, quoted key included.
-    #[test]
-    fn the_freeze_option_keeps_the_initializer_as_written() {
-        let source = "@Component({ freezeWhenInactive: flag })\nstruct A {}\n";
-        assert_eq!(
-            freeze_when_inactive_option(source, "A").as_deref(),
-            Some("flag")
-        );
-        let source = "@Component({ freezeWhenInactive: false })\nstruct B {}\n";
-        assert_eq!(
-            freeze_when_inactive_option(source, "B").as_deref(),
-            Some("false")
-        );
-        let source = "@Component({ reusePool: ReusePool.PER_INSTANCE, freezeWhenInactive: a ? b : c })\nstruct C {}\n";
-        assert_eq!(
-            freeze_when_inactive_option(source, "C").as_deref(),
-            Some("a ? b : c")
-        );
-        let source = "@Component({ 'freezeWhenInactive': true })\nstruct D {}\n";
-        assert_eq!(
-            freeze_when_inactive_option(source, "D").as_deref(),
-            Some("true")
-        );
-    }
-
-    /// `@Component` spelled ahead of `export`, and the shorthands that carry no assignment: the
-    /// reference reads a property assignment only, so a shorthand and a bare variable argument
-    /// both emit nothing.
-    #[test]
-    fn a_bare_decorator_argument_or_a_shorthand_has_no_option() {
-        let source = "@Entry @Component({ freezeWhenInactive: true }) export struct E {}\n";
-        assert_eq!(
-            freeze_when_inactive_option(source, "E").as_deref(),
-            Some("true")
-        );
-        let source = "const freezeWhenInactive = true;\n@Component(options)\nstruct F {}\n";
-        assert_eq!(freeze_when_inactive_option(source, "F"), None);
-        // `@ComponentV2` never emits the guard: the reference builds it in the V1 class body
-        // only, so its options are not read here even when they name the property.
-        let source = "@ComponentV2({ freezeWhenInactive: true })\nstruct G {}\n";
-        assert_eq!(freeze_when_inactive_option(source, "G"), None);
-    }
 }
 
 // ============================================================================
@@ -1864,4 +1580,268 @@ pub(crate) fn params_interface_aim(comp: &ComponentInfo) -> aim::Statement {
         name: format!("{}_Params", comp.name),
         span: aim_span(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        file_facts, freeze_when_inactive_option, is_simple_type_text, reuse_mem_opt_option,
+    };
+
+    /// The file-level flag and the declared names come from the decorator, whatever modifier
+    /// the declaration carries (`process_component_class.js` `isBuilderOrLocalBuilder`).
+    #[test]
+    fn a_local_builder_declaration_names_its_method() {
+        let source = "@ComponentV2\nstruct X {\n  @LocalBuilder\n  private title(g: string) {\n    Text(g)\n  }\n}\n";
+        let local = file_facts(source);
+        assert!(local.present);
+        assert!(local.names.contains("title"), "{:?}", local.names);
+    }
+
+    /// `@Builder` is the other decorator: it keeps the `parent = null` method form, so it must
+    /// not turn the file flag on (`validate_ui_syntax.js` `setLocalBuilderInFile` compares the
+    /// decorator name, not a substring).
+    #[test]
+    fn a_plain_builder_is_not_a_local_builder() {
+        let source =
+            "@Component\nstruct X {\n  @Builder\n  badge(t: string) {\n    Text(t)\n  }\n}\n";
+        let local = file_facts(source);
+        assert!(!local.present);
+        assert!(local.names.is_empty());
+    }
+
+    /// The same characters in a comment or a string are not a declaration.
+    #[test]
+    fn a_comment_or_string_is_not_a_declaration() {
+        let source = "// @LocalBuilder\nconst s = \"@LocalBuilder\\n  ghost()\";\n";
+        let local = file_facts(source);
+        assert!(!local.present);
+        assert!(local.names.is_empty());
+    }
+
+    /// `@ReusableV2` names a struct, in either decorator order; the flag drives the one
+    /// per-file reflect helper (`process_ui_syntax.js` `hasReusableV2`).
+    #[test]
+    fn a_reusable_v2_struct_sets_the_file_flag() {
+        assert!(file_facts("@ComponentV2\n@ReusableV2\nstruct X {}\n").has_reusable_v2);
+        assert!(file_facts("@ReusableV2\n@ComponentV2\nstruct X {}\n").has_reusable_v2);
+        assert!(!file_facts("@ComponentV2\nstruct X {}\n").has_reusable_v2);
+    }
+
+    /// The decorator only counts on a struct: the same characters in a comment, a string or on
+    /// a class are not a declaration.
+    #[test]
+    fn a_reusable_v2_decorator_elsewhere_is_not_a_struct() {
+        assert!(!file_facts("// @ReusableV2\nstruct X {}\n").has_reusable_v2);
+        assert!(!file_facts("const s = \"@ReusableV2 struct X\";\n").has_reusable_v2);
+        assert!(!file_facts("@ReusableV2\nclass X {}\n").has_reusable_v2);
+    }
+
+    /// A field whose declared type is a local alias is judged by the alias body, not by the
+    /// name (`fixtures/observed-property-kind`, measured 2026-11-07): a string-literal union, a
+    /// `boolean` (the checker's `true | false` union) and an enum are simple; a stand-alone
+    /// `number`/`string` reached through the alias is not.
+    #[test]
+    fn an_alias_is_judged_by_its_body() {
+        let source = "type L = 'a' | 'b'\ntype B = boolean\ntype E = LocalKind\ntype N = number\ntype S = string\ntype T = string | number\nenum LocalKind {\n  A = 1\n}\n";
+        let facts = file_facts(source);
+        assert!(
+            is_simple_type_text(Some("L"), &facts),
+            "string-literal union alias"
+        );
+        assert!(is_simple_type_text(Some("B"), &facts), "boolean alias");
+        assert!(is_simple_type_text(Some("E"), &facts), "enum alias");
+        assert!(
+            is_simple_type_text(Some("T"), &facts),
+            "primitive union alias"
+        );
+        assert!(!is_simple_type_text(Some("N"), &facts), "number alias");
+        assert!(!is_simple_type_text(Some("S"), &facts), "string alias");
+    }
+
+    /// An alias body that is not a union, a `boolean` or an enum names an object.
+    #[test]
+    fn an_object_alias_is_not_simple() {
+        let source = "class C {}\ntype O = C\ntype A = C[]\n";
+        let facts = file_facts(source);
+        assert!(!is_simple_type_text(Some("O"), &facts));
+        assert!(!is_simple_type_text(Some("A"), &facts));
+    }
+
+    /// A type name the file does not declare is read from the project table, and a name the
+    /// file does declare wins over it (`fixtures/observed-property-kind-import`).
+    #[test]
+    fn the_project_table_answers_for_imported_names() {
+        let table = super::collect_type_declarations(&[
+            "export enum Kind {\n  A = 1\n}\nexport type Alias = 'x' | 'y';\nexport type Num = number;\nexport class Obj {}\nexport interface Shape {\n  a: string\n}\n".to_string(),
+        ]);
+        super::set_project_types(&table);
+        let facts = file_facts("struct X {}\n");
+        assert!(
+            super::is_simple_type_text(Some("Kind"), &facts),
+            "imported enum"
+        );
+        assert!(
+            super::is_simple_type_text(Some("Alias"), &facts),
+            "imported alias union"
+        );
+        assert!(
+            super::is_simple_type_text(Some("Alias | undefined"), &facts),
+            "nullable imported alias"
+        );
+        assert!(
+            !super::is_simple_type_text(Some("Num"), &facts),
+            "imported number alias"
+        );
+        assert!(
+            !super::is_simple_type_text(Some("Obj"), &facts),
+            "imported class"
+        );
+        assert!(
+            !super::is_simple_type_text(Some("Shape"), &facts),
+            "imported interface"
+        );
+        // 文件自己声明的名字优先：同名类是对象，即使项目表里是 enum。
+        let local = file_facts("class Kind {}\nstruct X {}\n");
+        assert!(
+            !super::is_simple_type_text(Some("Kind"), &local),
+            "local class wins"
+        );
+        super::set_project_types(&[]);
+    }
+
+    /// 同名但声明不同时整条丢：用点处无法判断指哪一个。
+    #[test]
+    fn a_name_declared_twice_is_dropped() {
+        let table = super::collect_type_declarations(&[
+            "export enum Dup {\n  A = 1\n}\n".to_string(),
+            "export type Dup = 'x' | 'y';\n".to_string(),
+        ]);
+        assert!(table.is_empty(), "{table:?}");
+        let same = super::collect_type_declarations(&[
+            "export type Same = 'x' | 'y';\n".to_string(),
+            "export type Same = 'x' | 'y';\n".to_string(),
+        ]);
+        assert_eq!(same.len(), 1, "同一个声明出现两次不算冲突");
+    }
+
+    /// A union of primitives is simple while a union with `undefined` is not: `getDeclarationType`
+    /// drops the nullable members first and then judges the survivors, so `string | number` keeps
+    /// two primitive members (`isBasicType`) and `number | undefined` is left with one type node
+    /// that carries no `EnumLike` flag (measured 2026-11-07, `fixtures/state-type-shapes`).
+    #[test]
+    fn a_union_of_primitives_is_simple_and_a_nullable_one_is_not() {
+        let facts = file_facts("enum Kind { A }\n");
+        assert!(is_simple_type_text(Some("string | number"), &facts));
+        assert!(!is_simple_type_text(Some("number | undefined"), &facts));
+    }
+
+    /// A stand-alone literal type is not one of `simpleTypes` and the checker path rejects it;
+    /// the same literals in a union are simple because each member is a basic type.
+    #[test]
+    fn a_bare_literal_type_is_not_simple_but_a_literal_union_is() {
+        let facts = file_facts("");
+        assert!(!is_simple_type_text(Some("'a'"), &facts));
+        assert!(is_simple_type_text(Some("'a' | 'b'"), &facts));
+    }
+
+    /// One survivor after dropping `undefined` is read as a stand-alone type node: an enum is
+    /// simple, a class is not.
+    #[test]
+    fn a_nullable_enum_is_simple_and_a_nullable_class_is_not() {
+        let facts = file_facts("enum Kind { A }\n");
+        assert!(is_simple_type_text(Some("Kind | undefined"), &facts));
+        assert!(is_simple_type_text(Some("Kind"), &facts));
+        assert!(!is_simple_type_text(Some("Model | undefined"), &facts));
+    }
+
+    /// The guard belongs to the struct that declares the option: a plain `@Component` sharing the
+    /// file with a frozen child has no option object, or one without the property.
+    #[test]
+    fn only_the_declaring_struct_has_the_freeze_option() {
+        let source = "@Entry\n@Component\nstruct Parent {}\n\n@Component({ freezeWhenInactive: true })\nstruct Child {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "Child").as_deref(),
+            Some("true")
+        );
+        assert_eq!(freeze_when_inactive_option(source, "Parent"), None);
+    }
+
+    /// `@Reusable({ memoryOptimizationStrategy: … })` is read off the struct's own decorator run,
+    /// and what the constructor hands to the base class is the initializer as written.
+    #[test]
+    fn the_reuse_memory_strategy_is_passed_through_as_written() {
+        let source = "@Component\nstruct Plain {}\n\n@Reusable({ memoryOptimizationStrategy: ReusableMemOptStrategy.DEFAULT })\n@Component\nstruct Reused {}\n";
+        assert_eq!(
+            reuse_mem_opt_option(source, "Reused").as_deref(),
+            Some("ReusableMemOptStrategy.DEFAULT")
+        );
+        assert_eq!(reuse_mem_opt_option(source, "Plain"), None);
+        // `@Reusable` on its own names no strategy.
+        assert_eq!(
+            reuse_mem_opt_option("@Reusable\n@Component\nstruct Bare {}\n", "Bare"),
+            None
+        );
+    }
+
+    /// The reference asks every decorator of the struct (`getAllDecorators`), so the property is
+    /// found wherever it sits in the run, and a quoted key carries the same text it compares.
+    #[test]
+    fn the_reuse_memory_strategy_is_found_anywhere_in_the_decorator_run() {
+        let source =
+            "@Reusable({ memoryOptimizationStrategy: strategy })\n@Component\nstruct First {}\n";
+        assert_eq!(
+            reuse_mem_opt_option(source, "First").as_deref(),
+            Some("strategy")
+        );
+        let quoted = "@Reusable({ \"memoryOptimizationStrategy\": ReusableMemOptStrategy.HIGH })\n@Component\nstruct Quoted {}\n";
+        assert_eq!(
+            reuse_mem_opt_option(quoted, "Quoted").as_deref(),
+            Some("ReusableMemOptStrategy.HIGH")
+        );
+    }
+
+    /// The value is the property's own initializer — the reference passes that node through — and
+    /// the property is found wherever it sits in the object, quoted key included.
+    #[test]
+    fn the_freeze_option_keeps_the_initializer_as_written() {
+        let source = "@Component({ freezeWhenInactive: flag })\nstruct A {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "A").as_deref(),
+            Some("flag")
+        );
+        let source = "@Component({ freezeWhenInactive: false })\nstruct B {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "B").as_deref(),
+            Some("false")
+        );
+        let source = "@Component({ reusePool: ReusePool.PER_INSTANCE, freezeWhenInactive: a ? b : c })\nstruct C {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "C").as_deref(),
+            Some("a ? b : c")
+        );
+        let source = "@Component({ 'freezeWhenInactive': true })\nstruct D {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "D").as_deref(),
+            Some("true")
+        );
+    }
+
+    /// `@Component` spelled ahead of `export`, and the shorthands that carry no assignment: the
+    /// reference reads a property assignment only, so a shorthand and a bare variable argument
+    /// both emit nothing.
+    #[test]
+    fn a_bare_decorator_argument_or_a_shorthand_has_no_option() {
+        let source = "@Entry @Component({ freezeWhenInactive: true }) export struct E {}\n";
+        assert_eq!(
+            freeze_when_inactive_option(source, "E").as_deref(),
+            Some("true")
+        );
+        let source = "const freezeWhenInactive = true;\n@Component(options)\nstruct F {}\n";
+        assert_eq!(freeze_when_inactive_option(source, "F"), None);
+        // `@ComponentV2` never emits the guard: the reference builds it in the V1 class body
+        // only, so its options are not read here even when they name the property.
+        let source = "@ComponentV2({ freezeWhenInactive: true })\nstruct G {}\n";
+        assert_eq!(freeze_when_inactive_option(source, "G"), None);
+    }
 }

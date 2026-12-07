@@ -75,7 +75,6 @@ pub(crate) fn strip_comments(text: &str) -> String {
     crate::build::lex::without_comments(text)
 }
 
-
 pub(crate) fn builtin_component_names() -> &'static [String] {
     crate::build::ets::types::builtin_component_names()
 }
@@ -106,4 +105,3 @@ pub(crate) fn parse_build_at(
         ))
     }
 }
-

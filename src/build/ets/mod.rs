@@ -37,14 +37,6 @@ pub(crate) struct ExtendFn {
     pub params_text: String,
     /// `[("fontSize", ["12"]), …]`: the attribute chain the body declares.
     pub body: Vec<(String, Vec<String>)>,
-    /// Where the declaration stood, **in the coordinates of the text the parser reads**.
-    ///
-    /// The piece list that emits a helper puts it back at this offset, so the offset has to be
-    /// the parser's: [`crate::build::stage::process_ui_syntax::mask`] reads the source, and the
-    /// child-block rewrite widens that text before a parser sees it
-    /// (`ets_component::read_component_file` translates this field with the widening it already
-    /// measured).
-    pub order: usize,
     /// Where the declaration stood in the source, for anything that slices the source.
     ///
     /// The comment written above the declaration is read from the source at this offset
@@ -62,7 +54,6 @@ pub(crate) struct StyleFn {
     /// `@Styles function` (which every component in the file can call).
     pub comp: String,
     pub name: String,
-    pub body: Vec<(String, Vec<String>)>,
     /// The declared parameter list as written, empty when the member takes none. A `@Styles`
     /// takes no arguments (`10905105`), so a non-empty value marks a declaration the reference
     /// refuses — it is still recorded, because the call it answers must not be mistaken for an
@@ -77,13 +68,9 @@ pub(crate) struct StyleFn {
 pub(crate) struct Builder {
     pub name: String,
     pub params: Vec<String>,
-    pub body: String,
     /// `export function …`: the declaration has to keep its `export`, or every importer of
     /// the name fails to link.
     pub is_export: bool,
     /// Where the declaration stood in the source, so helpers keep their order.
     pub order: usize,
-    /// The comment block written above the declaration, in source order: the reference prints
-    /// it directly over the emitted `function` line.
-    pub comment: Vec<String>,
 }

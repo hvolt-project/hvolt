@@ -337,7 +337,6 @@ struct Page {
         );
     }
 
-
     #[test]
     fn a_file_without_a_struct_has_no_components() {
         let source = "export function helper(): number { return 1; }\n";

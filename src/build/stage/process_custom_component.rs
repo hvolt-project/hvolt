@@ -17,8 +17,6 @@
 // Statement placement stays in [`super::process_component_build`]: the reference places the
 // construction from `processComponentChild`, and this module only decides its shape.
 
-use crate::build::stage::process_component_build::UiNode;
-
 pub(crate) const UPDATE_STATE_VARS_OF_CHIND_BY_ELMTID: &str = "updateStateVarsOfChildByElmtId";
 
 /// The constructor form of a child's params object, for a call site outside a `build()` body.
@@ -29,7 +27,6 @@ pub(crate) const UPDATE_STATE_VARS_OF_CHIND_BY_ELMTID: &str = "updateStateVarsOf
 pub(crate) fn construct_params(text: &str, link_fields: &[String]) -> String {
     rewrite_bindings(text, Binding::Backstore, link_fields)
 }
-
 
 /// Which of the reference's two `@Link` spellings a params object is written in.
 ///
@@ -53,10 +50,7 @@ pub(crate) fn construct_params(text: &str, link_fields: &[String]) -> String {
 pub(crate) enum Binding {
     /// `this.__field`
     Backstore,
-    /// `this.field`
-    Accessor,
 }
-
 
 /// One params object, or one expression, read in the form the target side needs.
 ///
@@ -214,7 +208,6 @@ pub(crate) fn link_source(value: &str, binding: Binding) -> Option<String> {
     }
     Some(match binding {
         Binding::Backstore => format!("this.__{name}"),
-        Binding::Accessor => format!("this.{name}"),
     })
 }
 
@@ -238,7 +231,6 @@ pub(crate) fn token_edits(text: &str, binding: Binding) -> Vec<(usize, usize, St
         }
         let replacement = match binding {
             Binding::Backstore => format!("this.__{name}"),
-            Binding::Accessor => format!("this.{name}"),
         };
         edits.push((token.start, token.end, replacement));
     }

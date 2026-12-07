@@ -232,7 +232,7 @@ fn is_getter_for(text: &str, name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::aim::node as aim;
-    use crate::build::stage::utils::{protocol_for, V1_PROTOCOL, V2_PROTOCOL};
+    use crate::build::stage::utils::{protocol_for, V1_PROTOCOL};
 
     /// No project context: the `@kit.*` and cross-file builder passes are the only readers of
     /// these two tables, and the fixtures here use neither.
@@ -262,7 +262,6 @@ mod tests {
         }
     }
 
-
     /// What the pass produces for the first component of `source`.
     fn members(source: &str) -> Vec<&'static str> {
         let file = crate::build::lower::ets_component::read_component_file(source, &[])
@@ -278,18 +277,6 @@ mod tests {
             .map(|member| name_of(&member.kind))
             .collect()
     }
-
-
-
-
-
-
-
-
-
-
-
-
 
     /// The members are synthesized, so their span is the one `component_of` gives the node: the
     /// declaration, decorators included. A later pass that has to place an emitted member keeps

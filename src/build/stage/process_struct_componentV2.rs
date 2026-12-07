@@ -16,7 +16,6 @@
 // when the struct declares `@Param`.
 
 use crate::build::stage::pre_define;
-use crate::build::stage::process_component_class::{FileFacts};
 use crate::build::stage::utils::{ComponentInfo, FieldInfo};
 
 pub(crate) const STRUCT_PARENT: &str = "ViewV2";
@@ -25,11 +24,6 @@ pub(crate) const RESET_PARAM: &str = "resetParam";
 pub(crate) const RESET_CONSUMER: &str = "resetConsumer";
 pub(crate) const RESET_MONITORS_ON_REUSE: &str = "resetMonitorsOnReuse";
 pub(crate) const RESET_COMPUTED: &str = "resetComputed";
-
-
-
-
-
 
 /// The parameter list of a function type written `(…) => …`, verbatim.
 ///
@@ -93,34 +87,6 @@ fn is_getter_for(text: &str, name: &str) -> bool {
         .is_some_and(|t| t.kind == crate::build::lex::Kind::Ident && t.text == name);
     let opens = tokens.get(index + 2).is_some_and(|t| t.is_punct('('));
     is_get && is_name && opens
-}
-
-
-
-#[cfg(test)]
-mod tests {
-    use super::{is_getter_for};
-
-
-
-    /// The `@Computed` getter is located in the method list, past decorators and modifiers, so
-    /// its `resetComputed` sorts at the getter's own source offset.
-    #[test]
-    fn a_getter_is_recognised_by_name() {
-        assert!(is_getter_for(
-            "@Computed\n  get doubled(): number {\n    return 1;\n  }",
-            "doubled"
-        ));
-        assert!(is_getter_for(
-            "private get total(): number { return 1; }",
-            "total"
-        ));
-        assert!(!is_getter_for(
-            "get doubled(): number { return 1; }",
-            "other"
-        ));
-        assert!(!is_getter_for("helper(): number { return 1; }", "doubled"));
-    }
 }
 
 // ============================================================================
@@ -498,4 +464,28 @@ pub(crate) fn v2_update_state_vars_aim(comp: &ComponentInfo) -> Option<aim::Meth
     let mut method = aim_method("updateStateVars", vec![aim_param("params")], body);
     method.accessibility = Some(aim::Accessibility::Public);
     Some(method)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_getter_for;
+
+    /// The `@Computed` getter is located in the method list, past decorators and modifiers, so
+    /// its `resetComputed` sorts at the getter's own source offset.
+    #[test]
+    fn a_getter_is_recognised_by_name() {
+        assert!(is_getter_for(
+            "@Computed\n  get doubled(): number {\n    return 1;\n  }",
+            "doubled"
+        ));
+        assert!(is_getter_for(
+            "private get total(): number { return 1; }",
+            "total"
+        ));
+        assert!(!is_getter_for(
+            "get doubled(): number { return 1; }",
+            "other"
+        ));
+        assert!(!is_getter_for("helper(): number { return 1; }", "doubled"));
+    }
 }

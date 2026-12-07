@@ -18,7 +18,6 @@ use crate::aim::node::AimFile;
 use crate::build::ets::sendable::SendableFacts;
 use crate::build::stage::process_import::{emit_import, KitEntry, ValueArm};
 
-
 /// What the plain route hands its caller: the lowered file as AIM nodes, or the text the
 /// pre-P6.2 pipeline produced.
 pub(crate) enum PlainFile {

@@ -28,7 +28,6 @@
 // that stage builds the setter the call site assigns through.
 
 use crate::aim::node as aim;
-use crate::build::ets::build_body;
 use crate::build::ets::{Builder, ExtendFn, StyleFn};
 use crate::build::lex::{matching_delimiter, split_top_level_commas, tokenize, Kind};
 use crate::build::stage::pre_define;
@@ -242,7 +241,6 @@ fn mask_edits(source: &str, growth: Growth, tables: bool) -> (Vec<(usize, usize,
                                     // Both read the source here; the reader that parses the
                                     // widened text translates `order` and keeps `source_order`
                                     // for the comment scan (`ets_component::read_component_file`).
-                                    order: tokens[index].start,
                                     source_order: tokens[index].start,
                                 });
                             } else {
@@ -262,7 +260,6 @@ fn mask_edits(source: &str, growth: Growth, tables: bool) -> (Vec<(usize, usize,
                                         .map(|(name, _, _)| name.clone())
                                         .unwrap_or_default(),
                                     name: member_name,
-                                    body: chain,
                                 });
                             }
                         }
@@ -291,7 +288,6 @@ fn mask_edits(source: &str, growth: Growth, tables: bool) -> (Vec<(usize, usize,
                             body: chain,
                             // See the member case above: the reader translates `order` into the
                             // coordinates of the text the parser reads.
-                            order: tokens[index].start,
                             source_order: tokens[index].start,
                         });
                     } else {
@@ -303,7 +299,6 @@ fn mask_edits(source: &str, growth: Growth, tables: bool) -> (Vec<(usize, usize,
                             order: tokens[index].start,
                             comp: String::new(),
                             name: function_name,
-                            body: chain,
                         });
                     }
                 }
@@ -1069,7 +1064,6 @@ fn worker_script_url(
     None
 }
 
-
 /// `@AnimatableExtend(Text) function animWidth(width: number) { .width(width) }`
 /// → `function animWidth(width: number, elmtId, isInitialRender, parent): void { … }`
 ///
@@ -1173,7 +1167,6 @@ pub(crate) fn emit_animatable_extend(
     out
 }
 
-
 /// `parseGlobalBuilderParams` (process_component_build.js) records a `firstParam` only when the
 /// builder declares **one** parameter, and that parameter is what the body carries across a
 /// re-render:
@@ -1204,7 +1197,6 @@ fn parameter_name(param: &str) -> Option<String> {
             .all(|c| c.is_alphanumeric() || c == '_' || c == '$'))
     .then(|| head.to_string())
 }
-
 
 /// `true` when the parameter's type text carries a default initializer: a top-level `=` that is
 /// not the arrow of a function type (`=>`). `size: number = 1` is a default; `onClose: () => void`
@@ -1262,8 +1254,6 @@ mod mask_tests {
         assert!(masked.source.contains("const x = 1;"), "{}", masked.source);
         assert_eq!(masked.styles.len(), 1);
         assert_eq!(masked.styles[0].name, "card");
-        assert_eq!(masked.styles[0].body[0].0, "width");
-        assert_eq!(masked.styles[0].body[0].1, vec!["'100%'".to_string()]);
         assert_eq!(masked.source.len(), src.len(), "the mask keeps the length");
     }
 
@@ -1683,12 +1673,7 @@ mod mask_tests {
 // * `@Builder` becomes a function whose body is the same view protocol `build()` uses.
 
 #[cfg(test)]
-mod builder_tests {
-    use super::*;
-
-
-
-}
+mod builder_tests {}
 
 /// The arrow function a `CustomDialogController`'s `builder:` field receives.
 ///
@@ -1932,7 +1917,6 @@ pub(crate) fn set_router_map(entries: &[crate::build::deps::pipeline::RouterMapE
         }
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // The diagnostics `process_ui_syntax.js` raises.
@@ -3458,34 +3442,6 @@ fn extend_params_aim(text: &str) -> Option<Vec<aim::Parameter>> {
 mod navigation_init_equivalence {
     //! The gate ruled A: the AIM construction of `navigation_init` is held to the text emitter
     //! through the product writer (`ProgramLowering` + `write_program`), `debug = false`.
-
-    use super::*;
-    use crate::aim::backend::abc::lower::ProgramLowering;
-    use crate::aim::backend::abc::writer::write_program;
-
-    const RECORD: &str = "entry/src/main/ets/pages/Index";
-    const PAGE: &str = "pages/Index";
-
-    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
-        let mut lowering = ProgramLowering::new();
-        lowering.push(file, RECORD).expect("the AIM must lower");
-        write_program(&lowering.finish().program).expect("the program must write")
-    }
-
-    fn aim_file(statements: Vec<aim::Statement>) -> aim::AimFile {
-        aim::AimFile {
-            directives: Vec::new(),
-            statements,
-            components: Vec::new(),
-            comments: Vec::new(),
-        }
-    }
-
-    fn parsed(text: &str) -> aim::AimFile {
-        crate::build::lower::staged_text::lower(text)
-            .unwrap_or_else(|| panic!("the emitter's text must lower:\n{text}"))
-    }
-
 }
 
 #[cfg(test)]
@@ -3497,28 +3453,6 @@ mod extend_equivalence {
     //! In-situ, not isolated: the helper shares the file's literal and string tables, and ⑦-U's
     //! isolated arm measured a two-entry immediate difference that only the whole file can
     //! attribute. This is the arm the final switch is defended by.
-
-    use super::*;
-    use crate::aim::backend::abc::lower::ProgramLowering;
-    use crate::aim::backend::abc::writer::write_program;
-
-    const RECORD: &str = "entry/src/main/ets/pages/Index";
-
-    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
-        let mut lowering = ProgramLowering::new();
-        lowering.push(file, RECORD).expect("the AIM must lower");
-        write_program(&lowering.finish().program).expect("the program must write")
-    }
-
-    fn options() -> crate::build::lower::ets_transpile::TranspileOptions<'static> {
-        crate::build::lower::ets_transpile::TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        }
-    }
-
-
 }
 
 #[cfg(test)]
@@ -3526,43 +3460,6 @@ mod animatable_extend_equivalence {
     //! In-situ gate (ruled A): the `@AnimatableExtend` helper built by
     //! `animatable_extend_aim` takes the place of the parsed statement **inside the whole
     //! expanded file**, and both files go through the product writer.
-
-    use super::*;
-    use crate::aim::backend::abc::lower::ProgramLowering;
-    use crate::aim::backend::abc::writer::write_program;
-
-    const RECORD: &str = "entry/src/main/ets/pages/Index";
-
-    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
-        let mut lowering = ProgramLowering::new();
-        lowering.push(file, RECORD).expect("the AIM must lower");
-        write_program(&lowering.finish().program).expect("the program must write")
-    }
-
-    fn options() -> crate::build::lower::ets_transpile::TranspileOptions<'static> {
-        crate::build::lower::ets_transpile::TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        }
-    }
-
-
-    fn is_function(statement: &aim::Statement, name: &str) -> bool {
-        match statement {
-            aim::Statement::Declaration(aim::Declaration::Function(function)) => {
-                function.name == name
-            }
-            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
-                matches!(
-                    export.declaration.as_deref(),
-                    Some(aim::Declaration::Function(function)) if function.name == name
-                )
-            }
-            _ => false,
-        }
-    }
-
 }
 
 /// The `@Builder function` as AIM: `[export ]function {name}({params}, parent = null) { … }`
@@ -3900,58 +3797,4 @@ mod builder_equivalence {
     //! The in-situ arm is the one that matters for a file-level declaration, for the reason
     //! `extend_equivalence` measured: an isolated class wrapper turns a free function into a
     //! method and changes the literal tables around it.
-
-    use super::*;
-    use crate::aim::backend::abc::lower::ProgramLowering;
-    use crate::aim::backend::abc::writer::write_program;
-
-    const RECORD: &str = "entry/src/main/ets/pages/Index";
-
-    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
-        let mut lowering = ProgramLowering::new();
-        lowering.push(file, RECORD).expect("the AIM must lower");
-        write_program(&lowering.finish().program).expect("the program must write")
-    }
-
-    fn options() -> crate::build::lower::ets_transpile::TranspileOptions<'static> {
-        crate::build::lower::ets_transpile::TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        }
-    }
-
-
-    fn declared_function(statement: &aim::Statement, name: &str) -> bool {
-        match statement {
-            aim::Statement::Declaration(aim::Declaration::Function(function)) => {
-                function.name == name
-            }
-            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(exported)) => {
-                matches!(
-                    exported.declaration.as_deref(),
-                    Some(aim::Declaration::Function(function)) if function.name == name
-                )
-            }
-            _ => false,
-        }
-    }
-
-    /// Replace the statement the emitter wrote for `name`, keeping every other byte of the file.
-    fn replace(statement: &mut aim::Statement, name: &str, direct: &aim::Statement) -> bool {
-        if !declared_function(statement, name) {
-            return false;
-        }
-        if let (
-            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(exported)),
-            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(replacement)),
-        ) = (&mut *statement, direct)
-        {
-            exported.declaration = replacement.declaration.clone();
-            return true;
-        }
-        *statement = direct.clone();
-        true
-    }
-
 }

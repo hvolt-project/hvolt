@@ -3390,7 +3390,6 @@ fn guarded_writes(
 }
 
 /// One attribute write: `.bind(this)` for a builder-reference attribute, a plain call otherwise.
-
 fn attribute_write_statement(
     node_name: &str,
     attribute: &super::UiAttribute,
@@ -4160,7 +4159,6 @@ fn wrap_bind_builder(
 }
 
 /// `{ builder: <spelling> }`: one wrapper object per **call site**.
-
 /// One branch of a `bind*` conditional argument: a resolvable builder value takes the
 /// `{ builder: … }` wrapper, anything else (a `null`) stays as written.
 fn bind_branch_object(
@@ -4949,10 +4947,8 @@ fn builder_reference_name(expression: &aim::Expression) -> Option<String> {
 
 #[cfg(test)]
 mod gate {
-    use super::*;
     use crate::aim::node as aim;
     use crate::build::lower::ets2aim::frontend::typed_input::TypedInput;
-    use crate::build::stage::utils::TypedRender;
     use crate::syntax::ast::SyntaxTree;
 
     type SkeletonProgram = crate::aim::backend::abc::writer::SkeletonProgram;
@@ -5158,5 +5154,4 @@ mod gate {
             shown.join(" ")
         }
     }
-
 }

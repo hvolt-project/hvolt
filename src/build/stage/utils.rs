@@ -336,23 +336,6 @@ pub(crate) struct FieldInfo {
     /// source wrote (`concatenateDecoratorsAndModifiers(s, getModifiers(e))`). Measured:
     /// `fixtures/_pending-member-modifiers`.
     pub(crate) accessibility: Option<String>,
-    /// The comment block written immediately above the member, in source order.
-    ///
-    /// The reference keeps the whole block: `updatePropertyDeclaration` rewrites the node in
-    /// place and the printer emits the leading trivia, so a two-line stack above a member comes
-    /// out as two lines (measured: `fixtures/comment-leading`, markers `MEMBER_STATE` and
-    /// `MEMBER_STATE_SECOND`). `compare.js` compares comments separately from the tree, so
-    /// dropping them reports a difference even when every node matches.
-    pub(crate) comment: Vec<String>,
-    /// The column the member's comment block (or its decorator) starts at, zero-based.
-    ///
-    /// A block whose continuation lines carry no `*` keeps its own columns, so the lines move
-    /// by `printer column - this` instead of collapsing (`ConfigInfo.ts` keeps `/*@State` and
-    /// its second line in the same column; collapsing put the second line one deeper).
-    pub(crate) comment_indent: usize,
-    /// The comment written on the same line as the declaration, after it (`@State x = 0; // X`),
-    /// in source order. The reference keeps it at the end of the emitted declaration line.
-    pub(crate) trailing_comment: Vec<String>,
     /// The method named by `@Watch('name')`, when the field carries one.
     pub(crate) watch_method: Option<String>,
     /// Every decorator on the field, in source order (`State`, `Param`, `Once`, …).
@@ -415,27 +398,18 @@ impl FieldInfo {
         self.decorators.iter().any(|d| d == name)
     }
 
-
     pub(crate) fn is_immutable(&self) -> bool {
         // `immutableDecorators` in process_component_member.js: these get no setter.
         self.has("ObjectLink") || self.has("BuilderParam") || self.has("Env")
     }
-
 }
 
 /// A struct-level `@Builder` method: a component-producing body compiled like `build()`.
 pub(crate) struct StructBuilderMethod {
     /// Declaration up to its opening brace, modifiers included (`private badge(text: string)`).
     pub(crate) signature: String,
-    pub(crate) body: String,
     /// Where the declaration starts in the source, so the class can keep the struct's order.
     pub(crate) offset: usize,
-    /// The comment block written above the declaration, in source order.
-    ///
-    /// Read while the source is at hand: the emitter prints it directly above the method
-    /// (`fixtures/declaration-comments`: `METHOD_DECL_COMMENT` comes out on the line before
-    /// `item(name: string, parent = null) {`, and a block of several lines keeps its order).
-    pub(crate) comment: Vec<String>,
     /// 1-based line of the source file where `body` starts, so a child construction inside this
     /// method can carry the coordinate the reference puts in its constructor call.
     ///
@@ -519,13 +493,6 @@ pub(crate) struct ComponentInfo {
     pub(crate) build_offset: usize,
     /// The statements of `build()` (without the braces), if present.
     pub(crate) build_body: Option<String>,
-    /// The comment written above `build()`. The reference prints it ahead of `initialRender()`.
-    /// The comment block written above `build()`, in source order.
-    ///
-    /// The whole block, not just its first line: the reference prints every line of it
-    /// (`Index.ts` keeps `// TODO 6.0(20)光效` and `// @Provide lightSourceType …` above the
-    /// same `initialRender`), and taking only the first dropped the rest.
-    pub(crate) build_comment: Vec<String>,
     /// 1-based line in the source file where `build_body` starts, so a child component can carry
     /// the source coordinate the reference puts in its constructor call.
     pub(crate) build_body_line: usize,
@@ -998,10 +965,8 @@ pub(crate) fn prepare_build_body(
             builders.push(crate::build::ets_compile::Builder {
                 name,
                 params: Vec::new(),
-                body: String::new(),
                 is_export: false,
                 order: 0,
-                comment: Vec::new(),
             });
         }
     }
@@ -1204,13 +1169,7 @@ pub(crate) struct ComponentFile {
     /// Every name the file reads as a value, so the kit expansion drops a binding that only
     /// appears in a type — decided on the tree, not by scanning the text.
     pub(crate) value_used: std::collections::HashSet<String>,
-    /// Every `import` declaration in source order, taken by node span so a clause spread over
-    /// several lines (or carrying a comment) comes out whole.
-    pub(crate) imports: Vec<String>,
     pub(crate) components: Vec<ComponentInfo>,
-    /// Top-level statements with the source offset they start at, `@Builder` declarations
-    /// excluded. A file with no struct still needs them in order around its helpers.
-    pub(crate) top_level_ordered: Vec<(usize, String)>,
     /// The file's `@Builder function` table, whether or not it declares a struct.
     pub(crate) builders: Vec<crate::build::ets::Builder>,
     pub(crate) extends: Vec<crate::build::ets::ExtendFn>,

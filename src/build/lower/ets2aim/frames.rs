@@ -1189,9 +1189,7 @@ fn state_style_statements_lookup(
     };
     let mut out = Vec::new();
     for state in &states.properties {
-        let Some(name) = state.key.as_deref() else {
-            return None;
-        };
+        let name = state.key.as_deref()?;
         if !matches!(state.kind, aim::PropertyKind::Init) || state.computed {
             return None;
         }

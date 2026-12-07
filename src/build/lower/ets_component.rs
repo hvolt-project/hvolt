@@ -30,11 +30,8 @@
 // keeps this whole chain for the mask arm and the C4 gates only (see
 // `read_component_file_fallback`).
 
-use crate::build::stage::process_component_class::{file_facts};
-use crate::build::stage::utils::protocol_for;
-use crate::build::stage::utils::{
-    ComponentFile, ComponentInfo, Protocol, V1_PROTOCOL, V2_DECORATORS,
-};
+use crate::build::stage::process_component_class::file_facts;
+use crate::build::stage::utils::{ComponentFile, ComponentInfo, V2_DECORATORS};
 
 pub(crate) fn parse_components(
     source: &str,
@@ -282,7 +279,6 @@ pub(crate) mod typed_tables {
                                     comp: component,
                                     params_text: params,
                                     body,
-                                    order: last.start(),
                                     source_order: last.start(),
                                 });
                             } else {
@@ -292,7 +288,6 @@ pub(crate) mod typed_tables {
                                 tables.styles.push(StyleFn {
                                     comp: String::new(),
                                     name: name.to_string(),
-                                    body,
                                     params_text: String::new(),
                                     order: last.start(),
                                 });
@@ -378,14 +373,12 @@ pub(crate) mod typed_tables {
                             .unwrap_or_default(),
                         params_text: params,
                         body: links,
-                        order: last.start(),
                         source_order: last.start(),
                     });
                 } else {
                     tables.styles.push(StyleFn {
                         comp: owner.clone(),
                         name,
-                        body: links,
                         params_text: params,
                         order: last.start(),
                     });
@@ -568,8 +561,7 @@ enum FooterValue {
     Identifier(&'static str),
 }
 
-impl FooterValue {
-}
+impl FooterValue {}
 
 impl ModulePackageForm {
     /// The form a hvolt build reaches: `compileHar` from the module's own type, every other
@@ -661,7 +653,6 @@ impl ModulePackageForm {
         FooterValue::Literal(module.to_string())
     }
 }
-
 
 /// The `@Entry` decorator's argument object, read from the source text.
 ///
@@ -866,11 +857,6 @@ pub(crate) fn helpers_only_aim(
     aim_expand::helper_file_aim(&file, source, kits, None).map(Some)
 }
 
-
-
-
-
-
 /// The name a top-level `function name(...)` statement declares, if it is one.
 fn function_name_of(stmt: &str) -> Option<String> {
     let text = stmt.trim_start();
@@ -886,7 +872,6 @@ fn function_name_of(stmt: &str) -> Option<String> {
         Some(name)
     }
 }
-
 
 /// The route decision has to send a struct-less helper file down this path: the marker is the
 /// `@Builder` decorator, not the presence of a struct.
@@ -1029,7 +1014,7 @@ pub(crate) mod typed_file {
                 continue;
             }
             let start = function.start();
-            let body = function
+            let _body = function
                 .block_body()
                 .map(|block| {
                     let (open, close) = block.span();
@@ -1045,10 +1030,6 @@ pub(crate) mod typed_file {
                 name,
                 is_export: item.kind() == ItemKind::Export,
                 order: start,
-                comment: crate::build::ets::comments::leading_comments_before(
-                    source,
-                    builder_comment_offset(source, start),
-                ),
                 // Each parameter keeps its declared text; a rest element and a destructuring
                 // pattern name no single parameter and are dropped, exactly the two the masked
                 // reader drops (`BindingIdentifier` / `AssignmentPattern` are its only arms).
@@ -1057,7 +1038,6 @@ pub(crate) mod typed_file {
                     .filter(|parameter| !parameter.is_rest() && parameter.name().is_some())
                     .map(|parameter| lower_slice(source, parameter.span().0, parameter.span().1))
                     .collect(),
-                body,
             });
         }
 
@@ -1143,9 +1123,7 @@ pub(crate) mod typed_file {
         let value_used = crate::build::lower::ets2aim::build::value_used_names_typed(&tree);
         Some(ComponentFile {
             value_used,
-            imports,
             components,
-            top_level_ordered,
             builders: top_builders,
             extends: tables.extends.clone(),
             animatable_extends: {
@@ -1371,7 +1349,6 @@ pub(crate) mod typed_file {
         let mut has_monitor = false;
         let mut struct_builder_methods: Vec<StructBuilderMethod> = Vec::new();
         let mut build_body: Option<String> = None;
-        let mut build_comment: Vec<String> = Vec::new();
         let mut build_body_line: usize = 0;
         let mut build_offset: usize = usize::MAX;
         let mut build_position = None;
@@ -1399,10 +1376,6 @@ pub(crate) mod typed_file {
                         source,
                         name_span.0,
                     ));
-                    build_comment = crate::build::ets::comments::leading_comments_before(
-                        source,
-                        element.span_with_decorators().0,
-                    );
                     if let Some(block) = element.block_body() {
                         let (open, close) = block.span();
                         let rewritten =
@@ -1432,7 +1405,7 @@ pub(crate) mod typed_file {
                                 .to_string()
                         })
                         .unwrap_or_default();
-                    let body = element
+                    let _body = element
                         .block_body()
                         .map(|block| {
                             let (open, close) = block.span();
@@ -1441,15 +1414,10 @@ pub(crate) mod typed_file {
                         .unwrap_or_default();
                     struct_builder_methods.push(StructBuilderMethod {
                         signature,
-                        body,
                         body_line: element.block_body().map_or(0, |block| {
                             crate::build::stage::utils::body_start_line(source, block.span().0)
                         }),
                         offset: element.span_with_decorators().0,
-                        comment: crate::build::ets::comments::leading_comments_before(
-                            source,
-                            element.span_with_decorators().0,
-                        ),
                     });
                     continue;
                 }
@@ -1546,7 +1514,6 @@ pub(crate) mod typed_file {
             method_offsets,
             build_offset,
             build_body,
-            build_comment,
             build_body_line,
             builders: top_builders.to_vec(),
             struct_builder_methods,
@@ -1622,7 +1589,7 @@ pub(crate) mod typed_file {
                 }
             }
         }
-        let trailing_comment = {
+        let _trailing_comment = {
             let start = element.aim_span().1.min(source.len());
             let end = source[start..]
                 .find('\n')
@@ -1635,20 +1602,17 @@ pub(crate) mod typed_file {
             }
             found
         };
-        let comment_column = {
+        let _comment_column = {
             let at = comment_at.min(source.len());
             let line = source[..at].rfind('\n').map_or(0, |previous| previous + 1);
             at - line
         };
         FieldInfo {
-            comment_indent: comment_column,
             name,
             position: crate::build::compile::ets_source_map::line_column(source, name_start),
             offset: name_start,
             is_readonly: element.is_readonly(),
             is_static: element.is_static(),
-            comment,
-            trailing_comment,
             accessibility: element.accessibility().map(|value| {
                 match value {
                     Accessibility::Private => "private",
@@ -1878,60 +1842,16 @@ pub(crate) mod typed_file {
             names.push(name.to_string());
         }
     }
-
-    /// Where the comment block above a builder declaration starts.
-    ///
-    /// The comment sits above the `@Builder` decorator, not above `function`, so the scan starts
-    /// at the decorator when one is written (`@Builder export function f`).
-    fn builder_comment_offset(source: &str, function_start: usize) -> usize {
-        let prefix = &source[..function_start.min(source.len())];
-        if let Some(found) = prefix.rfind("@Builder") {
-            let between = prefix[found + "@Builder".len()..].trim();
-            if between.is_empty() || between == "export" {
-                return found;
-            }
-        }
-        prefix.trim_end().len()
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::build::stage::utils::V2_PROTOCOL;
-
-
-
-
-
-
-
-
-
-
-
-
-
-}
+mod tests {}
 
 #[cfg(test)]
-mod directive_tests {
-    use super::*;
-
-}
+mod directive_tests {}
 
 #[cfg(test)]
-mod named_route_tests {
-    use super::*;
-
-
-
-
-
-
-
-
-}
+mod named_route_tests {}
 
 // ===========================================================================
 
@@ -1956,7 +1876,7 @@ pub(crate) mod aim_expand {
     use crate::aim::node as aim;
     use crate::build::lower::ets2aim::frontend::typed_input::TypedInput;
     use crate::build::lower::ets2aim::frontend::AstInput as _;
-    use crate::build::lower::ets2aim::{frames, payload};
+    use crate::build::lower::ets2aim::payload;
     use crate::build::lower::ets_transpile::TranspileOptions;
     use crate::build::stage::process_component_class as class;
     use crate::build::stage::process_component_class::FileFacts;
@@ -2223,6 +2143,8 @@ pub(crate) mod aim_expand {
                 // `PendingDeclaration` (the text emitter's kept statement); when it is one of the
                 // declarations this file rebuilds, the rebuilt class is what the expansion has.
                 Ok(statement) => {
+                    #[expect(deprecated)]
+                    // PendingDeclaration 通道清点见 node.rs；⑦b–⑦e 移除时本 expect 强制清理
                     let pending = matches!(&statement, aim::Statement::PendingDeclaration(_));
                     if pending && matches!(inner.kind(), ItemKind::Struct | ItemKind::Class) {
                         if let Some(class) = plain_declaration_class(source, &item, &tree) {
@@ -2341,7 +2263,7 @@ pub(crate) mod aim_expand {
             match crate::build::stage::process_import::import_statements_aim(
                 line,
                 &file.value_used,
-                &kits,
+                kits,
             ) {
                 Some(imported) => statements.extend(imported),
                 None => statements.push(lower_top_level(&input, source, &item)?),
@@ -2408,7 +2330,7 @@ pub(crate) mod aim_expand {
         if let Some(page) = page {
             let declared: Vec<&str> = file.builders.iter().map(|b| b.name.as_str()).collect();
             if let Some(init) =
-                crate::build::stage::process_ui_syntax::navigation_init_aim(&page, &declared)
+                crate::build::stage::process_ui_syntax::navigation_init_aim(page, &declared)
             {
                 statements.push(init);
             }
@@ -2741,12 +2663,9 @@ pub(crate) mod aim_expand {
         let lookup = expression_lookup(input, source, combined);
         let expressions = |text: &str| lookup(text);
         let lowered = lowered_class(source, item, tree, component)?;
-        let mut members: Vec<aim::ClassElement> = Vec::new();
-        members.push(aim::ClassElement::Method(class::constructor_aim(
-            component,
-            local,
-            &expressions,
-        )));
+        let mut members: Vec<aim::ClassElement> = vec![aim::ClassElement::Method(
+            class::constructor_aim(component, local, &expressions),
+        )];
         members.push(aim::ClassElement::Method(class::initial_params_aim(
             component,
             &expressions,
@@ -3402,7 +3321,8 @@ pub(crate) mod aim_expand {
             if let Some(storage) = &storage {
                 arguments.push(storage.clone());
             }
-            let call = class::aim_call(
+
+            class::aim_call(
                 class::aim_ident("registerNamedRoute"),
                 vec![
                     aim::Expression::Arrow(aim::ArrowFunctionExpression {
@@ -3421,8 +3341,7 @@ pub(crate) mod aim_expand {
                     route,
                     object.clone(),
                 ],
-            );
-            call
+            )
         };
         let empty = || class::aim_string("");
         if !entry.object {
@@ -3570,7 +3489,6 @@ pub(crate) mod aim_expand {
             crate::build::compile::component_index::set_gate_index(table);
             crate::build::compile::component_index::set_current_source(&owner, FIXTURE_SOURCE);
         }
-
 
         /// Objects with a `changeEvent` member, with the nearest call callee as context.
         fn count_change_event_sites(
@@ -3875,7 +3793,6 @@ pub(crate) mod aim_expand {
             }
         }
 
-
         /// A one-line detail for a statement: the call's callee name and its argument kinds.
         fn statement_detail(statement: &aim::Statement) -> String {
             match statement {
@@ -4173,6 +4090,5 @@ pub(crate) mod aim_expand {
                 _ => "other",
             }
         }
-
     }
 }

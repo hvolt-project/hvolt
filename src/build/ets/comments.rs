@@ -4,8 +4,6 @@
 //! declaration. The one place the lowering needs it is the comment written above `build()`:
 //! the reference prints it above `initialRender()`, which is where the build body lands.
 
-
-
 pub(crate) fn leading_comments_before(text: &str, at: usize) -> Vec<String> {
     let tokens = crate::build::lex::tokenize(text);
     let at = at.min(text.len());
