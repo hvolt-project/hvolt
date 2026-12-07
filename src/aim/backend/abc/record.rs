@@ -3511,7 +3511,10 @@ fn push_implicit_constructor<'a>(
         header,
         synthesised: true,
         degraded: Some("implicit-constructor"),
-        function_kind: KIND_FUNCTION,
+        // The implicit constructor is a class method: `GetMethodKind`
+        // (`compiler/core/pandagen.cpp:38-50`) returns `KIND_NONE` for a non-async,
+        // non-generator method, so the access flags carry no function-kind byte.
+        function_kind: KIND_NONE,
         expected_property_count: 0,
         module_statements: None,
         closure: None,
@@ -3770,9 +3773,12 @@ fn class_methods<'a>(
                 methods,
                 report,
             );
-            if methods.len() > before {
-                methods[before].expected_property_count = class_expected_property_count(class);
-            }
+            // The parser's implicit constructor (`ParserImpl::CreateImplicitMethod`,
+            // `parser/parserImpl.cpp:3182-3250`) is a synthesised class *method*, not a user
+            // constructor: `GetExpectedPropertyCount`'s `IsMethod` branch
+            // (`compiler/core/pandagen.cpp:117-138`) returns zero for it, so it carries no
+            // `_ESExpectedPropertyCountAnnotation` (the reference's implicit ctor item has only
+            // the slot-number annotation). Only an explicit constructor takes the class count.
             body::EnclosingFrame {
                 params: None,
                 body: None,
