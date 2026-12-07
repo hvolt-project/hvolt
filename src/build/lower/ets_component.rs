@@ -30,9 +30,7 @@
 // keeps this whole chain for the mask arm and the C4 gates only (see
 // `read_component_file_fallback`).
 
-use crate::build::stage::process_component_class::{
-    context_stack_header, emit_class, emit_params, file_facts, reusable_v2_reflect_function,
-};
+use crate::build::stage::process_component_class::{file_facts};
 use crate::build::stage::utils::protocol_for;
 use crate::build::stage::utils::{
     ComponentFile, ComponentInfo, Protocol, V1_PROTOCOL, V2_DECORATORS,
@@ -571,13 +569,6 @@ enum FooterValue {
 }
 
 impl FooterValue {
-    /// The value as it stands in the object literal.
-    fn print(&self) -> String {
-        match self {
-            FooterValue::Literal(text) => format!("\"{text}\""),
-            FooterValue::Identifier(name) => (*name).to_string(),
-        }
-    }
 }
 
 impl ModulePackageForm {
@@ -671,82 +662,6 @@ impl ModulePackageForm {
     }
 }
 
-/// The `registerNamedRoute` footer an `@Entry` page carries.
-///
-/// `form` is the module's build form ([`ModulePackageForm`]), `module_name` the assembled
-/// module (`assemble_module`), `page_module` the one that owns the source file. The reference
-/// splits the two the same way: `moduleName` comes from `projectConfig.moduleName` while
-/// `pagePath`/`pageFullPath` name the file's own coordinate
-/// (`process_ui_syntax.js::createRegisterNamedRoute` + `process_module_package.js::
-/// routerOrNavPathWrite`, measured on clashbox where `xb_components`' pages register under
-/// `entry`).
-fn named_route_footer(
-    form: ModulePackageForm,
-    component: &str,
-    bundle: &str,
-    module_name: &str,
-    page_module: &str,
-    page: &str,
-    entry: &EntryArguments,
-) -> String {
-    // Third argument (`__localStorage`). `@Entry({ storage: pageStorage })` hands the page the
-    // expression the source wrote (`new X(undefined, {}, pageStorage)`, fixtures/
-    // probe-entry-storage), and `useSharedStorage` asks for the shared LocalStorage instead:
-    // `new X(undefined, {}, true ? LocalStorage.getShared() : undefined)` (measured on
-    // fixtures/probe-use-shared-storage, golden line 54). A page with neither keeps two
-    // arguments.
-    let storage = match (&entry.storage, entry.use_shared_storage) {
-        (Some(expression), _) => format!(", {expression}"),
-        (None, true) => ", true ? LocalStorage.getShared() : undefined".to_string(),
-        (None, false) => String::new(),
-    };
-    // Second argument: the `let routeNameNode = …` binding the reference declares for a named
-    // route, and the empty string for a page that names none.
-    // The page's coordinate, built once: `pageFullPath` is the file's own
-    // (`<page_module>/src/main/ets/<page>`) and `pagePath` is what `routerOrNavPathWrite` keeps
-    // of it for this build form.
-    let page_full_path = format!("{page_module}/src/main/ets/{page}");
-    let page_path = form.page_path(page, &page_full_path);
-    let page_full_path = form.page_full_path(&page_full_path);
-    let call = |route: &str| {
-        format!(
-            "registerNamedRoute(() => new {}(undefined, {{}}{}), {}, {{ bundleName: {}, moduleName: {}, pagePath: \"{}\", pageFullPath: \"{}\", integratedHsp: \"{}\", moduleType: \"{}\" }});",
-            component,
-            storage,
-            route,
-            form.bundle(bundle).print(),
-            form.module(module_name).print(),
-            page_path,
-            page_full_path,
-            form.integrated_hsp(),
-            form.module_type()
-        )
-    };
-    // `process_ui_syntax.js::assignRouteNameAndStorage` writes the route name as a `let` in the
-    // argument object's own scope, so the reference wraps the footer in a block whenever the
-    // decorator takes an object (`generateLoadDocumentEntrance` builds `createBlock([…])` for
-    // that path) and emits the bare statement for a plain `@Entry` (fixtures/accessor-pair,
-    // whose golden tail is one `registerNamedRoute(…)` line with no braces). An object with no
-    // property at all still wraps (`@Entry({})`, measured on probe-entry-object-empty).
-    if !entry.object {
-        return call("\"\"");
-    }
-    let Some(route_name) = &entry.route_name else {
-        return format!("{{ {} }}", call("\"\""));
-    };
-    let named = call("routeNameNode");
-    // A named route alone keeps one statement (probe-route-name golden). With a LocalStorage as
-    // well the reference guards the name and repeats the call in the `else`
-    // (`judgeRouteNameAndStorageForObj`: `routeNameNode != undefined` picks the named call, and
-    // the `else` carries the empty one; measured on probe-entry-route-storage golden).
-    if entry.storage.is_none() && !entry.use_shared_storage {
-        return format!("{{ let routeNameNode = {route_name}; {named} }}");
-    }
-    format!(
-        "{{ let routeNameNode = {route_name}; if (routeNameNode != undefined) {{ {named} }} else {{ {} }} }}",
-        call("\"\"")
-    )
-}
 
 /// The `@Entry` decorator's argument object, read from the source text.
 ///
@@ -951,89 +866,10 @@ pub(crate) fn helpers_only_aim(
     aim_expand::helper_file_aim(&file, source, kits, None).map(Some)
 }
 
-/// The generated `@Extend` helper, with the comment block the declaration carried above it.
-fn with_extend_comment(source: &str, extend: &crate::build::ets::ExtendFn) -> String {
-    let mut text = String::new();
-    // The source offset, not `order`: the latter names the widened text the parser reads, and
-    // this scan reads the file as written (`ExtendFn::source_order`).
-    for comment in crate::build::ets::comments::leading_comments_before(source, extend.source_order)
-    {
-        text.push_str(&comment);
-        text.push('\n');
-    }
-    text.push_str(&crate::build::stage::process_ui_syntax::emit_extend(extend));
-    text
-}
 
-/// Whether a line is the blanked remains of a masked declaration: nothing but spaces, and long
-/// enough that it cannot be ordinary indentation.
-fn is_blanked_declaration_line(line: &str) -> bool {
-    // A blanked decorator alone (`@Concurrent` → eleven spaces) is not a declaration; only a
-    // body's worth of blanking is, so the threshold keeps a decorated function's own comment in
-    // place (measured: `fixtures/concurrent-function`).
-    line.len() >= 20 && line.trim().is_empty()
-}
 
-/// Whether a top-level statement is the blanked remains of an `@Extend` declaration.
-///
-/// The masking pass blanks the declaration at identical offsets but leaves the comment above it,
-/// and the leftover statement carries no code — only that comment and the blanked region.
-fn is_extend_leftover(text: &str) -> bool {
-    let mut saw_comment = false;
-    let mut saw_blanked = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            saw_blanked |= is_blanked_declaration_line(line);
-            continue;
-        }
-        let is_comment = trimmed.starts_with("//")
-            || trimmed.starts_with("/*")
-            || trimmed.starts_with('*')
-            || trimmed.ends_with("*/");
-        if !is_comment {
-            return false;
-        }
-        saw_comment = true;
-    }
-    saw_comment && saw_blanked
-}
 
-/// One emitted item: a plain statement, a helper, or a class.
-enum Piece<'a> {
-    Statement(&'a str),
-    Builder(&'a crate::build::ets::Builder),
-    Extend(&'a crate::build::ets::ExtendFn),
-    Component(&'a ComponentInfo),
-}
 
-fn ordered_pieces<'a>(
-    file: &'a ComponentFile,
-    components: &'a [ComponentInfo],
-) -> Vec<(usize, Piece<'a>)> {
-    let mut pieces: Vec<(usize, Piece<'a>)> = file
-        .top_level_ordered
-        .iter()
-        .map(|(order, text)| (*order, Piece::Statement(text.as_str())))
-        .chain(
-            file.builders
-                .iter()
-                .map(|builder| (builder.order, Piece::Builder(builder))),
-        )
-        .chain(
-            file.extends
-                .iter()
-                .map(|extend| (extend.order, Piece::Extend(extend))),
-        )
-        .chain(
-            components
-                .iter()
-                .map(|component| (component.declaration_offset, Piece::Component(component))),
-        )
-        .collect();
-    pieces.sort_by_key(|(order, _)| *order);
-    pieces
-}
 
 /// The name a top-level `function name(...)` statement declares, if it is one.
 fn function_name_of(stmt: &str) -> Option<String> {
@@ -2089,230 +1925,12 @@ mod named_route_tests {
     use super::*;
 
 
-    /// The footer keeps the two module slots apart: `moduleName` is the assembled module,
-    /// `pageFullPath` the page's own.
-    #[test]
-    fn the_footer_separates_the_assembled_module_from_the_page_module() {
-        let footer = named_route_footer(
-            ModulePackageForm::default(),
-            "X",
-            "b",
-            "entry",
-            "xb_components",
-            "pages/X",
-            &EntryArguments::default(),
-        );
-        assert!(footer.contains("moduleName: \"entry\""), "{footer}");
-        assert!(footer.contains("pagePath: \"pages/X\""), "{footer}");
-        assert!(
-            footer.contains("pageFullPath: \"xb_components/src/main/ets/pages/X\""),
-            "{footer}"
-        );
-    }
 
-    /// `@Entry({ routeName })` declares the binding the call names, and the object form wraps
-    /// the footer in a block (fixtures/probe-route-name golden):
-    /// `{ let routeNameNode = 'home'; registerNamedRoute(…, routeNameNode, { … }); }`.
-    #[test]
-    fn the_footer_names_the_route_the_entry_declares() {
-        let entry = EntryArguments {
-            object: true,
-            route_name: Some("'home'".to_string()),
-            ..EntryArguments::default()
-        };
-        let footer = named_route_footer(
-            ModulePackageForm::default(),
-            "X",
-            "b",
-            "entry",
-            "xb_components",
-            "pages/X",
-            &entry,
-        );
-        assert!(
-            footer.starts_with("{ let routeNameNode = 'home'; "),
-            "{footer}"
-        );
-        assert!(footer.ends_with("}); }"), "{footer}");
-        assert!(footer.contains("), routeNameNode, {"), "{footer}");
-    }
 
-    /// `@Entry({ storage })` is the page constructor's third argument, verbatim
-    /// (fixtures/probe-entry-storage golden: `new X(undefined, {}, pageStorage)`).
-    #[test]
-    fn the_footer_passes_the_entry_storage_to_the_constructor() {
-        let entry = EntryArguments {
-            object: true,
-            storage: Some("pageStorage".to_string()),
-            ..EntryArguments::default()
-        };
-        let footer = named_route_footer(
-            ModulePackageForm::default(),
-            "X",
-            "b",
-            "entry",
-            "xb_components",
-            "pages/X",
-            &entry,
-        );
-        assert!(
-            footer.contains("new X(undefined, {}, pageStorage)"),
-            "{footer}"
-        );
-        // No `routeName` written: the call still names no route.
-        assert!(footer.contains("), \"\", {"), "{footer}");
-        // The object form still wraps, even without a binding to declare.
-        assert!(footer.starts_with("{ registerNamedRoute("), "{footer}");
-    }
 
-    /// A named route written beside a LocalStorage is guarded and repeated
-    /// (fixtures/probe-entry-route-storage golden):
-    /// `if (routeNameNode != undefined) { …routeNameNode… } else { …""… }`.
-    #[test]
-    fn a_named_route_beside_a_storage_is_guarded() {
-        let entry = EntryArguments {
-            object: true,
-            route_name: Some("'home'".to_string()),
-            storage: Some("pageStorage".to_string()),
-            use_shared_storage: false,
-        };
-        let footer = named_route_footer(
-            ModulePackageForm::default(),
-            "X",
-            "b",
-            "entry",
-            "xb_components",
-            "pages/X",
-            &entry,
-        );
-        assert!(
-            footer.starts_with("{ let routeNameNode = 'home'; if (routeNameNode != undefined) {"),
-            "{footer}"
-        );
-        assert!(footer.contains("), routeNameNode, {"), "{footer}");
-        assert!(footer.contains("} else { registerNamedRoute("), "{footer}");
-        // Both calls carry the storage argument.
-        assert_eq!(
-            footer.matches("new X(undefined, {}, pageStorage)").count(),
-            2
-        );
-    }
 
-    /// A bare `@Entry` keeps one unbraced statement (fixtures/accessor-pair golden tail).
-    #[test]
-    fn a_plain_entry_keeps_one_statement() {
-        let footer = named_route_footer(
-            ModulePackageForm::default(),
-            "X",
-            "b",
-            "entry",
-            "xb_components",
-            "pages/X",
-            &EntryArguments::default(),
-        );
-        assert!(footer.starts_with("registerNamedRoute("), "{footer}");
-        assert!(footer.contains("new X(undefined, {})"), "{footer}");
-        assert!(!footer.contains("routeNameNode"), "{footer}");
-    }
 
-    /// `process_module_package.js` 的四个开关：每一行都按原文的对象字面量写。
-    ///
-    /// 探针：默认行（hvolt 唯一可达行）与 409 份 golden 的 footer 一致；其余四行按
-    /// `routerOrNavPathWrite`/`integratedHspType`/`moduleType` 的原文取值。
-    #[test]
-    fn the_footer_follows_the_module_package_switches() {
-        let footer = |form: ModulePackageForm| {
-            named_route_footer(
-                form,
-                "X",
-                "b",
-                "entry",
-                "xb_components",
-                "pages/X",
-                &EntryArguments::default(),
-            )
-        };
-        // followWithHap 行：hvolt 的每个 HAP 构建都是这一行（fixtures 409 份 golden）。
-        let hap = footer(ModulePackageForm::default());
-        assert!(hap.contains("pagePath: \"pages/X\""), "{hap}");
-        assert!(
-            hap.contains("pageFullPath: \"xb_components/src/main/ets/pages/X\""),
-            "{hap}"
-        );
-        assert!(hap.contains("integratedHsp: \"false\""), "{hap}");
-        assert!(hap.contains("moduleType: \"followWithHap\""), "{hap}");
-        assert!(hap.contains("bundleName: \"b\""), "{hap}");
-        // closedSourceHar 行：compileHar 保留 pagePath（HAR 默认值）并清空 pageFullPath。
-        let har = footer(ModulePackageForm {
-            compile_har: true,
-            ..Default::default()
-        });
-        assert!(
-            har.contains("pagePath: \"__harDefaultPagePath__\""),
-            "{har}"
-        );
-        assert!(har.contains("pageFullPath: \"\""), "{har}");
-        assert!(
-            har.contains("integratedHsp: \"__harDefaultIntegratedHspType__\""),
-            "{har}"
-        );
-        assert!(har.contains("moduleType: \"closedSourceHar\""), "{har}");
-        // byteCodeHar 行：pagePath 取 projectRootPath 相对路径（= pageFullPath）。
-        let byte_code = footer(ModulePackageForm {
-            compile_har: true,
-            byte_code_har: true,
-            ..Default::default()
-        });
-        assert!(
-            byte_code.contains("pagePath: \"xb_components/src/main/ets/pages/X\""),
-            "{byte_code}"
-        );
-        assert!(
-            byte_code.contains("moduleType: \"byteCodeHar\""),
-            "{byte_code}"
-        );
-        assert!(byte_code.contains("pageFullPath: \"\""), "{byte_code}");
-        // sharedHsp / integratedHsp 行：compileShared 生效，integratedHsp 再翻两个属性。
-        let shared = footer(ModulePackageForm {
-            compile_shared: true,
-            ..Default::default()
-        });
-        assert!(shared.contains("moduleType: \"sharedHsp\""), "{shared}");
-        assert!(shared.contains("integratedHsp: \"false\""), "{shared}");
-        let integrated = footer(ModulePackageForm {
-            compile_shared: true,
-            integrated_hsp: true,
-            ..Default::default()
-        });
-        assert!(
-            integrated.contains("moduleType: \"integratedHsp\""),
-            "{integrated}"
-        );
-        assert!(
-            integrated.contains("integratedHsp: \"true\""),
-            "{integrated}"
-        );
-    }
 
-    /// `isDynamic()` 把两个模块属性换成运行期标识符：`bundleName: __BUNDLE_NAME__`，不带引号。
-    #[test]
-    fn a_dynamic_footer_names_the_run_time_bundle() {
-        let footer = named_route_footer(
-            ModulePackageForm {
-                dynamic: true,
-                ..Default::default()
-            },
-            "X",
-            "b",
-            "entry",
-            "xb_components",
-            "pages/X",
-            &EntryArguments::default(),
-        );
-        assert!(footer.contains("bundleName: __BUNDLE_NAME__"), "{footer}");
-        assert!(footer.contains("moduleName: __MODULE_NAME__"), "{footer}");
-        assert!(!footer.contains("\"__BUNDLE_NAME__\""), "{footer}");
-    }
 }
 
 // ===========================================================================

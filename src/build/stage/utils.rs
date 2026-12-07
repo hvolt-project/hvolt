@@ -415,33 +415,12 @@ impl FieldInfo {
         self.decorators.iter().any(|d| d == name)
     }
 
-    /// The key as a string literal, when the decorator carried a literal.
-    pub(crate) fn key_literal(&self) -> Option<String> {
-        self.key_value.as_ref().map(|value| {
-            format!(
-                "\"{}\"",
-                crate::build::ets_compile::escape_string_literal(value)
-            )
-        })
-    }
 
     pub(crate) fn is_immutable(&self) -> bool {
         // `immutableDecorators` in process_component_member.js: these get no setter.
         self.has("ObjectLink") || self.has("BuilderParam") || self.has("Env")
     }
 
-    /// The `: T` a declaration carries, or nothing.
-    ///
-    /// A field written without a type annotation is declared without one: the reference copies
-    /// the type node it found and writes none when there was none (`private uiContext;`,
-    /// measured 2026-11-06 on clashbox's `HomePage`). Inventing `Object` changed the shape of
-    /// every such member and of its `_Params` entry.
-    pub(crate) fn type_annotation(&self) -> String {
-        match self.type_text.as_deref() {
-            Some(text) => format!(": {text}"),
-            None => String::new(),
-        }
-    }
 }
 
 /// A struct-level `@Builder` method: a component-producing body compiled like `build()`.

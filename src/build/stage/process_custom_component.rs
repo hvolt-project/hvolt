@@ -30,31 +30,6 @@ pub(crate) fn construct_params(text: &str, link_fields: &[String]) -> String {
     rewrite_bindings(text, Binding::Backstore, link_fields)
 }
 
-/// The object `updateStateVarsOfChildByElmtId` forwards: the fields the child re-reads.
-pub(crate) fn state_vars_object(
-    node: &UiNode,
-    meta: &crate::build::compile::component_index::Meta,
-) -> String {
-    if meta.state_vars.is_empty() {
-        return "{}".to_string();
-    }
-    let Some(written) = node.create_args.as_deref() else {
-        return "{}".to_string();
-    };
-    let written = written.trim();
-    let wanted: Vec<String> = fields_of(written)
-        .into_iter()
-        .filter(|field| meta.state_vars.iter().any(|name| name == &field.key))
-        .map(|field| {
-            format!(
-                "{}: {}",
-                field.key,
-                rewrite_tokens(&written[field.start..field.end], Binding::Accessor)
-            )
-        })
-        .collect();
-    format!("{{ {} }}", wanted.join(", "))
-}
 
 /// Which of the reference's two `@Link` spellings a params object is written in.
 ///
@@ -82,11 +57,6 @@ pub(crate) enum Binding {
     Accessor,
 }
 
-/// A child component's parameters are read from the parent: `this.count` written as a
-/// constructor argument is `this.__count`, and a `$field` binding follows the same rule.
-pub(crate) fn rewrite_backstores(text: &str) -> String {
-    rewrite_bindings(text, Binding::Backstore, &[])
-}
 
 /// One params object, or one expression, read in the form the target side needs.
 ///

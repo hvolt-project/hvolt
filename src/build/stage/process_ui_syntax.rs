@@ -1069,24 +1069,6 @@ fn worker_script_url(
     None
 }
 
-/// `@Extend(Text) function mono(size) { .fontFamily('mono') }`
-/// → `function __Text__mono(size) { Text.fontFamily('mono'); }`
-pub(crate) fn emit_extend(extend: &ExtendFn) -> String {
-    let mut out = format!(
-        "function __{}__{}({}): void {{\n",
-        extend.comp, extend.name, extend.params_text
-    );
-    for (attribute, args) in &extend.body {
-        out.push_str(&format!(
-            "    {}.{}({});\n",
-            extend.comp,
-            attribute,
-            args.join(", ")
-        ));
-    }
-    out.push_str("}\n");
-    out
-}
 
 /// `@AnimatableExtend(Text) function animWidth(width: number) { .width(width) }`
 /// → `function animWidth(width: number, elmtId, isInitialRender, parent): void { … }`
@@ -1191,68 +1173,6 @@ pub(crate) fn emit_animatable_extend(
     out
 }
 
-/// `@Builder function badge(x) { Text(x) }`
-/// → `function badge(x) { this.observeComponentCreation2(…); … }`
-///
-/// The body is emitted against the file's own tables. `EXTEND_ATTRIBUTE` and
-/// `GLOBAL_STYLE_FUNCTION` are filled per file (`isExtendFunctionNode`,
-/// `process_component_build.js`), and a `@Builder function` is a free function: it sees every
-/// `@Extend` the file declares and the `@Styles function`s no struct owns, even though it
-/// belongs to none of them. Without the tables a `.fancy(…)` written in a builder body falls
-/// through to a plain attribute write (`Text.fancy(…)`) instead of the generated helper
-/// (`__Text__fancy(…)`), which is what the reference emits (measured: `@mcui/mccharts`
-/// `pageView/Tooltip.ts`, whose `globalBuilder` calls the file's `@Extend(Text) fancy`).
-pub(crate) fn emit_builder(
-    builder: &Builder,
-    builders: &[Builder],
-    extends: &[ExtendFn],
-    styles: &[StyleFn],
-) -> Result<String, String> {
-    let mut out = String::new();
-    // The comment block above the declaration is printed over the emitted signature, ahead of
-    // its `export` (measured: `fixtures/declaration-comments`).
-    for comment in &builder.comment {
-        out.push_str(comment);
-        out.push('\n');
-    }
-    if builder.is_export {
-        out.push_str("export ");
-    }
-    // A builder renders into its caller's view stack, so the reference takes the parent as a
-    // trailing parameter and hands it to every child construction inside the body
-    // (`parent ? parent : this`). The declared parameter names stay as written — `ConnectBuilder`
-    // is emitted as `export function ConnectBuilder(name: string, param: Object, parent = null)`
-    // from `export function ConnectBuilder(name: string, param: Object)`.
-    let declared = params_text(&builder.params);
-    let params = if declared.is_empty() {
-        "parent = null".to_string()
-    } else {
-        format!("{declared}, parent = null")
-    };
-    out.push_str(&format!("function {}({params}) {{\n", builder.name));
-    let body = builder.body.clone();
-    // `parent` is a parameter here, not the `const parent` a `@LocalBuilder` declares, so only
-    // the receiver changes.
-    let _parent = crate::build::stage::process_component_build::GlobalBuilderScope::enter();
-    match build_body::typed_ui::body_items(&body, 1) {
-        Some(items) => {
-            let mut body = String::new();
-            build_body::emit(&items, &mut body, "    ", builders, extends, styles);
-            out.push_str(&capture_single_parameter(builder, &body));
-        }
-        None => {
-            // A body the walker cannot read is emitted as written: a wrong shape here would be
-            // worse than an unrendered block.
-            for line in builder.body.lines() {
-                out.push_str("    ");
-                out.push_str(line.trim_start());
-                out.push('\n');
-            }
-        }
-    }
-    out.push_str("}\n");
-    Ok(out)
-}
 
 /// `parseGlobalBuilderParams` (process_component_build.js) records a `firstParam` only when the
 /// builder declares **one** parameter, and that parameter is what the body carries across a
@@ -1285,37 +1205,6 @@ fn parameter_name(param: &str) -> Option<String> {
     .then(|| head.to_string())
 }
 
-fn capture_single_parameter(builder: &Builder, body: &str) -> String {
-    // `parseGlobalBuilderParams` requires exactly one parameter (`1 === e.length`); a builder
-    // with two keeps both names as written and gets no capture.
-    if builder.params.len() != 1 {
-        return body.to_string();
-    }
-    let Some(name) = builder
-        .params
-        .as_slice()
-        .first()
-        .and_then(|param| parameter_name(param))
-    else {
-        return body.to_string();
-    };
-    let mut out = format!("    const __{name}__ = {name};\n");
-    // `createItemCreationArgs` appends the captured name to the `itemCreation(…)` call a deep
-    // render starts with, the same way `createComponentCreationArrowParams` appends it to the
-    // arrow parameters.
-    out.push_str(
-        &body
-            .replace(
-                "(elmtId, isInitialRender) =>",
-                &format!("(elmtId, isInitialRender, {name} = __{name}__) =>"),
-            )
-            .replace(
-                "itemCreation(elmtId, isInitialRender);",
-                &format!("itemCreation(elmtId, isInitialRender, {name});"),
-            ),
-    );
-    out
-}
 
 /// `true` when the parameter's type text carries a default initializer: a top-level `=` that is
 /// not the arrow of a function type (`=>`). `size: number = 1` is a default; `onClose: () => void`
@@ -1797,75 +1686,8 @@ mod mask_tests {
 mod builder_tests {
     use super::*;
 
-    /// An `@Extend` helper writes its chain onto the component it extends.
-    #[test]
-    fn an_extend_helper_writes_its_chain() {
-        let out = emit_extend(&ExtendFn {
-            name: "mono".to_string(),
-            comp: "Text".to_string(),
-            params_text: "size: number".to_string(),
-            body: vec![("fontFamily".to_string(), vec!["'mono'".to_string()])],
-            order: 0,
-            source_order: 0,
-        });
-        assert!(
-            out.contains("function __Text__mono(size: number): void {"),
-            "{out}"
-        );
-        assert!(out.contains("Text.fontFamily('mono');"), "{out}");
-    }
 
-    /// A `@Builder` function emits the view protocol, with the parent passed in last.
-    #[test]
-    fn a_builder_function_emits_the_view_protocol() {
-        let out = emit_builder(
-            &Builder {
-                name: "badge".to_string(),
-                params: vec!["t: string".to_string()],
-                body: "Text(t)".to_string(),
-                is_export: false,
-                order: 0,
-                comment: Vec::new(),
-            },
-            &[],
-            &[],
-            &[],
-        )
-        .expect("emit");
-        assert!(
-            out.contains("function badge(t: string, parent = null) {"),
-            "{out}"
-        );
-        assert!(out.contains("Text.create(t);"), "{out}");
-    }
 
-    /// An optional parameter keeps its written type but is still captured by name.
-    #[test]
-    fn an_optional_builder_parameter_is_captured_by_its_name() {
-        let out = emit_builder(
-            &Builder {
-                name: "tag".to_string(),
-                params: vec!["text?: string".to_string()],
-                body: "Text(text)".to_string(),
-                is_export: false,
-                order: 0,
-                comment: Vec::new(),
-            },
-            &[],
-            &[],
-            &[],
-        )
-        .expect("emit");
-        assert!(
-            out.contains("function tag(text?: string, parent = null) {"),
-            "{out}"
-        );
-        assert!(out.contains("const __text__ = text;"), "{out}");
-        assert!(
-            out.contains("(elmtId, isInitialRender, text = __text__) =>"),
-            "{out}"
-        );
-    }
 }
 
 /// The arrow function a `CustomDialogController`'s `builder:` field receives.
@@ -2111,33 +1933,6 @@ pub(crate) fn set_router_map(entries: &[crate::build::deps::pipeline::RouterMapE
     }
 }
 
-/// The `NavigationBuilderRegister` block a file's end carries, or `None` when it has nothing
-/// to register.
-///
-/// The reference registers only the pairs whose `buildFunction` is a global `@Builder`
-/// function (`GLOBAL_CUSTOM_BUILDER_METHOD`), and writes them into one IIFE per file, after
-/// every declaration the file emits.
-pub(crate) fn navigation_init(page: &str, declared: &[&str]) -> Option<String> {
-    let map = router_map().read().ok()?;
-    let entries = map.get(page)?;
-    let calls: Vec<String> = entries
-        .iter()
-        .filter(|entry| declared.contains(&entry.build_function.as_str()))
-        .map(|entry| {
-            format!(
-                "        NavigationBuilderRegister(\"{}\", wrapBuilder({}));",
-                entry.name, entry.build_function
-            )
-        })
-        .collect();
-    if calls.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "(function () {{\n    if (typeof NavigationBuilderRegister === \"function\") {{\n{}\n    }}\n}})();",
-        calls.join("\n")
-    ))
-}
 
 // ---------------------------------------------------------------------------
 // The diagnostics `process_ui_syntax.js` raises.
@@ -3691,36 +3486,6 @@ mod navigation_init_equivalence {
             .unwrap_or_else(|| panic!("the emitter's text must lower:\n{text}"))
     }
 
-    #[test]
-    fn the_register_block_matches_the_emitter() {
-        set_router_map(&[
-            crate::build::deps::pipeline::RouterMapEntry {
-                name: "detail".to_string(),
-                build_function: "DetailBuilder".to_string(),
-                page_source_file: PAGE.to_string(),
-            },
-            crate::build::deps::pipeline::RouterMapEntry {
-                name: "other".to_string(),
-                build_function: "OtherBuilder".to_string(),
-                page_source_file: PAGE.to_string(),
-            },
-        ]);
-        let direct = navigation_init_aim(PAGE, &["DetailBuilder"]).expect("one entry registers");
-        let text = navigation_init(PAGE, &["DetailBuilder"]).expect("the emitter answers too");
-        assert_eq!(
-            abc_of(&aim_file(vec![direct])),
-            abc_of(&parsed(&text)),
-            "the construction and the emitter disagree; emitter text:\n{text}"
-        );
-        assert!(
-            navigation_init_aim(PAGE, &[]).is_none(),
-            "no declared builder registers nothing"
-        );
-        assert!(
-            navigation_init_aim("pages/Absent", &["DetailBuilder"]).is_none(),
-            "a page outside the map registers nothing"
-        );
-    }
 }
 
 #[cfg(test)]

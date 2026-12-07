@@ -18,24 +18,6 @@ use crate::aim::node::AimFile;
 use crate::build::ets::sendable::SendableFacts;
 use crate::build::stage::process_import::{emit_import, KitEntry, ValueArm};
 
-/// Lower one plain module to the TypeScript that `es2abc` compiles.
-///
-/// Every statement is carried over as written; an import is rewritten from its tree node — the
-/// request it names, and the bindings the file actually reads — and the two ArkTS-only
-/// decorators are blanked, their directive facts handed to [`lower_to_aim`]'s AIM stage.
-///
-/// A source the parser rejects is an error rather than a fallback: a second, text-based path
-/// would produce a file the compiler cannot fully describe, and the failure would surface as a
-/// missing symbol at run time instead of here.
-pub(crate) fn lower(
-    src: &str,
-    kits: &BTreeMap<String, BTreeMap<String, KitEntry>>,
-) -> Result<String, String> {
-    // The text carries no directive prologue: the `@Sendable` / `@Concurrent` facts travel as
-    // `DirectiveFlags` and the AIM print writes them (see [`lower_to_aim`]). The transpile chain
-    // hands the facts over itself, so it asks for the text alone here.
-    prepare(src, kits).map(|(opened, _)| opened)
-}
 
 /// What the plain route hands its caller: the lowered file as AIM nodes, or the text the
 /// pre-P6.2 pipeline produced.

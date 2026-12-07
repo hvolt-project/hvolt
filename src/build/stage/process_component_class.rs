@@ -2,21 +2,9 @@
 //
 // The reference's `processComponentClass(structNode, errors, checker, …)`
 // (`process_component_class.js:48`) returns `createClassDeclaration(modifiers, name,
-// typeParameters, updateHeritageClauses(node, errors), members)`: the heritage clause picks
-// the base class, `processMembers` orders the members, and
-// `checkFinalizeConstruction` decides the file's header polyfill. `getEntryNameFunction`
-// (`:222`) is the static `getEntryName()` an `@Entry` page carries.
-//
-// One `struct` per class: a file may declare several, and each picks its own base class
-// through `protocol_for`.
+// typeParameters, updateHeritageClauses(node, errors), members)`: the heritage cla
 
-use crate::build::stage::process_component_build::{
-    emit_initial_render, emit_struct_builder_method,
-};
-use crate::build::stage::process_component_member::{
-    emit_v1_field_init, emit_v1_initial_params, emit_v1_update_state_vars,
-};
-use crate::build::stage::process_struct_componentV2::emit_v2_class;
+
 use crate::build::stage::utils::{ComponentInfo, Protocol};
 
 /// What one source file says that every class of it needs, read once from its tokens.
@@ -88,33 +76,11 @@ pub(crate) struct FileFacts {
         std::collections::BTreeMap<usize, std::collections::BTreeSet<String>>,
 }
 
-/// `createReusableV2ReflectFunction` (process_struct_componentV2.js): the helper a `@ReusableV2`
-/// class is decorated with.
-///
-/// `process_ui_syntax.js` unshifts it once per file, after `checkContextStack()` and ahead of
-/// every `_Params` interface, and `processStructComponentV2` puts the decorator on the class.
-pub(crate) fn reusable_v2_reflect_function() -> &'static str {
-    "function __ReusableV2_Inner_Decorator__(BaseClass) { Reflect.defineProperty(BaseClass.prototype, \"isReusable_\", { get: () => true }); }"
-}
 
-/// The decorator `createReusableV2ReflectFunction` defines, as it is written above a class.
-pub(crate) const REUSABLE_V2_CLASS_DECORATOR: &str = "@__ReusableV2_Inner_Decorator__";
 
-/// `contextStackPushOrPop(PUSH, [this])` (process_component_class.js).
-pub(crate) const CONTEXT_STACK_PUSH: &str =
-    "PUV2ViewBase.contextStack && PUV2ViewBase.contextStack.push(this);";
 
-/// `contextStackPushOrPop(POP, [])` (process_component_class.js).
-pub(crate) const CONTEXT_STACK_POP: &str =
-    "PUV2ViewBase.contextStack && PUV2ViewBase.contextStack.pop();";
 
-/// `globalBuilderParamAssignment()` (process_ui_syntax.js): the parent a local builder renders
-/// into, `null` when no component is being rendered.
-pub(crate) const BUILDER_PARENT: &str = "const parent = PUV2ViewBase.contextStack && PUV2ViewBase.contextStack.length ? PUV2ViewBase.contextStack[PUV2ViewBase.contextStack.length - 1] : null;";
 
-/// `parentConditionalExpression()` (process_component_build.js): the receiver a child
-/// construction takes inside a builder body.
-pub(crate) const BUILDER_PARENT_EXPR: &str = "parent ? parent : this";
 
 /// Whether a declared type is one the reference's `getDeclarationType`
 /// (`process_component_member.js`) calls simple.
@@ -399,10 +365,6 @@ fn is_basic_type_text(part: &str, facts: &FileFacts, depth: usize) -> bool {
         || decl_is_simple(part, facts, depth)
 }
 
-/// The header `checkContextStack()` writes (process_component_class.js).
-pub(crate) fn context_stack_header() -> &'static str {
-    "if (PUV2ViewBase.contextStack === undefined) {\n    Reflect.set(PUV2ViewBase, \"contextStack\", []);\n}"
-}
 
 /// Read the file's `@LocalBuilder` declarations from its tokens.
 ///
@@ -533,146 +495,9 @@ pub(crate) fn file_facts(source: &str) -> FileFacts {
     }
 }
 
-/// The `<Component>_Params` interface a component's constructor takes.
-///
-/// Only V1 structs get one: `ViewV2` construction reads the raw `params` object itself
-/// (`initParam` / `"x" in params`), so the reference emits no interface for a V2 struct
-/// (measured: component-v2 golden, 2026-11-05).
-/// The comment block the member at `index` carries from the member after it.
-///
-/// The reference prints the next member's leading trivia inside the statement or declaration it
-/// synthesizes for this member — but only when the two declarations are adjacent in the source.
-/// A method in between stops it (measured: `fixtures/comment-leading`, marker
-/// `GAP_AFTER_METHODS`, which the golden keeps out of the constructor when a method separates
-/// the two fields; the same shape is why `fixtures/configuration-page` does not carry
-/// `// ContextMenu 列表项 动态替换用` into `currentRadioConfigData`).
-fn carried_comments(comp: &ComponentInfo, index: usize) -> Vec<String> {
-    let Some(current) = comp.fields.get(index) else {
-        return Vec::new();
-    };
-    // The next member decides what is carried: a plain field hands over its own block, and a
-    // method hands over the block written above it — the reference moves that block into the
-    // declaring field's type argument as well (measured: `fixtures/carry-gate`, whose fourth
-    // group carries a method's doc block). `build` is not in `method_offsets` (it is emitted
-    // as `initialRender`), so its own offset is checked too and stops the carry.
-    let next_field = comp.fields.get(index + 1).map(|field| field.offset);
-    let next_method = comp
-        .method_offsets
-        .iter()
-        .copied()
-        .chain(
-            comp.struct_builder_methods
-                .iter()
-                .map(|method| method.offset),
-        )
-        .filter(|offset| *offset > current.offset)
-        .min();
-    let next_build = (comp.build_offset > current.offset).then_some(comp.build_offset);
-    match (next_field, next_method, next_build) {
-        (Some(field), method, build)
-            if method.is_none_or(|m| field <= m) && build.is_none_or(|b| field <= b) =>
-        {
-            comp.fields[index + 1].comment.clone()
-        }
-        // `build()` is the nearest following member: the field carries the block written above
-        // it. Without this arm the block fell through to `Vec::new()` and the constructor lost
-        // the copy the reference prints there (`Index.ts:523`, `this.addProvidedVar(…)` then
-        // `// TODO 6.0(20)光效` and `// @Provide lightSourceType …`). A method written below
-        // `build()` must not take it: `build` comes first in that file, and the old guard let
-        // the method arm claim the block or drop it entirely.
-        (_, method, Some(build)) if method.is_none_or(|m| build < m) => comp.build_comment.clone(),
-        (_, Some(method), build) if build.is_none_or(|b| method <= b) => {
-            let which = comp
-                .method_offsets
-                .iter()
-                .position(|offset| *offset == method);
-            let text = which
-                .map(|position| comp.methods[position].as_str())
-                .or_else(|| {
-                    comp.struct_builder_methods
-                        .iter()
-                        .find(|builder| builder.offset == method)
-                        .map(|_| "")
-                });
-            text.map(leading_comment_block).unwrap_or_default()
-        }
-        _ => Vec::new(),
-    }
-}
 
-/// The comment block a method's text starts with, as lines ready for the type argument.
-///
-/// A block comment spans lines and ends at `*/`; a line comment ends at its own newline. The
-/// cut stops at the first line that is neither, so the method's signature and body never
-/// enter the type argument.
-fn leading_comment_block(text: &str) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut in_block = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if in_block {
-            lines.push(trimmed.to_string());
-            if trimmed.contains("*/") {
-                in_block = false;
-            }
-            continue;
-        }
-        if trimmed.starts_with("/*") {
-            lines.push(trimmed.to_string());
-            in_block = !trimmed.contains("*/");
-            continue;
-        }
-        if trimmed.starts_with("//") {
-            lines.push(trimmed.to_string());
-            continue;
-        }
-        break;
-    }
-    while lines.last().is_some_and(|line| line.is_empty()) {
-        lines.pop();
-    }
-    lines
-}
 
-/// Whether the member is written without a decorator, without an accessibility keyword and
-/// without `readonly` — the shape whose source node the reference keeps reusing in the
-/// statements it synthesizes.
-pub(crate) fn is_plain_member(f: &crate::build::stage::utils::FieldInfo) -> bool {
-    f.decorator().is_none() && f.accessibility.is_none() && !f.is_readonly
-}
 
-pub(crate) fn emit_params(out: &mut String, comp: &ComponentInfo) {
-    // Every non-static field, in source order, optional (process_component_class.js
-    // `processMembers`). A static member is not part of the constructor contract, so the
-    // reference leaves it out of the interface (measured: fixtures/_static-member golden).
-    out.push_str(&format!("interface {}_Params {{\n", comp.name));
-    for f in comp.fields.iter().filter(|f| !f.is_static) {
-        // A custom-decorator member is not part of the constructor contract: the reference never
-        // calls `createVariableInitStatement` for it, and the interface entry is created there, so
-        // `_Params` stays without the field (measured: probe-customdeco-noinit and -adjacent, whose
-        // `interface Index_Params { }` is empty while `setInitiallyProvidedValue` keeps its
-        // `if (params.x !== undefined) { this.x = params.x; }`).
-        if crate::build::stage::process_component_member::custom_decorator_member(f) {
-            continue;
-        }
-        // A plain member — no decorator, no accessibility keyword, not `readonly` — keeps its
-        // comment block here as well, because the reference's synthesized interface entry
-        // reuses the source node (`fixtures/comment-leading`: `/* MEMBER_PLAIN */` appears
-        // three times, once of them above `dlg2?:`). A decorated, `public` or `readonly`
-        // member gets no copy here (markers `MEMBER_PUBLIC`, `MEMBER_STATE`, measured
-        // 2026-11-07).
-        if is_plain_member(f) {
-            for comment in &f.comment {
-                out.push_str(&format!(
-                    "    {}\n",
-                    crate::build::ets::comments::reindent_block(comment, "    ")
-                ));
-            }
-        }
-        out.push_str(&format!("    {}?{};\n", f.name, f.type_annotation()));
-    }
-    out.push_str("}\n");
-}
 
 /// `@Component({ freezeWhenInactive: … })` on the struct named `name`: the initializer the
 /// reference passes to `super["initAllowComponentFreeze"](…)`.
@@ -962,337 +787,18 @@ fn mem_opt_value(source: &str, arguments: &[crate::build::lex::Token<'_>]) -> Op
     None
 }
 
-/// The generated component class for one `struct`.
-pub(crate) fn emit_class(
-    out: &mut String,
-    comp: &ComponentInfo,
-    protocol: Protocol,
-    local: &FileFacts,
-) -> Result<(), String> {
-    if protocol.v2 {
-        emit_v2_class(out, comp, local)?;
-    } else {
-        emit_v1_class(out, comp, local)?;
-    }
-    Ok(())
-}
 
-/// `addRerenderFunc` (process_component_class.js): the dirty-element pass, bracketed by the
-/// context stack when the file declares a `@LocalBuilder`.
-pub(crate) fn emit_rerender(out: &mut String, local: &FileFacts) {
-    out.push_str("    rerender() {\n");
-    if local.present {
-        out.push_str(&format!("        {CONTEXT_STACK_PUSH}\n"));
-    }
-    out.push_str("        this.updateDirtyElements();\n");
-    if local.present {
-        out.push_str(&format!("        {CONTEXT_STACK_POP}\n"));
-    }
-    out.push_str("    }\n");
-}
 
-/// V1 lowering: `@Component` struct → `ViewPU` class.
-///
-/// Member order follows process_component_class.js `processMembers`: constructor, then
-/// `setInitiallyProvidedValue` / `updateStateVars` / `purgeVariableDependenciesOnElmtId` /
-/// `aboutToBeDeleted`, then the backstore declarations with their accessors, then methods.
-pub(crate) fn emit_v1_class(
-    out: &mut String,
-    comp: &ComponentInfo,
-    local: &FileFacts,
-) -> Result<(), String> {
-    // A child's constructor arguments read this struct's backstores, so the emitter needs the
-    // names before any call site inside `build()` is rendered.
-    let backstores: Vec<String> = comp
-        .fields
-        .iter()
-        .filter(|field| field.decorator().is_some())
-        .map(|field| field.name.clone())
-        .collect();
-    crate::build::ets_compile::set_v1_fields(&backstores);
-    out.push_str(&format!(
-        "{}class {} extends ViewPU {{\n",
-        if comp.is_exported { "export " } else { "" },
-        comp.name
-    ));
-    // `initConstructorParams` (partial-update mode) + `addConstructor`.
-    out.push_str("    constructor(parent, params, __localStorage, elmtId = -1, paramsLambda = undefined, extraInfo) {\n");
-    out.push_str("        super(parent, __localStorage, elmtId, extraInfo);\n");
-    out.push_str("        if (typeof paramsLambda === \"function\") {\n            this.paramsGenerator_ = paramsLambda;\n        }\n");
-    // `@Component({ freezeWhenInactive: … })`: the reference opens the constructor with the guard
-    // that hands the flag to the base class, and only when the base implements it. Which struct
-    // gets it is a per-struct decision — `processMembers` hands that struct's own decorators to
-    // `decoratorAssignParams` — so a plain parent declared in the same file as a frozen child
-    // emits nothing, and the value is the property's own initializer, not a hard-coded `true`
-    // (measured on the probes /tmp/t-probe-freeze-opt and /tmp/probe-freeze-3level2).
-    if let Some(freeze) = &comp.freeze_when_inactive {
-        out.push_str("        if (super[\"initAllowComponentFreeze\"] && typeof super[\"initAllowComponentFreeze\"] === \"function\") {\n");
-        out.push_str(&format!(
-            "            super[\"initAllowComponentFreeze\"]({freeze});\n"
-        ));
-        out.push_str("        }\n");
-    }
-    for (index, f) in comp.fields.iter().enumerate() {
-        // The constructor statement of one member carries the comment block of the member
-        // after it, right before the arguments the reference appends (measured:
-        // `fixtures/comment-leading`, `new ObservedPropertySimplePU(1` + the next member's
-        // `/* MEMBER_READONLY */` + `, this, "tagged");`).
-        let carried = carried_comments(comp, index);
-        emit_v1_field_init(out, f, local, &carried);
-    }
-    // `decoratorComponentParamForReusable` (process_component_class.js): the reference hands the
-    // guard to `updateConstructor(…, [...C, ...e], !0)`, i.e. it lands **after** the member
-    // assignments and before `setInitiallyProvidedValue`, not in the constructor's head where
-    // the freeze flag sits today. The argument is the property's own initializer, passed
-    // through as written. Only the struct that declares the property carries it (measured:
-    // probe-memopt-members, where `MemberCard` has it after `this.plain = 3;` and the sibling
-    // `Index` has none; probe-reuse-memopt, whose struct declares no members, so the two
-    // positions coincide there).
-    if let Some(strategy) = &comp.mem_opt_strategy {
-        out.push_str("        if (super[\"__setReusableMemOptStrategy__Internal\"] && typeof super[\"__setReusableMemOptStrategy__Internal\"] === \"function\") {\n");
-        out.push_str(&format!(
-            "            super[\"__setReusableMemOptStrategy__Internal\"]({strategy});\n"
-        ));
-        out.push_str("        }\n");
-    }
-    out.push_str("        this.setInitiallyProvidedValue(params);\n");
-    for f in &comp.fields {
-        if let Some(watcher) = &f.watch_method {
-            out.push_str(&format!(
-                "        this.declareWatch(\"{}\", this.{});\n",
-                f.name, watcher
-            ));
-        }
-    }
-    out.push_str("        this.finalizeConstruction();\n    }\n");
-    emit_v1_initial_params(out, comp);
-    emit_v1_update_state_vars(out, comp);
-    // `addDeleteParamsFunc`: every field with a backstore is purged and deleted.
-    out.push_str("    purgeVariableDependenciesOnElmtId(rmElmtId) {\n");
-    for f in comp.fields.iter().filter(|f| f.decorator().is_some()) {
-        out.push_str(&format!(
-            "        this.__{}.purgeDependencyOnElmtId(rmElmtId);\n",
-            f.name
-        ));
-    }
-    out.push_str("    }\n");
-    out.push_str("    aboutToBeDeleted() {\n");
-    for f in comp.fields.iter().filter(|f| f.decorator().is_some()) {
-        out.push_str(&format!("        this.__{}.aboutToBeDeleted();\n", f.name));
-    }
-    out.push_str("        SubscriberManager.Get().delete(this.id__());\n        this.aboutToBeDeletedInternal();\n    }\n");
-    // A `@Reusable` component is bound to a new element id when it leaves the reuse pool:
-    // `addDeleteParamsFunc(…, true)` → `createRecycleElmt` (process_component_class.js).
-    if comp.is_reusable {
-        out.push_str("    updateRecycleElmtId(oldElmtId, newElmtId) {\n");
-        for f in comp.fields.iter().filter(|f| f.decorator().is_some()) {
-            out.push_str(&format!(
-                "        this.__{}.updateElmtId(oldElmtId, newElmtId);\n",
-                f.name
-            ));
-        }
-        out.push_str("    }\n");
-    }
-    emit_members(out, comp, local, FieldDecl::V1)?;
-    emit_rerender(out, local);
-    // `createResetStateVarsOnReuseForV1` (process_component_class.js) runs when the reference
-    // sees `compatibleSdkVersion >= 26` (`isCompatibleVersionOverTarget(26)`), and it is not a
-    // `@Reusable`-only output: the predicate it is paired with, `isReusableComponent(t, !1)`,
-    // compares the struct's decorators against `COMPONENT_DECORATOR_COMPONENT` when its second
-    // argument is false — "carries `@Component`", not "carries `@Reusable`" (the name misleads;
-    // measured on /tmp/memopt-truth/fixtures/probe-memopt-members, where the plain `Index` emits
-    // an empty method beside the reused `MemberCard`). The default project targets API 17, where
-    // `updateRecycleElmtId` above stays the whole reuse hook (measured: reusable golden).
-    if crate::build::ets::api_available::uses_recycle_render_stack() {
-        emit_v1_reset_state_vars(out, comp);
-    }
-    emit_entry_name(out, comp);
-    out.push_str("}\n");
-    Ok(())
-}
 
-/// One slot of the generated class body, in the order the struct wrote it.
-pub(crate) enum Member {
-    /// An index into `ComponentInfo::methods`.
-    Method(usize),
-    /// An index into `ComponentInfo::struct_builder_methods`.
-    Builder(usize),
-    /// `build()`: emitted as `initialRender()` where the struct declares it.
-    Render,
-    /// An index into `ComponentInfo::fields`: the declaration takes the field's own slot, because
-    /// both `processMembers` and `processStructMembersV2` push it where the struct wrote it,
-    /// inside the same loop that pushes the methods.
-    Field(usize),
-}
 
-/// Which declaration a field slot takes.
-///
-/// The two protocols put a member in different places. A V1 member becomes a `__name` backstore
-/// with accessors (or a plain declaration plus the `@CustomDialog` controller setter); a V2
-/// member keeps its decorators and has no backstore at all.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum FieldDecl {
-    V1,
-    V2,
-}
 
-/// Emit the struct's members in declaration order, with `build()` become `initialRender()`.
-///
-/// The reference lays the class out the way the struct was written: a method declared after
-/// `build()` lands after `initialRender()`, and a struct-level `@Builder` keeps its place among
-/// the ordinary methods (measured: `fixtures/member-shapes`, `Xb_GeneralListItem` in clashbox,
-/// 2026-11-06). Emitting every method first and the render last moved both. The same holds for
-/// V2, where a field declared after a method is emitted after it (measured:
-/// `fixtures/v2-member-order`).
-///
-/// The struct's `@Reusable` fact is established here, not in `initialRender`: the members keep
-/// declaration order, so a `@Builder` declared above `build()` is rendered before the render
-/// body, and a flag written only there would leave that builder reading the previous struct's
-/// value (measured: clashbox `StylesEdit.ets`, whose `EditTitleBuilder` inherited `ProxyNode`'s
-/// `@Reusable` — five writes wrapped in `if (isInitialRender)` where the reference writes them
-/// flat).
-pub(crate) fn emit_members(
-    out: &mut String,
-    comp: &ComponentInfo,
-    local: &FileFacts,
-    fields: FieldDecl,
-) -> Result<(), String> {
-    // Each struct establishes its own flag; without this write a `@Builder` body inherits the
-    // residue of the struct emitted before it.
-    crate::build::ets_compile::set_reusable_component(comp.is_reusable);
-    let mut slots: Vec<(usize, Member)> = Vec::new();
-    for (index, offset) in comp.method_offsets.iter().enumerate() {
-        slots.push((*offset, Member::Method(index)));
-    }
-    for (index, method) in comp.struct_builder_methods.iter().enumerate() {
-        slots.push((method.offset, Member::Builder(index)));
-    }
-    // `processMembers` and `processStructMembersV2` both walk the struct body once and push each
-    // member as they meet it, so a field lands where it was written — after the methods declared
-    // above it (measured: `Shortcuts.ts`, whose `private ShortcutsPromptAction` follows the
-    // methods). Emitting the fields as a block ahead of the methods moves every member after it.
-    for (index, field) in comp.fields.iter().enumerate() {
-        slots.push((field.offset, Member::Field(index)));
-    }
-    slots.push((comp.build_offset, Member::Render));
-    slots.sort_by_key(|(offset, _)| *offset);
-    for (_, member) in slots {
-        match member {
-            Member::Method(index) => {
-                // A plain `get`/`set` accessor written inside a V1 struct does not reach the
-                // emitted class: the reference drops it, and the `build()` body that reads the
-                // name keeps reading it. Measured on `fixtures/accessor-pair` (the emitted
-                // `Index.ts` has no accessor, the runtime literal then carries every method in
-                // one buffer) and on a probe with an accessor inside a plain class, which the
-                // reference keeps — so the drop is a struct rule, not a class rule.
-                let text = comp.methods[index].trim_start();
-                let accessor =
-                    fields_is_v1(&fields) && (text.starts_with("get ") || text.starts_with("set "));
-                if !accessor {
-                    // The method text is handed over as written: the printer lays it out, so no
-                    // re-indentation happens here.
-                    out.push_str(&comp.methods[index]);
-                    out.push('\n');
-                }
-            }
-            Member::Builder(index) => {
-                emit_struct_builder_method(out, comp, &comp.struct_builder_methods[index], local)
-            }
-            Member::Render => emit_initial_render(out, comp, local)?,
-            Member::Field(index) => match fields {
-                FieldDecl::V1 => {
-                    crate::build::stage::process_component_member::emit_v1_field_declaration(
-                        out,
-                        &comp.fields[index],
-                        local,
-                        // The reference carries whatever comment block the next member
-                        // declares, decoration or not: a `@Consume` before a plain field, a
-                        // `static` field or a method prints that member's block inside the
-                        // type argument (measured: `fixtures/carry-gate`, where all four
-                        // successors carry).
-                        &carried_comments(comp, index),
-                    );
-                    crate::build::stage::process_component_member::emit_controller_set(
-                        out,
-                        comp,
-                        &comp.fields[index],
-                    );
-                }
-                FieldDecl::V2 => {
-                    crate::build::stage::process_struct_componentV2::emit_v2_field_declaration(
-                        out,
-                        &comp.fields[index],
-                    );
-                }
-            },
-        }
-    }
-    Ok(())
-}
 
-/// Whether this struct declares its fields the V1 way.
-fn fields_is_v1(fields: &FieldDecl) -> bool {
-    matches!(fields, FieldDecl::V1)
-}
 
-/// `resetStateVarsOnReuse` for a V1 component: the reuse hook the reference adds at API 26.
-///
-/// The body is the block the member pass filled while reading the struct, so three decorators
-/// contribute, and they do so in source order (measured: probe-v1-reuse26, `@LocalStorageProp
-/// ls`, `@Consume c1`, `@Link l1`, `@StorageProp sp`, `@Consume c2` in that order):
-/// - `@StorageProp name` / `@LocalStorageProp name` → `this.__name.resetSource()` — NO argument,
-///   unlike the `@Link` form (`createStoragePropReuseDecl`, pushed by `createVariableInitStatement`
-///   for both decorators);
-/// - `@Consume name` → `this.reInitializeConsume(<key>, "<name>"[, <initial>])`, its arguments
-///   coming from the same builder the constructor line uses (`consume_call_args`), because the
-///   reference hands one array `e` to both calls.
-///
-/// `@State`, `@Prop`, `@ObjectLink`, `@StorageLink`, `@LocalStorageLink`, a watched `@State` and
-/// a plain field add nothing (probe-memopt-decorators).
-///
-/// The `@Link` statements are the last group, not interleaved: `createResetStateVarsOnReuseForV1`
-/// walks `linkCollection` and appends `t.push(createReusePropertyDecl(e))` to the body it was
-/// handed, after the per-member statements are already in it. The golden for
-/// probe-v1-reuse26 shows the split: `this.__ls.resetSource()`, `this.reInitializeConsume('k1',
-/// "c1")`, `this.__sp.resetSource()`, `this.reInitializeConsume('k1', "c2", 'dflt')`, then
-/// `this.__l1.resetSource(params.l1)`.
-pub(crate) fn emit_v1_reset_state_vars(out: &mut String, comp: &ComponentInfo) {
-    out.push_str("    public resetStateVarsOnReuse(params: Object): void {\n");
-    for f in comp.fields.iter().filter(|field| !field.is_static) {
-        if f.has("Consume") {
-            out.push_str(&format!(
-                "        this.reInitializeConsume({});\n",
-                crate::build::stage::process_component_member::consume_call_args(f)
-            ));
-        } else if f.has("StorageProp") || f.has("LocalStorageProp") {
-            out.push_str(&format!("        this.__{}.resetSource();\n", f.name));
-        }
-    }
-    for f in comp.fields.iter().filter(|field| field.has("Link")) {
-        out.push_str(&format!(
-            "        this.__{}.resetSource(params.{});\n",
-            f.name, f.name
-        ));
-    }
-    out.push_str("    }\n");
-}
 
-/// Only an `@Entry` component carries the entry name.
-pub(crate) fn emit_entry_name(out: &mut String, comp: &ComponentInfo) {
-    if comp.is_entry {
-        out.push_str(&format!(
-            "    static getEntryName(): string {{\n        return \"{}\";\n    }}\n",
-            comp.name
-        ));
-    }
-}
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        context_stack_header, file_facts, freeze_when_inactive_option, is_simple_type_text,
-        reuse_mem_opt_option,
-    };
+    use super::{file_facts, freeze_when_inactive_option, is_simple_type_text, reuse_mem_opt_option};
 
     /// The file-level flag and the declared names come from the decorator, whatever modifier
     /// the declaration carries (`process_component_class.js` `isBuilderOrLocalBuilder`).
@@ -1431,14 +937,6 @@ mod tests {
         assert_eq!(same.len(), 1, "同一个声明出现两次不算冲突");
     }
 
-    /// The header is the reference's `checkContextStack()` text.
-    #[test]
-    fn the_header_is_the_reference_statement() {
-        assert_eq!(
-            context_stack_header(),
-            "if (PUV2ViewBase.contextStack === undefined) {\n    Reflect.set(PUV2ViewBase, \"contextStack\", []);\n}"
-        );
-    }
 
     /// A union of primitives is simple while a union with `undefined` is not: `getDeclarationType`
     /// drops the nullable members first and then judges the survivors, so `string | number` keeps

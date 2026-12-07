@@ -75,9 +75,6 @@ pub(crate) fn strip_comments(text: &str) -> String {
     crate::build::lex::without_comments(text)
 }
 
-pub(crate) fn escape_string_literal(name: &str) -> String {
-    crate::build::ets::types::escape_string_literal(name)
-}
 
 pub(crate) fn builtin_component_names() -> &'static [String] {
     crate::build::ets::types::builtin_component_names()
@@ -110,13 +107,3 @@ pub(crate) fn parse_build_at(
     }
 }
 
-pub(crate) fn emit_ui(
-    items: &[UiItem],
-    out: &mut String,
-    indent: &str,
-    builders: &[Builder],
-    extends: &[ExtendFn],
-    styles: &[StyleFn],
-) {
-    crate::build::ets::build_body::emit(items, out, indent, builders, extends, styles)
-}
