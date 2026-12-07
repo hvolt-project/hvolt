@@ -41,8 +41,6 @@ use crate::build::stage::utils::ComponentInfo;
 
 use crate::build::ets::Builder;
 
-#[allow(dead_code)]
-// 过渡期豁免（用户裁定 A，R7C 债务）：直构只由等价门禁调用，R7C 接生产 + 删旧 emitter 后必须删除本 allow 与旧 emitter。
 pub(crate) mod aim_build;
 
 /// R7C: the class builder reads the direct `initialRender` body here.

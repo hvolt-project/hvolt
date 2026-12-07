@@ -100,19 +100,6 @@ thread_local! {
     static GATE_INDEX: RefCell<Option<&'static ComponentMap>> = const { RefCell::new(None) };
 }
 
-/// Install a component table for the calling thread, replacing the previous one.
-#[cfg(test)]
-pub(crate) fn set_gate_index(map: ComponentMap) {
-    let table: &'static ComponentMap = Box::leak(Box::new(map));
-    GATE_INDEX.with(|slot| *slot.borrow_mut() = Some(table));
-}
-
-/// Drop the calling thread's table, so lookups fall back to the build's.
-#[cfg(test)]
-pub(crate) fn clear_gate_index() {
-    GATE_INDEX.with(|slot| *slot.borrow_mut() = None);
-}
-
 /// Publish the project-wide builder-function names.
 pub fn set_builders(names: std::collections::BTreeSet<String>) {
     let _ = BUILDERS.set(names);

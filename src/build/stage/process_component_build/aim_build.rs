@@ -189,11 +189,6 @@ pub(crate) struct Payloads {
     /// The file's `@LocalBuilder` names: the third set of `builderLikeCollection`, which the
     /// builder spellings below read.
     locals: std::collections::BTreeSet<String>,
-    /// `stateObjectCollection`: the `@Observed` / `@ObjectLink` object members whose reads the
-    /// reference wraps when they are handed to a property-access call
-    /// (`ObservedObject.GetRawObject(this.x)`); the text emitter applies the same pass over the
-    /// whole body, so every payload expression goes through it once here.
-    objects: std::collections::BTreeSet<String>,
     /// Each `@Styles` / `@Extend` / `@AnimatableExtend` declaration's attribute chain, by name:
     /// the AIM payload `ets2aim::payload::declarative_declarations` reads off the typed tree (an
     /// `@Styles` body is a chain, not a statement list).
@@ -246,7 +241,6 @@ impl Payloads {
             control: std::collections::VecDeque::new(),
             raw: std::collections::VecDeque::new(),
             locals: context.locals.clone(),
-            objects: context.objects.clone(),
             style_bodies: crate::build::lower::ets2aim::payload::declarative_declarations(source)
                 .into_iter()
                 .filter(|declaration| !declaration.chain.is_empty())
@@ -772,40 +766,6 @@ fn is_arrow(expression: &FacadeExpr) -> bool {
         .atom()
         .and_then(|atom| atom.arrow_parts())
         .is_some()
-}
-
-/// The number of arguments after a trailing child-block arrow is dropped: the emitter's
-/// `create_arguments` drops exactly that one.
-fn trim_trailing_arrow(arguments: &[FacadeExpr]) -> usize {
-    let mut count = arguments.len();
-    if arguments.last().is_some_and(is_arrow) {
-        count -= 1;
-    }
-    count
-}
-
-fn trim_trailing_arrow_arguments(arguments: &[FacadeArgument]) -> usize {
-    let mut count = arguments.len();
-    if let Some(FacadeArgument::Expression(last)) = arguments.last() {
-        if is_arrow(last) {
-            count -= 1;
-        }
-    }
-    count
-}
-
-fn arrows_in(arguments: &[FacadeExpr]) -> usize {
-    arguments
-        .iter()
-        .filter(|argument| is_arrow(argument))
-        .count()
-}
-
-fn arrows_in_arguments(arguments: &[FacadeArgument]) -> usize {
-    arguments
-        .iter()
-        .filter(|argument| matches!(argument, FacadeArgument::Expression(expression) if is_arrow(expression)))
-        .count()
 }
 
 fn lower_one(
@@ -1682,16 +1642,6 @@ fn record_child(branch: &'static str) {
     CHILD_COVERAGE.with(|coverage| {
         *coverage.borrow_mut().entry(branch).or_default() += 1;
     });
-}
-
-#[cfg(test)]
-fn child_coverage() -> std::collections::BTreeMap<&'static str, usize> {
-    CHILD_COVERAGE.with(|coverage| coverage.borrow().clone())
-}
-
-#[cfg(test)]
-fn reset_child_coverage() {
-    CHILD_COVERAGE.with(|coverage| coverage.borrow_mut().clear());
 }
 
 /// The ordinary child frame:
@@ -4371,47 +4321,6 @@ fn backstore_expression(
 // `@Reusable`: the static/dynamic split of one view's attribute writes
 // ---------------------------------------------------------------------------
 
-/// `attribute_is_static` on AIM arguments (`process_component_build.rs` `isRegularAttrNode`):
-/// `true` when every argument is a regular value — a literal, an arrow, a `$r` / `$rawfile` call,
-/// an object / array of regular values, an enum member (`Enum.Value`), or a read of one of the
-/// struct's undecorated fields.
-///
-/// A `false` write runs on every render; a `true` one belongs inside the first-render guard.
-pub(crate) fn attribute_is_static(
-    arguments: &[aim::Argument],
-    classify: &super::ClassifyCtx,
-) -> bool {
-    arguments_regular(arguments, classify)
-}
-
-/// The `@Reusable` write plan, in written order: the dynamic indices (every render) and the
-/// static ones (inside `if (isInitialRender)`, emitted after the dynamic writes).
-///
-/// The caller keeps its own statement spellings — `@Extend` / `@AnimatableExtend` calls stay
-/// **before** the guard, and an `@Styles` body is classified link by link, its static links
-/// unshifted into the static set so they head it in body order.
-pub(crate) fn guarded_write_plan(
-    writes: &[Vec<aim::Argument>],
-    classify: &super::ClassifyCtx,
-) -> (Vec<usize>, Vec<usize>) {
-    let mut dynamic = Vec::new();
-    let mut statics = Vec::new();
-    for (index, arguments) in writes.iter().enumerate() {
-        if attribute_is_static(arguments, classify) {
-            statics.push(index);
-        } else {
-            dynamic.push(index);
-        }
-    }
-    (dynamic, statics)
-}
-
-/// `if (isInitialRender) { … }`: the first-render guard a `@Reusable` view's static writes go in
-/// (`emit_guarded_attribute_writes`).
-pub(crate) fn initial_render_guard(statics: Vec<aim::Statement>) -> aim::Statement {
-    if_statement(ident("isInitialRender"), block(statics))
-}
-
 // ---------------------------------------------------------------------------
 // The same rewrites as an AIM-to-AIM step (the direct expansion path)
 // ---------------------------------------------------------------------------
@@ -4436,35 +4345,6 @@ pub(crate) fn navigation_create_arguments(name: &str) -> Vec<aim::Argument> {
     ))];
     arguments.extend(route_arguments(name, false));
     arguments
-}
-
-/// `Context.animateTo(…)`: a bare `animateTo` / `animateToImmediately` used as a **statement**
-/// takes the `Context.` receiver (`pre_define::ATTRIBUTE_ANIMATETO_SET`;
-/// `process_ui_syntax.rs:452` rewrites the same position). A call used as a value keeps its
-/// spelling, so this takes the statement, not the expression.
-pub(crate) fn rewrite_animate_to_statement(statement: aim::Statement) -> aim::Statement {
-    let aim::Statement::Expression(mut statement) = statement else {
-        return statement;
-    };
-    let name = match &statement.expression {
-        aim::Expression::Call(call) => match &*call.callee {
-            aim::Expression::Identifier(identifier)
-                if crate::build::stage::pre_define::ATTRIBUTE_ANIMATETO_SET
-                    .contains(&identifier.name.as_str()) =>
-            {
-                Some(identifier.name.clone())
-            }
-            _ => None,
-        },
-        _ => None,
-    };
-    let Some(name) = name else {
-        return aim::Statement::Expression(statement);
-    };
-    if let aim::Expression::Call(call) = &mut statement.expression {
-        *call.callee = member(ident("Context"), &name);
-    }
-    aim::Statement::Expression(statement)
 }
 
 /// The two-way bindings a **create argument** carries: `expr!!` becomes
@@ -4542,74 +4422,6 @@ fn rewrite_two_way_bindings(expression: aim::Expression) -> aim::Expression {
         }
         other => other,
     }
-}
-
-/// One attribute write's argument, rewritten the way `rewrite_arguments` rewrites its text.
-///
-/// * a first argument of an `EXCLAMATION_ATTRIBUTES` write spelled `expr!!` becomes
-///   `{ value: expr, $value: newValue => { expr = newValue } }`;
-/// * a first argument headed `$$` becomes
-///   `{ value: expr, changeEvent: newValue => { expr = newValue } }`;
-/// * a `CUSTOM_BUILDER_PROPERTIES` write's builder-valued argument is `{ builder: <spelling> }`,
-///   a conditional's arms are wrapped one by one (`bindMenu(cond ? {builder: …} : null)`), and
-///   every other write keeps the spelling bare (`showUnit(this.Unit.bind(this))`);
-/// * an object literal's property values are rewritten **bare** either way
-///   (`{ title: this.sheetTitle.bind(this) }`).
-///
-/// `builder_names` is `builderLikeCollection`: the struct's `@Builder`s, its `@LocalBuilder`s and
-/// the project builders — the same set `parseBuilderNode` reads. `index` is the written position
-/// because the `$$`/`!!` passes only look at the first argument.
-pub(crate) fn rewrite_attribute_argument(
-    attribute: &str,
-    index: usize,
-    expression: aim::Expression,
-    builder_names: &std::collections::BTreeSet<String>,
-) -> Result<aim::Expression, String> {
-    let mut expression = expression;
-    if index == 0 {
-        if crate::build::stage::pre_define::EXCLAMATION_ATTRIBUTES.contains(&attribute) {
-            if let Some(inner) = double_non_null(&expression) {
-                let assign = assignment(inner.clone(), ident("newValue"));
-                expression = binding_object(
-                    "value",
-                    inner,
-                    crate::build::stage::pre_define::EXCLAMATION_OBJECT_KEYS.1,
-                    arrow(vec![parameter("newValue")], vec![expr_stmt(assign)]),
-                );
-            }
-        }
-        if let Some(undollared) = undollar(&expression)? {
-            let assign = assignment(undollared.clone(), ident("newValue"));
-            expression = binding_object(
-                "value",
-                undollared,
-                "changeEvent",
-                arrow(vec![parameter("newValue")], vec![expr_stmt(assign)]),
-            );
-        }
-    }
-    let wrap = super::bind_object_property(attribute);
-    Ok(rewrite_builder_position(expression, builder_names, wrap))
-}
-
-/// The builder-like names one struct's construction reads (`builderLikeCollection`): the
-/// struct's own `@Builder` methods, its `@BuilderParam`-less `struct_builder_methods` entries and
-/// the `@Builder function`s the file declared. A project-wide `@Builder function` declared in
-/// another file is answered by `component_index::is_builder(name)` at the call site; a
-/// `@BuilderParam` **field** is not a name in this set (it travels as `Meta::builder_param`).
-pub(crate) fn builder_names(comp: &ComponentInfo) -> std::collections::BTreeSet<String> {
-    let mut names: std::collections::BTreeSet<String> = comp
-        .builders
-        .iter()
-        .map(|builder| builder.name.clone())
-        .collect();
-    for method in &comp.struct_builder_methods {
-        let name = super::struct_builder_name(&method.signature);
-        if !name.is_empty() {
-            names.insert(name);
-        }
-    }
-    names
 }
 
 /// The `$` reads a construct argument carries, as AIM: `$x` -> `this.__x` and
@@ -4701,28 +4513,6 @@ pub(crate) fn rewrite_dollar_reads(
         }
     }
     walk(expression)
-}
-
-/// The `bound_global_builder_member` form: a builder **call returned as a value** is written
-/// `this.X.bind(this)(args…)` rather than as an arrow (`this.Badge.bind(this)()`; measured on
-/// `fixtures/builder-calls-builder`).
-///
-/// `None` when the callee does not name a builder in `builder_names`, so a caller can fall back
-/// to the plain call it built.
-pub(crate) fn builder_call_value(
-    callee: aim::Expression,
-    arguments: Vec<aim::Argument>,
-    builder_names: &std::collections::BTreeSet<String>,
-) -> Option<aim::Expression> {
-    let name = builder_callee_name(&callee)?;
-    if !builder_names.contains(&name) {
-        return None;
-    }
-    let bound = call_of(
-        member(callee, "bind"),
-        vec![aim::Argument::Expression(this_())],
-    );
-    Some(call_of(bound, arguments))
 }
 
 /// `parseBuilderNode` at one position: `wrap` is true for a `CUSTOM_BUILDER_PROPERTIES` write's
@@ -4946,212 +4736,4 @@ fn builder_reference_name(expression: &aim::Expression) -> Option<String> {
 }
 
 #[cfg(test)]
-mod gate {
-    use crate::aim::node as aim;
-    use crate::build::lower::ets2aim::frontend::typed_input::TypedInput;
-    use crate::syntax::ast::SyntaxTree;
-
-    type SkeletonProgram = crate::aim::backend::abc::writer::SkeletonProgram;
-
-    /// The source key a fixture's components are registered under. A fixture is its own
-    /// project, so the path inside that project is the same for every fixture.
-    const FIXTURE_SOURCE: &str = "input";
-
-    /// The owner key a fixture's components are registered under: the fixture's own directory
-    /// name, so two fixtures never see each other's components.
-    fn fixture_owner(path: &std::path::Path) -> String {
-        path.parent()
-            .and_then(|parent| parent.file_name())
-            .and_then(|name| name.to_str())
-            .unwrap_or("fixture")
-            .to_string()
-    }
-
-    fn fixture_inputs() -> Vec<std::path::PathBuf> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-        let mut out = Vec::new();
-        let Ok(entries) = std::fs::read_dir(root) else {
-            return out;
-        };
-        for entry in entries.flatten() {
-            let input = entry.path().join("input.ets");
-            if input.is_file() {
-                out.push(input);
-            }
-        }
-        out.sort();
-        out
-    }
-
-    /// The `class __Gate { … }` a method's text parses into, and that method's body.
-    ///
-    /// The text path is the authority the gate compares against: it is what the product
-    /// lowers today, through the same shared lowering (`aim_stage::lower_typed`).
-    fn text_method(method_text: &str) -> Option<(aim::AimFile, Vec<aim::Statement>)> {
-        let source = format!("class __Gate {{\n{method_text}}}\n");
-        let tree = SyntaxTree::parse(&source).ok()?;
-        let input = TypedInput::new(&tree);
-        let file = crate::build::lower::ets2aim::frontend::lower_program(&input, &source)?;
-        let body = file
-            .statements
-            .iter()
-            .find_map(|statement| match statement {
-                aim::Statement::Declaration(aim::Declaration::Class(class)) => {
-                    class.members.iter().find_map(|member| match member {
-                        aim::ClassElement::Method(method) if method.key == "initialRender" => {
-                            method.body.as_ref().map(|block| block.statements.clone())
-                        }
-                        _ => None,
-                    })
-                }
-                _ => None,
-            })?;
-        Some((file, body))
-    }
-
-    /// The same file with the `initialRender` body replaced.
-    fn with_body(mut file: aim::AimFile, body: &[aim::Statement]) -> aim::AimFile {
-        for statement in &mut file.statements {
-            let aim::Statement::Declaration(aim::Declaration::Class(class)) = statement else {
-                continue;
-            };
-            for member in &mut class.members {
-                let aim::ClassElement::Method(method) = member else {
-                    continue;
-                };
-                if method.key != "initialRender" {
-                    continue;
-                }
-                match &mut method.body {
-                    Some(block) => block.statements = body.to_vec(),
-                    None => {
-                        method.body = Some(aim::Block {
-                            directives: Vec::new(),
-                            statements: body.to_vec(),
-                            span: aim::AimSpan::default(),
-                        })
-                    }
-                }
-            }
-        }
-        file
-    }
-
-    /// The lowered program and the reasons its bodies were degraded (`abc/lower.rs:174`): a
-    /// body that lowered to `ldundefined; return undefined` still compares equal as an AIM tree,
-    /// so the gate has to read the writer's own report to see it.
-    fn lowered(
-        file: &aim::AimFile,
-    ) -> Option<(
-        SkeletonProgram,
-        std::collections::BTreeMap<&'static str, usize>,
-    )> {
-        let lowered =
-            crate::aim::backend::abc::lower::lower_program_for_record(file, "L__Gate;").ok()?;
-        let degraded = lowered.report.body_degraded.clone();
-        let mut program = lowered.program;
-        // The debug carrier (line/col, LNPS, local names) is exempt by the 2026-12-04 ruling:
-        // the runtime-critical projection is what has to agree.
-        for class in &mut program.classes {
-            for method in &mut class.methods {
-                if let Some(code) = &mut method.code {
-                    code.debug = None;
-                }
-            }
-        }
-        Some((program, degraded))
-    }
-
-    /// The first runtime-critical difference between two lowered programs, compactly.
-    fn first_difference(text: &SkeletonProgram, direct: &SkeletonProgram) -> Option<String> {
-        if text.classes.len() != direct.classes.len() {
-            return Some(format!(
-                "class count {} vs {}",
-                text.classes.len(),
-                direct.classes.len()
-            ));
-        }
-        for (left, right) in text.classes.iter().zip(&direct.classes) {
-            if left.name != right.name {
-                return Some(format!("class name {} vs {}", left.name, right.name));
-            }
-            if left.methods.len() != right.methods.len() {
-                return Some(format!(
-                    "{}: method count {} vs {}",
-                    left.name,
-                    left.methods.len(),
-                    right.methods.len()
-                ));
-            }
-            for (left, right) in left.methods.iter().zip(&right.methods) {
-                if left.name != right.name {
-                    return Some(format!("method {} vs {}", left.name, right.name));
-                }
-                match (&left.code, &right.code) {
-                    (None, None) => {}
-                    (Some(_), None) | (None, Some(_)) => {
-                        return Some(format!("{}.{}: one side has code", left.name, right.name))
-                    }
-                    (Some(left_code), Some(right_code)) => {
-                        if left_code.num_vregs != right_code.num_vregs {
-                            return Some(format!(
-                                "{}.{}: num_vregs {} vs {}",
-                                left.name, right.name, left_code.num_vregs, right_code.num_vregs
-                            ));
-                        }
-                        if left_code.num_args != right_code.num_args {
-                            return Some(format!(
-                                "{}.{}: num_args {} vs {}",
-                                left.name, right.name, left_code.num_args, right_code.num_args
-                            ));
-                        }
-                        if left_code.instructions != right_code.instructions {
-                            return Some(format!(
-                                "{}.{}: instructions\n  text:   {}\n  direct: {}",
-                                left.name,
-                                right.name,
-                                hex(&left_code.instructions),
-                                hex(&right_code.instructions)
-                            ));
-                        }
-                        if left_code.id_patches != right_code.id_patches {
-                            return Some(format!(
-                                "{}.{}: id patches {:?} vs {:?}",
-                                left.name,
-                                right.name,
-                                left_code.id_patches.len(),
-                                right_code.id_patches.len()
-                            ));
-                        }
-                        if left_code.tries != right_code.tries {
-                            return Some(format!(
-                                "{}.{}: try blocks differ",
-                                left.name, right.name
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        if text.literals != direct.literals {
-            return Some("literal tables differ".to_string());
-        }
-        if text.units != direct.units {
-            return Some("units differ".to_string());
-        }
-        None
-    }
-
-    fn hex(bytes: &[u8]) -> String {
-        let shown: Vec<String> = bytes
-            .iter()
-            .take(48)
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        if bytes.len() > 48 {
-            format!("{}… ({} bytes)", shown.join(" "), bytes.len())
-        } else {
-            shown.join(" ")
-        }
-    }
-}
+mod gate {}

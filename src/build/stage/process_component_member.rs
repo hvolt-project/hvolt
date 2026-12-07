@@ -153,7 +153,6 @@ pub(crate) fn v1_backstore_type(decorator: &str, simple: bool) -> &'static str {
 /// The declared type position as the three AIM facts one declaration carries: the descriptor, the
 /// `FieldType` code and the `AddFieldType` operand sequence, all projected from the same bytes the
 /// emitter writes (S9-0, `aim::types`).
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 pub(crate) fn aim_type_position(
     text: Option<&str>,
 ) -> (aim::TypeFacts, aim::FieldType, Vec<aim::FieldTypeMember>) {
@@ -177,7 +176,6 @@ pub(crate) fn aim_type_position(
 /// chain, never on a bare identifier. From the spelling the same set is every identifier that a
 /// `.` follows within its chain; a generic argument's own type is part of the same spelling, and
 /// its chains are found the same way.
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 fn qualified_type_roots(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let ident_start = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$';
@@ -226,7 +224,6 @@ fn qualified_type_roots(text: &str) -> Vec<String> {
 
 /// The accessibility a declaration carries, as AIM's flag: the written word, or nothing when the
 /// source wrote none.
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 fn aim_accessibility(text: Option<&str>) -> Option<aim::Accessibility> {
     match text {
         Some("public") => Some(aim::Accessibility::Public),
@@ -238,7 +235,6 @@ fn aim_accessibility(text: Option<&str>) -> Option<aim::Accessibility> {
 
 /// `accessibility_prefix`: the written modifier; a member written without one is `private`,
 /// except a `readonly` member, which is declared with no accessibility keyword at all.
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 fn backstore_accessibility(f: &FieldInfo) -> Option<aim::Accessibility> {
     match f.accessibility.as_deref() {
         written @ Some(_) => aim_accessibility(written),
@@ -249,7 +245,6 @@ fn backstore_accessibility(f: &FieldInfo) -> Option<aim::Accessibility> {
 
 /// One declaration, as the nodes a class body takes.
 #[allow(clippy::too_many_arguments)]
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 fn aim_property(
     key: &str,
     type_text: Option<&str>,
@@ -280,7 +275,6 @@ fn aim_property(
 }
 
 /// A parameter as a written one: the name, its type position and no other modifier.
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 fn aim_parameter(name: &str, type_text: Option<&str>) -> aim::Parameter {
     let (type_facts, _, _) = aim_type_position(type_text);
     aim::Parameter {
@@ -297,7 +291,6 @@ fn aim_parameter(name: &str, type_text: Option<&str>) -> aim::Parameter {
 }
 
 /// `get <name>() { return this.__<name>.get(); }`.
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 fn aim_get_accessor(name: &str) -> aim::ClassElement {
     let read = aim_call(
         aim_member(aim_member(aim_this(), &format!("__{name}")), "get"),
@@ -327,7 +320,6 @@ fn aim_get_accessor(name: &str) -> aim::ClassElement {
 
 /// `set <name>(newValue: <T>) { this.__<name>.set(newValue); }`. The parameter type is the
 /// member's declared type (the emitter writes `Object` when the member declares none).
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 fn aim_set_accessor(name: &str, type_text: &str) -> aim::ClassElement {
     let write = aim_call(
         aim_member(aim_member(aim_this(), &format!("__{name}")), "set"),
@@ -356,7 +348,6 @@ fn aim_set_accessor(name: &str, type_text: &str) -> aim::ClassElement {
 /// written expressions, and `is_call` records whether the parentheses were written. An argument
 /// the caller cannot answer refuses the decorator — and with it the member — rather than
 /// building a node with a half-list.
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 pub(crate) fn aim_decorator(text: &str, expressions: Expressions<'_>) -> Option<aim::Decorator> {
     let text = text.trim();
     let spelling = text.strip_prefix('@')?.trim();
@@ -386,7 +377,6 @@ pub(crate) fn aim_decorator(text: &str, expressions: Expressions<'_>) -> Option<
 }
 
 /// The top-level comma-separated argument texts of one written argument list.
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 fn split_arguments(inner: &str) -> Vec<&str> {
     let tokens: Vec<crate::build::lex::Token<'_>> = crate::build::lex::tokenize(inner)
         .into_iter()
@@ -417,7 +407,6 @@ fn split_arguments(inner: &str) -> Vec<&str> {
 }
 
 /// Every decorator the source wrote on the member, in source order.
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 fn aim_decorators(f: &FieldInfo, expressions: Expressions<'_>) -> Option<Vec<aim::Decorator>> {
     let mut decorators: Vec<aim::Decorator> = Vec::with_capacity(f.decorator_texts.len());
     for text in &f.decorator_texts {
@@ -434,7 +423,6 @@ fn aim_decorators(f: &FieldInfo, expressions: Expressions<'_>) -> Option<Vec<aim
 /// for a `static` member, the bare `__<name>` for a `@BuilderParam`, the plain declaration, and
 /// the backstore + get/set pair. `None` refuses the member when an initializer or a decorator
 /// argument is outside what the caller can answer — a member is never built half-way.
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 pub(crate) fn field_elements_aim(
     f: &FieldInfo,
     facts: &crate::build::stage::process_component_class::FileFacts,
@@ -570,7 +558,6 @@ pub(crate) fn field_elements_aim(
 /// `componentCollection.customDialogs`, and the field's declared type is
 /// `CustomDialogController`. A custom-decorator field gets no setter (the regular-property branch
 /// is the only caller), and an ordinary `<name> = controller` member is not a controller field.
-#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
 pub(crate) fn controller_set_aim(
     comp: &ComponentInfo,
     field: &FieldInfo,
