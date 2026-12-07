@@ -2446,7 +2446,7 @@ mod codegen {
                 continue;
             };
             let mut scratch = LowerReport::default();
-            let sources = flattened_sources(&aim_file, &record, &mut scratch);
+            let sources = flattened_sources(&aim_file, &record, &mut scratch, false);
             // --- whole-program emission ------------------------------------------
             //
             // One `Program` per **staged source file**, and `progsInfo_` is a
@@ -3001,6 +3001,7 @@ fn an_implicit_constructor_sendable_class_carries_its_field_type_buffer() {
         &mut program,
         &file,
         "entry/src/main/ets/pages/Index",
+        false,
     )
     .expect("lower");
     let names = report.class_buffer_names.clone();
