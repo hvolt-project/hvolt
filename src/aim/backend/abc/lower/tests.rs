@@ -2488,7 +2488,7 @@ mod codegen {
                 record.clone(),
             ));
             staged.sort_by(|left, right| left.0.cmp(&right.0));
-            let mut lowering = ProgramLowering::new();
+            let mut lowering = ProgramLowering::new(false);
             let mut page_report: Option<LowerReport> = None;
             for (_, lowered_page, text, staged_record) in &staged {
                 let owned;

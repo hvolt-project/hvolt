@@ -6149,7 +6149,7 @@ mod tests {
         let staged = direct
             .get(&out.join(package.staging_dir()).join("Nav.ts"))
             .expect("the direct aim");
-        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
+        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new(false);
         lowering
             .push(&staged.aim, "entry/src/main/ets/pages/Index")
             .expect("the AIM must lower");

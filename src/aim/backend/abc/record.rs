@@ -73,7 +73,7 @@ const MODULE_ENTRY: &str = "func_main_0";
 /// `moduleRecordIdx` from the imports and exports.
 pub(crate) fn lower_record(file: &aim::AimFile, record: &str) -> Result<Lowered, LowerError> {
     let mut program = SkeletonProgram::new();
-    let report = lower_record_into(&mut program, file, record)?;
+    let report = lower_record_into(&mut program, file, record, file_has_sendable(file))?;
     Ok(Lowered { program, report })
 }
 
@@ -397,6 +397,7 @@ pub(crate) fn lower_record_into(
     program: &mut SkeletonProgram,
     file: &aim::AimFile,
     record: &str,
+    module_sendable: bool,
 ) -> Result<LowerReport, LowerError> {
     let mut report = LowerReport::default();
 
@@ -525,7 +526,7 @@ pub(crate) fn lower_record_into(
     // (`VariableEnvScope classEnvScope`, `:384-385`) then its buffers
     // (`CreateClassPublicBuffer`, `:402`; sendable: field-type then public, `:633-681`)
     // (`ir/base/classDefinition.cpp:130-220`) -> `func_main_0`'s own entry env last.
-    let sources = flattened_sources(file, record, &mut report);
+    let sources = flattened_sources(file, record, &mut report, module_sendable);
     let filed_names: Vec<String> = sources
         .iter()
         .map(|source| {
@@ -1927,22 +1928,24 @@ fn kind_function(
     KIND_FUNCTION | if sendable { KIND_SENDABLE_FUNCTION } else { 0 }
 }
 
-pub(crate) fn flattened_sources<'a>(
-    file: &'a aim::AimFile,
-    record: &str,
-    report: &mut LowerReport,
-) -> Vec<FlatMethod<'a>> {
-    let mut methods: Vec<FlatMethod<'a>> = Vec::new();
-    // A module that declares any `@Sendable` class puts every class's implicit constructor in
-    // the sendable method regime (`SetFunctionKind` `IsMethod` -> NONE): the reference's
-    // `EntryAbility` constructor in `fixtures/sendable` carries no function-kind byte.
-    let module_sendable = file.statements.iter().any(|statement| match statement {
+/// Whether a file declares any `@Sendable` class (the module-wide sendable regime fact).
+pub(crate) fn file_has_sendable(file: &aim::AimFile) -> bool {
+    file.statements.iter().any(|statement| match statement {
         aim::Statement::Declaration(aim::Declaration::Class(class)) => class.directives.sendable,
         aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportDefault(export)) => {
             matches!(&export.declaration, aim::ExportDefaultDeclarationKind::Class(class) if class.directives.sendable)
         }
         _ => false,
-    });
+    })
+}
+
+pub(crate) fn flattened_sources<'a>(
+    file: &'a aim::AimFile,
+    record: &str,
+    report: &mut LowerReport,
+    module_sendable: bool,
+) -> Vec<FlatMethod<'a>> {
+    let mut methods: Vec<FlatMethod<'a>> = Vec::new();
     for statement in &file.statements {
         match statement {
             aim::Statement::Declaration(declaration) => {

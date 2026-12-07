@@ -601,7 +601,7 @@ mod tests {
             span: span(),
         };
         let file = file_with(function);
-        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
+        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new(false);
         let report = lowering
             .push(&file, RECORD)
             .expect("the hand-built file must lower");

@@ -1256,7 +1256,7 @@ struct Page {
             crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => nodes,
             other => panic!("expected direct AIM, got text: {}", other.text()),
         };
-        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
+        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new(false);
         lowering
             .push(&nodes, "entry/src/main/ets/pages/Index")
             .expect("the AIM must lower");

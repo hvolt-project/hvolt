@@ -170,7 +170,7 @@ fn lower_fixture(case: &Path) -> Option<(SkeletonProgram, String, LowerReport)> 
     let record = record_of(case)?;
     let source = fs::read_to_string(case.join("actual.ts")).ok()?;
     let aim_file = crate::build::lower::staged_text::lower(&source)?;
-    let mut lowering = ProgramLowering::new();
+    let mut lowering = ProgramLowering::new(false);
     let mut page = Some(aim_file);
     for (path, source_record) in project_sources(case) {
         if source_record == record {
