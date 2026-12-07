@@ -2907,7 +2907,7 @@ pub(crate) mod aim_expand {
         tree: &SyntaxTree,
     ) -> Option<aim::ClassDeclaration> {
         // R7C: the declaration is already a node of the file's one typed parse; lower it
-        // directly instead of masking a text slice and reparsing it (no text round-trip).
+        // directly, no masked text slice and no second parse.
         let declaration = item.declaration();
         let inner = declaration.as_ref().unwrap_or(item);
         if !matches!(inner.kind(), ItemKind::Struct | ItemKind::Class) {
