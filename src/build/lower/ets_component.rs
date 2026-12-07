@@ -3123,7 +3123,9 @@ pub(crate) mod aim_expand {
             let inner = declaration.as_ref().unwrap_or(&item);
             let decorators: Vec<crate::syntax::ast::Decorator> = item.decorators().collect();
             let names: Vec<String> = decorators.iter().filter_map(|d| d.name()).collect();
-            let first_decorator = decorators.first().map_or_else(|| item.start(), |d| d.start());
+            let first_decorator = decorators
+                .first()
+                .map_or_else(|| item.start(), |d| d.start());
             let callable = matches!(inner.kind(), ItemKind::Function | ItemKind::ArktsFunction);
             let last = names.last().map(String::as_str).unwrap_or_default();
             // A top-level `@Builder function`: the table emits it where it stood.
@@ -3161,8 +3163,9 @@ pub(crate) mod aim_expand {
                 else {
                     return Err(format!("@Extend at {first_decorator} has no table entry"));
                 };
-                let built = crate::build::stage::process_ui_syntax::extend_aim(extend, &declarations)
-                    .ok_or_else(|| format!("{}: @Extend did not construct", extend.name))?;
+                let built =
+                    crate::build::stage::process_ui_syntax::extend_aim(extend, &declarations)
+                        .ok_or_else(|| format!("{}: @Extend did not construct", extend.name))?;
                 statements.push(built);
                 continue;
             }
@@ -3184,9 +3187,9 @@ pub(crate) mod aim_expand {
             // lists a `class Holder` / a plain `struct`, and those are **plain classes** in the
             // expansion (minimal constructor, members as written), not `ViewPU` skeletons.
             let is_component = component_kind
-                && names
-                    .iter()
-                    .any(|name| name == "Component" || name == "ComponentV2" || name == "CustomDialog");
+                && names.iter().any(|name| {
+                    name == "Component" || name == "ComponentV2" || name == "CustomDialog"
+                });
             if is_component {
                 let component = components
                     .iter()
@@ -3261,29 +3264,23 @@ pub(crate) mod aim_expand {
                 // `PendingDeclaration` (the text emitter's kept statement); when it is one of the
                 // declarations this file rebuilds, the rebuilt class is what the expansion has.
                 Ok(statement) => {
-                    let pending = matches!(
-                        &statement,
-                        aim::Statement::PendingDeclaration(_)
-                    );
+                    let pending = matches!(&statement, aim::Statement::PendingDeclaration(_));
                     if pending && matches!(inner.kind(), ItemKind::Struct | ItemKind::Class) {
                         if let Some(class) = plain_declaration_class(source, &item, &tree) {
-                            statements.push(aim::Statement::Declaration(aim::Declaration::Class(
-                                class,
-                            )));
+                            statements
+                                .push(aim::Statement::Declaration(aim::Declaration::Class(class)));
                             continue;
                         }
                     }
                     statements.push(statement)
                 }
                 Err(reason) => {
-                    let declaration_class = if matches!(
-                        inner.kind(),
-                        ItemKind::Struct | ItemKind::Class
-                    ) {
-                        plain_declaration_class(source, &item, &tree)
-                    } else {
-                        None
-                    };
+                    let declaration_class =
+                        if matches!(inner.kind(), ItemKind::Struct | ItemKind::Class) {
+                            plain_declaration_class(source, &item, &tree)
+                        } else {
+                            None
+                        };
                     match declaration_class {
                         Some(class) => statements
                             .push(aim::Statement::Declaration(aim::Declaration::Class(class))),
@@ -3398,7 +3395,9 @@ pub(crate) mod aim_expand {
             let decorators: Vec<crate::syntax::ast::Decorator> =
                 item.decorators().chain(inner.decorators()).collect();
             let names: Vec<String> = decorators.iter().filter_map(|d| d.name()).collect();
-            let first_decorator = decorators.first().map_or_else(|| item.start(), |d| d.start());
+            let first_decorator = decorators
+                .first()
+                .map_or_else(|| item.start(), |d| d.start());
             let callable = matches!(inner.kind(), ItemKind::Function | ItemKind::ArktsFunction);
             let last = names.last().map(String::as_str).unwrap_or_default();
             if let Some(builder) = file.builders.iter().find(|b| b.order == inner.start()) {
@@ -3428,8 +3427,9 @@ pub(crate) mod aim_expand {
                 else {
                     return Err(format!("@Extend at {first_decorator} has no table entry"));
                 };
-                let built = crate::build::stage::process_ui_syntax::extend_aim(extend, &declarations)
-                    .ok_or_else(|| format!("{}: @Extend did not construct", extend.name))?;
+                let built =
+                    crate::build::stage::process_ui_syntax::extend_aim(extend, &declarations)
+                        .ok_or_else(|| format!("{}: @Extend did not construct", extend.name))?;
                 statements.push(built);
                 continue;
             }
@@ -3530,7 +3530,6 @@ pub(crate) mod aim_expand {
             .ok_or_else(|| format!("{name}: @AnimatableExtend did not construct"))
     }
 
-
     /// One AIM expression per written expression text, for the constructors that read the
     /// emitter's carrier texts (`FieldInfo::initial`, decorator argument texts): the same text
     /// resolved to the typed tree node it is a slice of, then lowered from that node.
@@ -3600,13 +3599,12 @@ pub(crate) mod aim_expand {
         if parts.len() >= 2
             && parts.iter().all(|part| {
                 !part.is_empty()
-                    && part
-                        .chars()
-                        .next()
-                        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || first == '$')
-                    && part
-                        .chars()
-                        .all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '$')
+                    && part.chars().next().is_some_and(|first| {
+                        first.is_ascii_alphabetic() || first == '_' || first == '$'
+                    })
+                    && part.chars().all(|character| {
+                        character.is_ascii_alphanumeric() || character == '_' || character == '$'
+                    })
             })
         {
             let mut expression: Option<aim::Expression> = None;
@@ -3700,7 +3698,7 @@ pub(crate) mod aim_expand {
         None
     }
 
-/// One component's class, as the statements the writer takes.
+    /// One component's class, as the statements the writer takes.
     #[allow(clippy::too_many_arguments)] // the tables a class is built from, all distinct
     fn class_of(
         component: &ComponentInfo,
@@ -3792,7 +3790,9 @@ pub(crate) mod aim_expand {
             component,
             &expressions,
         )));
-        members.push(aim::ClassElement::Method(class::update_state_vars_aim(component)));
+        members.push(aim::ClassElement::Method(class::update_state_vars_aim(
+            component,
+        )));
         members.push(aim::ClassElement::Method(class::purge_aim(component)));
         members.push(aim::ClassElement::Method(class::about_to_be_deleted_aim(
             component,
@@ -3840,9 +3840,11 @@ pub(crate) mod aim_expand {
                         .find(|field| field.offset == offset)
                         .ok_or_else(|| format!("{}: no field at {offset}", component.name))?;
                     members.extend(field_members_aim(field, local, source, input, item)?);
-                    if let Some(setter) = crate::build::stage::process_component_member::controller_set_aim(
-                        component, field,
-                    ) {
+                    if let Some(setter) =
+                        crate::build::stage::process_component_member::controller_set_aim(
+                            component, field,
+                        )
+                    {
                         members.push(aim::ClassElement::Method(setter));
                     }
                 }
@@ -3851,9 +3853,10 @@ pub(crate) mod aim_expand {
                     // allocated before the body's own nodes (see `render_method`).
                     let method_span = crate::build::lower::ets2aim::span::synthetic_span();
                     let block_span = crate::build::lower::ets2aim::span::synthetic_span();
-                    let statements = crate::build::stage::process_component_build::initial_render_body(
-                        component, local, source,
-                    )?;
+                    let statements =
+                        crate::build::stage::process_component_build::initial_render_body(
+                            component, local, source,
+                        )?;
                     members.push(aim::ClassElement::Method(render_method(
                         statements,
                         method_span,
@@ -3956,9 +3959,10 @@ pub(crate) mod aim_expand {
                     // allocated before the body's own nodes (see `render_method`).
                     let method_span = crate::build::lower::ets2aim::span::synthetic_span();
                     let block_span = crate::build::lower::ets2aim::span::synthetic_span();
-                    let statements = crate::build::stage::process_component_build::initial_render_body(
-                        component, local, source,
-                    )?;
+                    let statements =
+                        crate::build::stage::process_component_build::initial_render_body(
+                            component, local, source,
+                        )?;
                     members.push(aim::ClassElement::Method(render_method(
                         statements,
                         method_span,
@@ -4131,15 +4135,16 @@ pub(crate) mod aim_expand {
     /// `initialRender`'s member slot
     /// The lowered class member at one source offset: `comp.method_offsets` and
     /// `comp.struct_builder_methods` carry `span_with_decorators().0`.
-    fn lowered_member(
-        lowered: &aim::ClassDeclaration,
-        offset: usize,
-    ) -> Option<aim::ClassElement> {
-        lowered.members.iter().find(|member| match member {
-            aim::ClassElement::Method(method) => method.span.start as usize == offset,
-            aim::ClassElement::Property(property) => property.span.start as usize == offset,
-            _ => false,
-        }).cloned()
+    fn lowered_member(lowered: &aim::ClassDeclaration, offset: usize) -> Option<aim::ClassElement> {
+        lowered
+            .members
+            .iter()
+            .find(|member| match member {
+                aim::ClassElement::Method(method) => method.span.start as usize == offset,
+                aim::ClassElement::Property(property) => property.span.start as usize == offset,
+                _ => false,
+            })
+            .cloned()
     }
 
     /// One field's class members (`emit_v1_field_declaration`'s answer): the property run and
@@ -4406,11 +4411,9 @@ pub(crate) mod aim_expand {
             span: crate::build::lower::ets2aim::span::synthetic_span(),
         });
         let storage = if let Some(storage) = &entry.storage {
-            Some(
-                lookup(storage).ok_or_else(|| {
-                    format!("{component}: the @Entry storage expression did not lower")
-                })?,
-            )
+            Some(lookup(storage).ok_or_else(|| {
+                format!("{component}: the @Entry storage expression did not lower")
+            })?)
         } else if entry.use_shared_storage {
             Some(aim::Expression::Conditional(aim::ConditionalExpression {
                 test: Box::new(aim::Expression::Boolean(aim::BooleanLiteral {
@@ -4560,538 +4563,803 @@ pub(crate) mod aim_expand {
         rest.contains("= require(")
     }
 
-// ===========================================================================
-// R7C in-situ gate: the direct expansion vs the expanded text, through the writer
-// ===========================================================================
+    // ===========================================================================
+    // R7C in-situ gate: the direct expansion vs the expanded text, through the writer
+    // ===========================================================================
 
-#[cfg(test)]
-mod aim_expand_gate {
-    use super::*;
-    use crate::aim::backend::abc::lower::ProgramLowering;
-    use crate::aim::backend::abc::writer::write_program;
+    #[cfg(test)]
+    mod aim_expand_gate {
+        use super::*;
+        use crate::aim::backend::abc::lower::ProgramLowering;
+        use crate::aim::backend::abc::writer::write_program;
 
-    const RECORD: &str = "entry/src/main/ets/pages/Index";
+        const RECORD: &str = "entry/src/main/ets/pages/Index";
 
-    fn abc(file: &aim::AimFile) -> Vec<u8> {
-        let mut lowering = ProgramLowering::new();
-        lowering.push(file, RECORD).expect("the AIM must lower");
-        write_program(&lowering.finish().program).expect("the program must write")
-    }
-
-    /// This fixture's component table, dropped before the next fixture installs its own.
-    fn install_fixture_index(directory: &std::path::Path, source: &str) {
-        const FIXTURE_SOURCE: &str = "input";
-        crate::build::compile::component_index::clear_gate_index();
-        crate::build::compile::component_index::restore_source(None);
-        let owner = directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("fixture")
-            .to_string();
-        let declarations = crate::build::compile::component_index::scan_declarations(
-            &owner,
-            FIXTURE_SOURCE,
-            source,
-        );
-        if declarations.is_empty() {
-            return;
+        fn abc(file: &aim::AimFile) -> Vec<u8> {
+            let mut lowering = ProgramLowering::new();
+            lowering.push(file, RECORD).expect("the AIM must lower");
+            write_program(&lowering.finish().program).expect("the program must write")
         }
-        let mut table = Default::default();
-        crate::build::compile::component_index::record(
-            &mut table,
-            &owner,
-            FIXTURE_SOURCE,
-            declarations,
-        );
-        crate::build::compile::component_index::set_gate_index(table);
-        crate::build::compile::component_index::set_current_source(&owner, FIXTURE_SOURCE);
-    }
 
-    #[test]
-    #[ignore]
-    fn probe_change_events() {
-        let name = std::env::var("PROBE_CLASS_FIXTURE").expect("PROBE_CLASS_FIXTURE");
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures")
-            .join(&name);
-        let source = std::fs::read_to_string(fixture.join("input.ets")).expect("input");
-        let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
-        let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
-        let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
-        let (source, _) = crate::build::ets_compile::mask_concurrent(&masked);
-        let opts = TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        };
-        install_fixture_index(&fixture, &source);
-        let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
-            crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
-            _ => V1_PROTOCOL,
-        };
-        let text = super::expand_component_file_with(&source, &opts, protocol).expect("text");
-        let text_aim = crate::build::lower::staged_text::lower(&text).expect("text aim");
-        let direct = super::aim_expand::expand_component_file_aim(&source, &opts, protocol)
-            .expect("direct");
-        for (label, file) in [("text", &text_aim), ("direct", &direct)] {
-            // The whole file first: a `create` argument or a top-level statement can carry the
-            // binding too, and the class-method walk below would miss those.
-            let mut file_total = 0usize;
-            let mut file_sites: Vec<String> = Vec::new();
-            for statement in &file.statements {
-                file_total += count_change_event_sites(statement, "", &mut file_sites);
+        /// This fixture's component table, dropped before the next fixture installs its own.
+        fn install_fixture_index(directory: &std::path::Path, source: &str) {
+            const FIXTURE_SOURCE: &str = "input";
+            crate::build::compile::component_index::clear_gate_index();
+            crate::build::compile::component_index::restore_source(None);
+            let owner = directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("fixture")
+                .to_string();
+            let declarations = crate::build::compile::component_index::scan_declarations(
+                &owner,
+                FIXTURE_SOURCE,
+                source,
+            );
+            if declarations.is_empty() {
+                return;
             }
-            println!("{label} file changeEvent total={file_total} {file_sites:?}");
-            let mut total = 0usize;
-            let mut per_member: Vec<String> = Vec::new();
-            for statement in &file.statements {
-                let class = match statement {
-                    aim::Statement::Declaration(aim::Declaration::Class(class)) => Some(class),
-                    aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
-                        match export.declaration.as_deref() {
+            let mut table = Default::default();
+            crate::build::compile::component_index::record(
+                &mut table,
+                &owner,
+                FIXTURE_SOURCE,
+                declarations,
+            );
+            crate::build::compile::component_index::set_gate_index(table);
+            crate::build::compile::component_index::set_current_source(&owner, FIXTURE_SOURCE);
+        }
+
+        #[test]
+        #[ignore]
+        fn probe_change_events() {
+            let name = std::env::var("PROBE_CLASS_FIXTURE").expect("PROBE_CLASS_FIXTURE");
+            let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fixtures")
+                .join(&name);
+            let source = std::fs::read_to_string(fixture.join("input.ets")).expect("input");
+            let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
+            let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
+            let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
+            let (source, _) = crate::build::ets_compile::mask_concurrent(&masked);
+            let opts = TranspileOptions {
+                kit_config_dirs: &[],
+                project_builders: &[],
+                route: None,
+            };
+            install_fixture_index(&fixture, &source);
+            let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
+                crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
+                _ => V1_PROTOCOL,
+            };
+            let text = super::expand_component_file_with(&source, &opts, protocol).expect("text");
+            let text_aim = crate::build::lower::staged_text::lower(&text).expect("text aim");
+            let direct = super::aim_expand::expand_component_file_aim(&source, &opts, protocol)
+                .expect("direct");
+            for (label, file) in [("text", &text_aim), ("direct", &direct)] {
+                // The whole file first: a `create` argument or a top-level statement can carry the
+                // binding too, and the class-method walk below would miss those.
+                let mut file_total = 0usize;
+                let mut file_sites: Vec<String> = Vec::new();
+                for statement in &file.statements {
+                    file_total += count_change_event_sites(statement, "", &mut file_sites);
+                }
+                println!("{label} file changeEvent total={file_total} {file_sites:?}");
+                let mut total = 0usize;
+                let mut per_member: Vec<String> = Vec::new();
+                for statement in &file.statements {
+                    let class = match statement {
+                        aim::Statement::Declaration(aim::Declaration::Class(class)) => Some(class),
+                        aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(
+                            export,
+                        )) => match export.declaration.as_deref() {
                             Some(aim::Declaration::Class(class)) => Some(class),
                             _ => None,
-                        }
-                    }
-                    _ => None,
-                };
-                let Some(class) = class else { continue };
-                for member in &class.members {
-                    let (key, statements) = match member {
-                        aim::ClassElement::Method(method) => {
-                            let body = method
-                                .body
-                                .as_ref()
-                                .map(|body| body.statements.as_slice())
-                                .unwrap_or(&[]);
-                            (method.key.clone(), body)
-                        }
-                        aim::ClassElement::Property(property) => {
-                            let mut count = 0usize;
-                            let mut sites: Vec<String> = Vec::new();
-                            if let Some(init) = property.init.as_ref() {
-                                count += count_change_event_sites_expression(init, "", &mut sites);
-                            }
-                            if count > 0 {
-                                per_member.push(format!(
-                                    "{}.{}(field)={count} {sites:?}",
-                                    class.name, property.key
-                                ));
-                            }
-                            total += count;
-                            continue;
-                        }
-                        aim::ClassElement::StaticBlock(block) => {
-                            let mut count = 0usize;
-                            let mut sites: Vec<String> = Vec::new();
-                            for inner in &block.body {
-                                count += count_change_event_sites(inner, "", &mut sites);
-                            }
-                            if count > 0 {
-                                per_member.push(format!("{}.<static>={count} {sites:?}", class.name));
-                            }
-                            total += count;
-                            continue;
-                        }
-                        _ => continue,
+                        },
+                        _ => None,
                     };
-                    let mut count = 0usize;
-                    let mut sites: Vec<String> = Vec::new();
-                    for inner in statements {
-                        count += count_change_event_sites(inner, "", &mut sites);
-                    }
-                    if count > 0 {
-                        per_member.push(format!("{}.{}={count} {:?}", class.name, key, sites));
-                    }
-                    total += count;
-                }
-            }
-            println!("{label} changeEvent total={total} {:?}", per_member);
-        }
-    }
-
-    /// Objects with a `changeEvent` member, with the nearest call callee as context.
-    fn count_change_event_sites(statement: &aim::Statement, context: &str, out: &mut Vec<String>) -> usize {
-        match statement {
-            aim::Statement::Expression(expression) => {
-                count_change_event_sites_expression(&expression.expression, context, out)
-            }
-            aim::Statement::Block(block) => block
-                .statements
-                .iter()
-                .map(|inner| count_change_event_sites(inner, context, out))
-                .sum(),
-            aim::Statement::If(node) => {
-                count_change_event_sites(&node.consequent, context, out)
-                    + node
-                        .alternate
-                        .as_ref()
-                        .map(|alternate| count_change_event_sites(alternate, context, out))
-                        .unwrap_or(0)
-            }
-            aim::Statement::Return(node) => node
-                .argument
-                .as_ref()
-                .map(|argument| count_change_event_sites_expression(argument, context, out))
-                .unwrap_or(0),
-            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => variable
-                .declarations
-                .iter()
-                .filter_map(|declarator| declarator.init.as_ref())
-                .map(|init| count_change_event_sites_expression(init, context, out))
-                .sum(),
-            aim::Statement::For(node) => {
-                count_change_event_sites(&node.body, context, out)
-                    + node
-                        .update
-                        .as_ref()
-                        .map(|update| count_change_event_sites_expression(update, context, out))
-                        .unwrap_or(0)
-            }
-            aim::Statement::ForOf(node) => count_change_event_sites(&node.body, context, out),
-            aim::Statement::While(node) => {
-                count_change_event_sites(&node.body, context, out)
-                    + count_change_event_sites_expression(&node.test, context, out)
-            }
-            aim::Statement::DoWhile(node) => {
-                count_change_event_sites(&node.body, context, out)
-                    + count_change_event_sites_expression(&node.test, context, out)
-            }
-            aim::Statement::Switch(node) => {
-                let mut sum = count_change_event_sites_expression(&node.discriminant, context, out);
-                for case in &node.cases {
-                    if let Some(test) = &case.test {
-                        sum += count_change_event_sites_expression(test, context, out);
-                    }
-                    for inner in &case.statements {
-                        sum += count_change_event_sites(inner, context, out);
-                    }
-                }
-                sum
-            }
-            aim::Statement::Try(node) => {
-                let mut sum = count_change_event_sites(
-                    &aim::Statement::Block(node.block.clone()),
-                    context,
-                    out,
-                );
-                if let Some(handler) = &node.handler {
-                    sum += count_change_event_sites(
-                        &aim::Statement::Block(handler.body.clone()),
-                        context,
-                        out,
-                    );
-                }
-                if let Some(finalizer) = &node.finalizer {
-                    sum += count_change_event_sites(
-                        &aim::Statement::Block(finalizer.clone()),
-                        context,
-                        out,
-                    );
-                }
-                sum
-            }
-            aim::Statement::Labeled(node) => count_change_event_sites(&node.body, context, out),
-            _ => 0,
-        }
-    }
-
-    fn count_change_event_sites_expression(
-        expression: &aim::Expression,
-        context: &str,
-        out: &mut Vec<String>,
-    ) -> usize {
-        use aim::Expression as E;
-        match expression {
-            E::Object(object) => {
-                let own = if object
-                    .properties
-                    .iter()
-                    .any(|property| property.key.as_deref() == Some("changeEvent"))
-                {
-                    out.push(format!("[{context}]"));
-                    1
-                } else {
-                    0
-                };
-                own + object
-                    .properties
-                    .iter()
-                    .filter_map(|property| property.value.as_ref())
-                    .map(|value| count_change_event_sites_expression(value, context, out))
-                    .sum::<usize>()
-            }
-            E::Call(call) => {
-                let callee = match call.callee.as_ref() {
-                    E::StaticMember(member) => format!("{}.{}", expression_detail(&member.object), member.property),
-                    E::Identifier(identifier) => identifier.name.clone(),
-                    _ => String::new(),
-                };
-                let context = if callee.is_empty() {
-                    context.to_string()
-                } else {
-                    callee
-                };
-                count_change_event_sites_expression(&call.callee, context.as_str(), out)
-                    + call
-                        .arguments
-                        .iter()
-                        .map(|argument| match argument {
-                            aim::Argument::Expression(expression) => {
-                                count_change_event_sites_expression(expression, context.as_str(), out)
+                    let Some(class) = class else { continue };
+                    for member in &class.members {
+                        let (key, statements) = match member {
+                            aim::ClassElement::Method(method) => {
+                                let body = method
+                                    .body
+                                    .as_ref()
+                                    .map(|body| body.statements.as_slice())
+                                    .unwrap_or(&[]);
+                                (method.key.clone(), body)
                             }
-                            aim::Argument::Spread(spread) => {
-                                count_change_event_sites_expression(&spread.argument, context.as_str(), out)
+                            aim::ClassElement::Property(property) => {
+                                let mut count = 0usize;
+                                let mut sites: Vec<String> = Vec::new();
+                                if let Some(init) = property.init.as_ref() {
+                                    count +=
+                                        count_change_event_sites_expression(init, "", &mut sites);
+                                }
+                                if count > 0 {
+                                    per_member.push(format!(
+                                        "{}.{}(field)={count} {sites:?}",
+                                        class.name, property.key
+                                    ));
+                                }
+                                total += count;
+                                continue;
                             }
-                        })
-                        .sum::<usize>()
+                            aim::ClassElement::StaticBlock(block) => {
+                                let mut count = 0usize;
+                                let mut sites: Vec<String> = Vec::new();
+                                for inner in &block.body {
+                                    count += count_change_event_sites(inner, "", &mut sites);
+                                }
+                                if count > 0 {
+                                    per_member
+                                        .push(format!("{}.<static>={count} {sites:?}", class.name));
+                                }
+                                total += count;
+                                continue;
+                            }
+                            _ => continue,
+                        };
+                        let mut count = 0usize;
+                        let mut sites: Vec<String> = Vec::new();
+                        for inner in statements {
+                            count += count_change_event_sites(inner, "", &mut sites);
+                        }
+                        if count > 0 {
+                            per_member.push(format!("{}.{}={count} {:?}", class.name, key, sites));
+                        }
+                        total += count;
+                    }
+                }
+                println!("{label} changeEvent total={total} {:?}", per_member);
             }
-            E::Arrow(arrow) => match &arrow.body {
-                aim::ArrowBody::Block(block) => block
+        }
+
+        /// Objects with a `changeEvent` member, with the nearest call callee as context.
+        fn count_change_event_sites(
+            statement: &aim::Statement,
+            context: &str,
+            out: &mut Vec<String>,
+        ) -> usize {
+            match statement {
+                aim::Statement::Expression(expression) => {
+                    count_change_event_sites_expression(&expression.expression, context, out)
+                }
+                aim::Statement::Block(block) => block
                     .statements
                     .iter()
                     .map(|inner| count_change_event_sites(inner, context, out))
                     .sum(),
-                aim::ArrowBody::Expression(expression) => {
-                    count_change_event_sites_expression(expression, context, out)
+                aim::Statement::If(node) => {
+                    count_change_event_sites(&node.consequent, context, out)
+                        + node
+                            .alternate
+                            .as_ref()
+                            .map(|alternate| count_change_event_sites(alternate, context, out))
+                            .unwrap_or(0)
                 }
-            },
-            E::Parenthesized(paren) => count_change_event_sites_expression(&paren.expression, context, out),
-            E::StaticMember(member) => count_change_event_sites_expression(&member.object, context, out),
-            E::ComputedMember(member) => {
-                count_change_event_sites_expression(&member.object, context, out)
-                    + count_change_event_sites_expression(&member.expression, context, out)
-            }
-            E::Conditional(conditional) => {
-                count_change_event_sites_expression(&conditional.test, context, out)
-                    + count_change_event_sites_expression(&conditional.consequent, context, out)
-                    + count_change_event_sites_expression(&conditional.alternate, context, out)
-            }
-            E::Assignment(assignment) => count_change_event_sites_expression(&assignment.right, context, out),
-            E::Binary(binary) => {
-                count_change_event_sites_expression(&binary.left, context, out)
-                    + count_change_event_sites_expression(&binary.right, context, out)
-            }
-            E::Array(array) => array
-                .elements
-                .iter()
-                .map(|element| match element {
-                    aim::ArrayElement::Expression(expression) => {
-                        count_change_event_sites_expression(expression, context, out)
+                aim::Statement::Return(node) => node
+                    .argument
+                    .as_ref()
+                    .map(|argument| count_change_event_sites_expression(argument, context, out))
+                    .unwrap_or(0),
+                aim::Statement::Declaration(aim::Declaration::Variable(variable)) => variable
+                    .declarations
+                    .iter()
+                    .filter_map(|declarator| declarator.init.as_ref())
+                    .map(|init| count_change_event_sites_expression(init, context, out))
+                    .sum(),
+                aim::Statement::For(node) => {
+                    count_change_event_sites(&node.body, context, out)
+                        + node
+                            .update
+                            .as_ref()
+                            .map(|update| count_change_event_sites_expression(update, context, out))
+                            .unwrap_or(0)
+                }
+                aim::Statement::ForOf(node) => count_change_event_sites(&node.body, context, out),
+                aim::Statement::While(node) => {
+                    count_change_event_sites(&node.body, context, out)
+                        + count_change_event_sites_expression(&node.test, context, out)
+                }
+                aim::Statement::DoWhile(node) => {
+                    count_change_event_sites(&node.body, context, out)
+                        + count_change_event_sites_expression(&node.test, context, out)
+                }
+                aim::Statement::Switch(node) => {
+                    let mut sum =
+                        count_change_event_sites_expression(&node.discriminant, context, out);
+                    for case in &node.cases {
+                        if let Some(test) = &case.test {
+                            sum += count_change_event_sites_expression(test, context, out);
+                        }
+                        for inner in &case.statements {
+                            sum += count_change_event_sites(inner, context, out);
+                        }
                     }
-                    _ => 0,
-                })
-                .sum(),
-            _ => 0,
-        }
-    }
-
-    /// Objects with a `changeEvent` member, counted recursively.
-    fn count_change_event_statement(statement: &aim::Statement) -> usize {
-        match statement {
-            aim::Statement::Expression(expression) => count_change_event_expression(&expression.expression),
-            aim::Statement::Block(block) => block
-                .statements
-                .iter()
-                .map(count_change_event_statement)
-                .sum(),
-            aim::Statement::If(node) => {
-                count_change_event_statement(&node.consequent)
-                    + node
-                        .alternate
-                        .as_ref()
-                        .map(|alternate| count_change_event_statement(alternate))
-                        .unwrap_or(0)
+                    sum
+                }
+                aim::Statement::Try(node) => {
+                    let mut sum = count_change_event_sites(
+                        &aim::Statement::Block(node.block.clone()),
+                        context,
+                        out,
+                    );
+                    if let Some(handler) = &node.handler {
+                        sum += count_change_event_sites(
+                            &aim::Statement::Block(handler.body.clone()),
+                            context,
+                            out,
+                        );
+                    }
+                    if let Some(finalizer) = &node.finalizer {
+                        sum += count_change_event_sites(
+                            &aim::Statement::Block(finalizer.clone()),
+                            context,
+                            out,
+                        );
+                    }
+                    sum
+                }
+                aim::Statement::Labeled(node) => count_change_event_sites(&node.body, context, out),
+                _ => 0,
             }
-            aim::Statement::Return(node) => node
-                .argument
-                .as_ref()
-                .map(count_change_event_expression)
-                .unwrap_or(0),
-            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => variable
-                .declarations
-                .iter()
-                .filter_map(|declarator| declarator.init.as_ref())
-                .map(count_change_event_expression)
-                .sum(),
-            _ => 0,
         }
-    }
 
-    fn count_change_event_expression(expression: &aim::Expression) -> usize {
-        use aim::Expression as E;
-        match expression {
-            E::Object(object) => {
-                let own = usize::from(
-                    object
+        fn count_change_event_sites_expression(
+            expression: &aim::Expression,
+            context: &str,
+            out: &mut Vec<String>,
+        ) -> usize {
+            use aim::Expression as E;
+            match expression {
+                E::Object(object) => {
+                    let own = if object
                         .properties
                         .iter()
-                        .any(|property| property.key.as_deref() == Some("changeEvent")),
-                );
-                own + object
-                    .properties
-                    .iter()
-                    .filter_map(|property| property.value.as_ref())
-                    .map(count_change_event_expression)
-                    .sum::<usize>()
-            }
-            E::Call(call) => {
-                count_change_event_expression(&call.callee)
-                    + call
-                        .arguments
+                        .any(|property| property.key.as_deref() == Some("changeEvent"))
+                    {
+                        out.push(format!("[{context}]"));
+                        1
+                    } else {
+                        0
+                    };
+                    own + object
+                        .properties
                         .iter()
-                        .map(|argument| match argument {
-                            aim::Argument::Expression(expression) => count_change_event_expression(expression),
-                            aim::Argument::Spread(spread) => count_change_event_expression(&spread.argument),
-                        })
+                        .filter_map(|property| property.value.as_ref())
+                        .map(|value| count_change_event_sites_expression(value, context, out))
                         .sum::<usize>()
+                }
+                E::Call(call) => {
+                    let callee = match call.callee.as_ref() {
+                        E::StaticMember(member) => {
+                            format!("{}.{}", expression_detail(&member.object), member.property)
+                        }
+                        E::Identifier(identifier) => identifier.name.clone(),
+                        _ => String::new(),
+                    };
+                    let context = if callee.is_empty() {
+                        context.to_string()
+                    } else {
+                        callee
+                    };
+                    count_change_event_sites_expression(&call.callee, context.as_str(), out)
+                        + call
+                            .arguments
+                            .iter()
+                            .map(|argument| match argument {
+                                aim::Argument::Expression(expression) => {
+                                    count_change_event_sites_expression(
+                                        expression,
+                                        context.as_str(),
+                                        out,
+                                    )
+                                }
+                                aim::Argument::Spread(spread) => {
+                                    count_change_event_sites_expression(
+                                        &spread.argument,
+                                        context.as_str(),
+                                        out,
+                                    )
+                                }
+                            })
+                            .sum::<usize>()
+                }
+                E::Arrow(arrow) => match &arrow.body {
+                    aim::ArrowBody::Block(block) => block
+                        .statements
+                        .iter()
+                        .map(|inner| count_change_event_sites(inner, context, out))
+                        .sum(),
+                    aim::ArrowBody::Expression(expression) => {
+                        count_change_event_sites_expression(expression, context, out)
+                    }
+                },
+                E::Parenthesized(paren) => {
+                    count_change_event_sites_expression(&paren.expression, context, out)
+                }
+                E::StaticMember(member) => {
+                    count_change_event_sites_expression(&member.object, context, out)
+                }
+                E::ComputedMember(member) => {
+                    count_change_event_sites_expression(&member.object, context, out)
+                        + count_change_event_sites_expression(&member.expression, context, out)
+                }
+                E::Conditional(conditional) => {
+                    count_change_event_sites_expression(&conditional.test, context, out)
+                        + count_change_event_sites_expression(&conditional.consequent, context, out)
+                        + count_change_event_sites_expression(&conditional.alternate, context, out)
+                }
+                E::Assignment(assignment) => {
+                    count_change_event_sites_expression(&assignment.right, context, out)
+                }
+                E::Binary(binary) => {
+                    count_change_event_sites_expression(&binary.left, context, out)
+                        + count_change_event_sites_expression(&binary.right, context, out)
+                }
+                E::Array(array) => array
+                    .elements
+                    .iter()
+                    .map(|element| match element {
+                        aim::ArrayElement::Expression(expression) => {
+                            count_change_event_sites_expression(expression, context, out)
+                        }
+                        _ => 0,
+                    })
+                    .sum(),
+                _ => 0,
             }
-            E::Arrow(arrow) => match &arrow.body {
-                aim::ArrowBody::Block(block) => block
+        }
+
+        /// Objects with a `changeEvent` member, counted recursively.
+        fn count_change_event_statement(statement: &aim::Statement) -> usize {
+            match statement {
+                aim::Statement::Expression(expression) => {
+                    count_change_event_expression(&expression.expression)
+                }
+                aim::Statement::Block(block) => block
                     .statements
                     .iter()
                     .map(count_change_event_statement)
                     .sum(),
-                aim::ArrowBody::Expression(expression) => count_change_event_expression(expression),
-            },
-            E::Parenthesized(paren) => count_change_event_expression(&paren.expression),
-            E::StaticMember(member) => count_change_event_expression(&member.object),
-            E::ComputedMember(member) => {
-                count_change_event_expression(&member.object) + count_change_event_expression(&member.expression)
+                aim::Statement::If(node) => {
+                    count_change_event_statement(&node.consequent)
+                        + node
+                            .alternate
+                            .as_ref()
+                            .map(|alternate| count_change_event_statement(alternate))
+                            .unwrap_or(0)
+                }
+                aim::Statement::Return(node) => node
+                    .argument
+                    .as_ref()
+                    .map(count_change_event_expression)
+                    .unwrap_or(0),
+                aim::Statement::Declaration(aim::Declaration::Variable(variable)) => variable
+                    .declarations
+                    .iter()
+                    .filter_map(|declarator| declarator.init.as_ref())
+                    .map(count_change_event_expression)
+                    .sum(),
+                _ => 0,
             }
-            E::Conditional(conditional) => {
-                count_change_event_expression(&conditional.test)
-                    + count_change_event_expression(&conditional.consequent)
-                    + count_change_event_expression(&conditional.alternate)
-            }
-            E::Assignment(assignment) => count_change_event_expression(&assignment.right),
-            E::Binary(binary) => {
-                count_change_event_expression(&binary.left) + count_change_event_expression(&binary.right)
-            }
-            E::Array(array) => array
-                .elements
-                .iter()
-                .map(|element| match element {
-                    aim::ArrayElement::Expression(expression) => count_change_event_expression(expression),
-                    _ => 0,
-                })
-                .sum(),
-            _ => 0,
         }
-    }
 
-    #[test]
-    #[ignore]
-    fn probe_class_members() {
-        let name = std::env::var("PROBE_CLASS_FIXTURE").expect("PROBE_CLASS_FIXTURE");
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures")
-            .join(&name);
-        let source = std::fs::read_to_string(fixture.join("input.ets")).expect("input");
-        let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
-        let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
-        let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
-        let (source, _) = crate::build::ets_compile::mask_concurrent(&masked);
-        let opts = TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        };
-        install_fixture_index(&fixture, &source);
-        let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
-            crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
-            _ => V1_PROTOCOL,
-        };
-        eprintln!(
-            "PROBE_FLAG pre-text={}",
-            crate::build::ets::api_available::uses_recycle_render_stack()
-        );
-        let text = super::expand_component_file_with(&source, &opts, protocol).expect("text");
-        eprintln!(
-            "PROBE_FLAG post-text={}",
-            crate::build::ets::api_available::uses_recycle_render_stack()
-        );
-        let text_aim = crate::build::lower::staged_text::lower(&text).expect("text aim");
-        let direct = super::aim_expand::expand_component_file_aim(&source, &opts, protocol)
-            .expect("direct");
-        for (label, file) in [("text", &text_aim), ("direct", &direct)] {
-            for (index, statement) in file.statements.iter().enumerate() {
-                println!("{label} top[{index}] {}", top_kind(statement));
-                let class = match statement {
-                    aim::Statement::Declaration(aim::Declaration::Class(class)) => Some(class),
-                    aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
-                        match export.declaration.as_deref() {
+        fn count_change_event_expression(expression: &aim::Expression) -> usize {
+            use aim::Expression as E;
+            match expression {
+                E::Object(object) => {
+                    let own = usize::from(
+                        object
+                            .properties
+                            .iter()
+                            .any(|property| property.key.as_deref() == Some("changeEvent")),
+                    );
+                    own + object
+                        .properties
+                        .iter()
+                        .filter_map(|property| property.value.as_ref())
+                        .map(count_change_event_expression)
+                        .sum::<usize>()
+                }
+                E::Call(call) => {
+                    count_change_event_expression(&call.callee)
+                        + call
+                            .arguments
+                            .iter()
+                            .map(|argument| match argument {
+                                aim::Argument::Expression(expression) => {
+                                    count_change_event_expression(expression)
+                                }
+                                aim::Argument::Spread(spread) => {
+                                    count_change_event_expression(&spread.argument)
+                                }
+                            })
+                            .sum::<usize>()
+                }
+                E::Arrow(arrow) => match &arrow.body {
+                    aim::ArrowBody::Block(block) => block
+                        .statements
+                        .iter()
+                        .map(count_change_event_statement)
+                        .sum(),
+                    aim::ArrowBody::Expression(expression) => {
+                        count_change_event_expression(expression)
+                    }
+                },
+                E::Parenthesized(paren) => count_change_event_expression(&paren.expression),
+                E::StaticMember(member) => count_change_event_expression(&member.object),
+                E::ComputedMember(member) => {
+                    count_change_event_expression(&member.object)
+                        + count_change_event_expression(&member.expression)
+                }
+                E::Conditional(conditional) => {
+                    count_change_event_expression(&conditional.test)
+                        + count_change_event_expression(&conditional.consequent)
+                        + count_change_event_expression(&conditional.alternate)
+                }
+                E::Assignment(assignment) => count_change_event_expression(&assignment.right),
+                E::Binary(binary) => {
+                    count_change_event_expression(&binary.left)
+                        + count_change_event_expression(&binary.right)
+                }
+                E::Array(array) => array
+                    .elements
+                    .iter()
+                    .map(|element| match element {
+                        aim::ArrayElement::Expression(expression) => {
+                            count_change_event_expression(expression)
+                        }
+                        _ => 0,
+                    })
+                    .sum(),
+                _ => 0,
+            }
+        }
+
+        #[test]
+        #[ignore]
+        fn probe_class_members() {
+            let name = std::env::var("PROBE_CLASS_FIXTURE").expect("PROBE_CLASS_FIXTURE");
+            let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fixtures")
+                .join(&name);
+            let source = std::fs::read_to_string(fixture.join("input.ets")).expect("input");
+            let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
+            let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
+            let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
+            let (source, _) = crate::build::ets_compile::mask_concurrent(&masked);
+            let opts = TranspileOptions {
+                kit_config_dirs: &[],
+                project_builders: &[],
+                route: None,
+            };
+            install_fixture_index(&fixture, &source);
+            let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
+                crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
+                _ => V1_PROTOCOL,
+            };
+            eprintln!(
+                "PROBE_FLAG pre-text={}",
+                crate::build::ets::api_available::uses_recycle_render_stack()
+            );
+            let text = super::expand_component_file_with(&source, &opts, protocol).expect("text");
+            eprintln!(
+                "PROBE_FLAG post-text={}",
+                crate::build::ets::api_available::uses_recycle_render_stack()
+            );
+            let text_aim = crate::build::lower::staged_text::lower(&text).expect("text aim");
+            let direct = super::aim_expand::expand_component_file_aim(&source, &opts, protocol)
+                .expect("direct");
+            for (label, file) in [("text", &text_aim), ("direct", &direct)] {
+                for (index, statement) in file.statements.iter().enumerate() {
+                    println!("{label} top[{index}] {}", top_kind(statement));
+                    let class = match statement {
+                        aim::Statement::Declaration(aim::Declaration::Class(class)) => Some(class),
+                        aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(
+                            export,
+                        )) => match export.declaration.as_deref() {
                             Some(aim::Declaration::Class(class)) => Some(class),
                             _ => None,
-                        }
-                    }
-                    _ => None,
-                };
-                let Some(class) = class else { continue };
-                println!(
-                    "{label} class {} decorators={:?}",
-                    class.name,
-                    class
-                        .decorators
-                        .iter()
-                        .map(|decorator| decorator.name.clone())
-                        .collect::<Vec<_>>()
-                );
-                for member in &class.members {
-                    match member {
-                        aim::ClassElement::Method(method) => {
-                            let body = method
-                                .body
-                                .as_ref()
-                                .map(|body| body.statements.len())
-                                .unwrap_or(0);
-                            println!(
-                                "{label}   method {} params={} stmts={body}",
-                                method.key,
-                                method.params.len()
-                            );
-                            if let Some(body) = &method.body {
-                                for (index, inner) in body.statements.iter().enumerate() {
-                                    println!(
-                                        "{label}     [{index}] {} {}",
-                                        statement_kind(inner),
-                                        statement_detail(inner)
-                                    );
+                        },
+                        _ => None,
+                    };
+                    let Some(class) = class else { continue };
+                    println!(
+                        "{label} class {} decorators={:?}",
+                        class.name,
+                        class
+                            .decorators
+                            .iter()
+                            .map(|decorator| decorator.name.clone())
+                            .collect::<Vec<_>>()
+                    );
+                    for member in &class.members {
+                        match member {
+                            aim::ClassElement::Method(method) => {
+                                let body = method
+                                    .body
+                                    .as_ref()
+                                    .map(|body| body.statements.len())
+                                    .unwrap_or(0);
+                                println!(
+                                    "{label}   method {} params={} stmts={body}",
+                                    method.key,
+                                    method.params.len()
+                                );
+                                if let Some(body) = &method.body {
+                                    for (index, inner) in body.statements.iter().enumerate() {
+                                        println!(
+                                            "{label}     [{index}] {} {}",
+                                            statement_kind(inner),
+                                            statement_detail(inner)
+                                        );
+                                    }
                                 }
                             }
+                            aim::ClassElement::Property(property) => {
+                                println!(
+                                    "{label}   property {} decorators={:?}",
+                                    property.key,
+                                    property
+                                        .decorators
+                                        .iter()
+                                        .map(|d| d.name.clone())
+                                        .collect::<Vec<_>>()
+                                )
+                            }
+                            aim::ClassElement::StaticBlock(block) => {
+                                println!("{label}   static block {}", block.body.len())
+                            }
+                            aim::ClassElement::Accessor(_) => println!("{label}   accessor"),
                         }
-                        aim::ClassElement::Property(property) => {
-                            println!(
-                                "{label}   property {} decorators={:?}",
-                                property.key,
-                                property.decorators.iter().map(|d| d.name.clone()).collect::<Vec<_>>()
-                            )
-                        }
-                        aim::ClassElement::StaticBlock(block) => {
-                            println!("{label}   static block {}", block.body.len())
-                        }
-                        aim::ClassElement::Accessor(_) => println!("{label}   accessor"),
                     }
                 }
             }
         }
-    }
 
-    /// A one-line detail for a statement: the call's callee name and its argument kinds.
-    fn statement_detail(statement: &aim::Statement) -> String {
-        match statement {
-            aim::Statement::Expression(expression) => expression_detail(&expression.expression),
-            aim::Statement::If(node) => {
-                let mut names = Vec::new();
-                collect_sequence(&node.consequent, &mut names);
-                format!("if{{{}}}", names.join(","))
+        /// A one-line detail for a statement: the call's callee name and its argument kinds.
+        fn statement_detail(statement: &aim::Statement) -> String {
+            match statement {
+                aim::Statement::Expression(expression) => expression_detail(&expression.expression),
+                aim::Statement::If(node) => {
+                    let mut names = Vec::new();
+                    collect_sequence(&node.consequent, &mut names);
+                    format!("if{{{}}}", names.join(","))
+                }
+                aim::Statement::Declaration(aim::Declaration::Variable(variable)) => format!(
+                    "const {}",
+                    variable
+                        .declarations
+                        .iter()
+                        .map(|declarator| {
+                            let name = match &declarator.binding {
+                                aim::BindingPattern::Identifier(name) => name.clone(),
+                                _ => "?".to_string(),
+                            };
+                            let init = declarator
+                                .init
+                                .as_ref()
+                                .map(|init| format!("={}", expression_detail(init)))
+                                .unwrap_or_default();
+                            format!("{name}{init}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                aim::Statement::Declaration(_) => "declaration".to_string(),
+                aim::Statement::Return(node) => format!(
+                    "return {}",
+                    node.argument
+                        .as_ref()
+                        .map(expression_detail)
+                        .unwrap_or_default()
+                ),
+                aim::Statement::For(node) => {
+                    let mut out = Vec::new();
+                    collect_sequence(&node.body, &mut out);
+                    format!("for{{{}}}", out.join("; "))
+                }
+                aim::Statement::ForOf(node) => {
+                    let mut out = Vec::new();
+                    collect_sequence(&node.body, &mut out);
+                    format!("forof{{{}}}", out.join("; "))
+                }
+                aim::Statement::While(node) => {
+                    let mut out = Vec::new();
+                    collect_sequence(&node.body, &mut out);
+                    format!("while{{{}}}", out.join("; "))
+                }
+                aim::Statement::Try(node) => {
+                    let mut out = Vec::new();
+                    collect_sequence(&aim::Statement::Block(node.block.clone()), &mut out);
+                    format!("try{{{}}}", out.join("; "))
+                }
+                aim::Statement::Switch(node) => {
+                    let mut out = Vec::new();
+                    for case in &node.cases {
+                        for inner in &case.statements {
+                            out.push(statement_detail(inner));
+                        }
+                    }
+                    format!("switch{{{}}}", out.join("; "))
+                }
+                aim::Statement::Block(block) => format!(
+                    "{{{{{}}}}}",
+                    block
+                        .statements
+                        .iter()
+                        .map(statement_detail)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                _ => String::new(),
             }
-            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => format!(
-                "const {}",
-                variable
-                    .declarations
-                    .iter()
-                    .map(|declarator| {
+        }
+
+        fn expression_detail(expression: &aim::Expression) -> String {
+            use aim::Expression as E;
+            match expression {
+                E::Call(call) => {
+                    let arguments = call
+                        .arguments
+                        .iter()
+                        .map(|argument| match argument {
+                            aim::Argument::Expression(expression) => argument_kind(expression),
+                            aim::Argument::Spread(_) => "spread".to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!("call {}({arguments})", expression_detail(&call.callee))
+                }
+                E::StaticMember(member) => {
+                    format!("{}.{}", expression_detail(&member.object), member.property)
+                }
+                E::Identifier(identifier) => identifier.name.clone(),
+                E::This(_) => "this".to_string(),
+                E::Arrow(arrow) => {
+                    let body = match &arrow.body {
+                        aim::ArrowBody::Block(block) => format!(
+                            "{{{}}}",
+                            block
+                                .statements
+                                .iter()
+                                .map(statement_detail)
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        ),
+                        aim::ArrowBody::Expression(expression) => expression_detail(expression),
+                    };
+                    format!("arrow({body})")
+                }
+                E::Object(object) => {
+                    let properties = object
+                        .properties
+                        .iter()
+                        .map(|property| property.key.clone().unwrap_or_default())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!("object{{{properties}}}")
+                }
+                E::Conditional(node) => format!(
+                    "({}?{}:{})",
+                    expression_detail(&node.test),
+                    expression_detail(&node.consequent),
+                    expression_detail(&node.alternate)
+                ),
+                E::Assignment(node) => {
+                    format!("{}=>{}", expression_detail(&node.right), "assigned")
+                }
+                E::Binary(node) => format!(
+                    "{}{}{}",
+                    expression_detail(&node.left),
+                    node.operator,
+                    expression_detail(&node.right)
+                ),
+                E::New(node) => format!(
+                    "new {}({})",
+                    expression_detail(&node.callee),
+                    node.arguments
+                        .iter()
+                        .map(argument_kind)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                E::Array(node) => format!("[{}]", node.elements.len()),
+                E::Template(node) => format!("template({})", node.expressions.len()),
+                _ => "?".to_string(),
+            }
+        }
+
+        fn argument_kind(expression: &aim::Expression) -> String {
+            use aim::Expression as E;
+            match expression {
+                E::Object(object) => format!(
+                    "object{{{}}}",
+                    object
+                        .properties
+                        .iter()
+                        .map(|property| format!(
+                            "{}={}",
+                            property.key.clone().unwrap_or_default(),
+                            property
+                                .value
+                                .as_ref()
+                                .map(argument_kind)
+                                .unwrap_or_default()
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                E::Arrow(_) => expression_detail(expression),
+                E::Call(_) => format!("call:{}", expression_detail(expression)),
+                E::StaticMember(_) => format!("member:{}", expression_detail(expression)),
+                E::Identifier(identifier) => format!("id:{}", identifier.name),
+                E::String(literal) => format!("str:{:?}", literal.value),
+                E::Numeric(literal) => format!("num:{}", literal.raw),
+                E::Conditional(_) => "conditional".to_string(),
+                _ => "?".to_string(),
+            }
+        }
+
+        /// One top-level statement's AIM variant name, for the class probe.
+        fn top_kind(statement: &aim::Statement) -> String {
+            match statement {
+                aim::Statement::Declaration(aim::Declaration::Class(class)) => {
+                    format!("class {}", class.name)
+                }
+                aim::Statement::Declaration(aim::Declaration::Function(function)) => {
+                    format!("function {}", function.name)
+                }
+                aim::Statement::Declaration(aim::Declaration::Interface(interface)) => {
+                    format!("interface {}", interface.name)
+                }
+                aim::Statement::Declaration(aim::Declaration::Variable(variable)) => {
+                    format!("variable {} declarators", variable.declarations.len())
+                }
+                aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::Import(import)) => {
+                    format!(
+                        "import [{}] from {}",
+                        import
+                            .specifiers
+                            .iter()
+                            .map(|specifier| match specifier {
+                                aim::ImportSpecifier::Named { local, .. } => local.clone(),
+                                aim::ImportSpecifier::Default { local, .. } => local.clone(),
+                                aim::ImportSpecifier::Namespace { local, .. } => local.clone(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        import.source
+                    )
+                }
+                aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
+                    match export.declaration.as_deref() {
+                        Some(aim::Declaration::Class(class)) => {
+                            format!("export class {}", class.name)
+                        }
+                        Some(_) => "export declaration".to_string(),
+                        None => "export named".to_string(),
+                    }
+                }
+                aim::Statement::Expression(_) => "expression".to_string(),
+                aim::Statement::If(_) => "if".to_string(),
+                _ => "other".to_string(),
+            }
+        }
+
+        /// The construction sequence a statement block runs: declarations, call callees and
+        /// assignments, so two arms' `if` bodies can be compared statement by statement.
+        fn collect_sequence(statement: &aim::Statement, out: &mut Vec<String>) {
+            match statement {
+                aim::Statement::Block(block) => {
+                    for inner in &block.statements {
+                        collect_sequence(inner, out);
+                    }
+                }
+                aim::Statement::Declaration(aim::Declaration::Variable(variable)) => {
+                    for declarator in &variable.declarations {
                         let name = match &declarator.binding {
                             aim::BindingPattern::Identifier(name) => name.clone(),
                             _ => "?".to_string(),
@@ -5101,426 +5369,203 @@ mod aim_expand_gate {
                             .as_ref()
                             .map(|init| format!("={}", expression_detail(init)))
                             .unwrap_or_default();
-                        format!("{name}{init}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            aim::Statement::Declaration(_) => "declaration".to_string(),
-            aim::Statement::Return(node) => format!(
-                "return {}",
-                node.argument
-                    .as_ref()
-                    .map(expression_detail)
-                    .unwrap_or_default()
-            ),
-            aim::Statement::For(node) => {
-                let mut out = Vec::new();
-                collect_sequence(&node.body, &mut out);
-                format!("for{{{}}}", out.join("; "))
-            }
-            aim::Statement::ForOf(node) => {
-                let mut out = Vec::new();
-                collect_sequence(&node.body, &mut out);
-                format!("forof{{{}}}", out.join("; "))
-            }
-            aim::Statement::While(node) => {
-                let mut out = Vec::new();
-                collect_sequence(&node.body, &mut out);
-                format!("while{{{}}}", out.join("; "))
-            }
-            aim::Statement::Try(node) => {
-                let mut out = Vec::new();
-                collect_sequence(&aim::Statement::Block(node.block.clone()), &mut out);
-                format!("try{{{}}}", out.join("; "))
-            }
-            aim::Statement::Switch(node) => {
-                let mut out = Vec::new();
-                for case in &node.cases {
-                    for inner in &case.statements {
-                        out.push(statement_detail(inner));
+                        out.push(format!("const {name}{init}"));
                     }
                 }
-                format!("switch{{{}}}", out.join("; "))
+                aim::Statement::Expression(expression) => {
+                    out.push(expression_detail(&expression.expression));
+                }
+                other => out.push(statement_kind(other).to_string()),
             }
-            aim::Statement::Block(block) => format!(
-                "{{{{{}}}}}",
-                block
-                    .statements
-                    .iter()
-                    .map(statement_detail)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ),
-            _ => String::new(),
         }
-    }
 
-    fn expression_detail(expression: &aim::Expression) -> String {
-        use aim::Expression as E;
-        match expression {
-            E::Call(call) => {
-                let arguments = call
-                    .arguments
-                    .iter()
-                    .map(|argument| match argument {
-                        aim::Argument::Expression(expression) => argument_kind(expression),
-                        aim::Argument::Spread(_) => "spread".to_string(),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("call {}({arguments})", expression_detail(&call.callee))
+        /// The names a statement declares, recursed through blocks and if-statements.
+        fn collect_decl_names(statement: &aim::Statement, out: &mut Vec<String>) {
+            match statement {
+                aim::Statement::Block(block) => {
+                    for inner in &block.statements {
+                        collect_decl_names(inner, out);
+                    }
+                }
+                aim::Statement::Declaration(aim::Declaration::Variable(variable)) => {
+                    for declarator in &variable.declarations {
+                        if let aim::BindingPattern::Identifier(name) = &declarator.binding {
+                            out.push(name.clone());
+                        }
+                    }
+                }
+                _ => {}
             }
-            E::StaticMember(member) => {
-                format!("{}.{}", expression_detail(&member.object), member.property)
+        }
+
+        /// One statement's AIM variant name, for the class probe.
+        fn statement_kind(statement: &aim::Statement) -> &'static str {
+            use aim::Statement as S;
+            match statement {
+                S::Block(_) => "Block",
+                S::Expression(_) => "Expression",
+                S::Declaration(_) => "Declaration",
+                S::ModuleDeclaration(_) => "ModuleDeclaration",
+                S::If(_) => "If",
+                S::Return(_) => "Return",
+                S::For(_) => "For",
+                S::While(_) => "While",
+                S::Throw(_) => "Throw",
+                S::Try(_) => "Try",
+                S::Switch(_) => "Switch",
+                _ => "other",
             }
-            E::Identifier(identifier) => identifier.name.clone(),
-            E::This(_) => "this".to_string(),
-            E::Arrow(arrow) => {
-                let body = match &arrow.body {
-                    aim::ArrowBody::Block(block) => format!(
-                        "{{{}}}",
-                        block
-                            .statements
-                            .iter()
-                            .map(statement_detail)
-                            .collect::<Vec<_>>()
-                            .join("; ")
-                    ),
-                    aim::ArrowBody::Expression(expression) => expression_detail(expression),
+        }
+
+        #[test]
+        fn the_direct_expansion_matches_the_expanded_text() {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+            let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(&root)
+                .expect("fixtures")
+                .flatten()
+                .map(|entry| entry.path())
+                .collect();
+            entries.sort();
+            let opts = TranspileOptions {
+                kit_config_dirs: &[],
+                project_builders: &[],
+                route: None,
+            };
+            let mut compared = 0usize;
+            let mut mismatched: Vec<String> = Vec::new();
+            let mut refused: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            for directory in entries {
+                let input = directory.join("input.ets");
+                if !input.is_file() {
+                    continue;
+                }
+                let Ok(source) = std::fs::read_to_string(&input) else {
+                    continue;
                 };
-                format!("arrow({body})")
-            }
-            E::Object(object) => {
-                let properties = object
-                    .properties
-                    .iter()
-                    .map(|property| property.key.clone().unwrap_or_default())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("object{{{properties}}}")
-            }
-            E::Conditional(node) => format!(
-                "({}?{}:{})",
-                expression_detail(&node.test),
-                expression_detail(&node.consequent),
-                expression_detail(&node.alternate)
-            ),
-            E::Assignment(node) => format!(
-                "{}=>{}",
-                expression_detail(&node.right),
-                "assigned"
-            ),
-            E::Binary(node) => format!(
-                "{}{}{}",
-                expression_detail(&node.left),
-                node.operator,
-                expression_detail(&node.right)
-            ),
-            E::New(node) => format!(
-                "new {}({})",
-                expression_detail(&node.callee),
-                node.arguments
-                    .iter()
-                    .map(argument_kind)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            E::Array(node) => format!("[{}]", node.elements.len()),
-            E::Template(node) => format!("template({})", node.expressions.len()),
-            _ => "?".to_string(),
-        }
-    }
-
-    fn argument_kind(expression: &aim::Expression) -> String {
-        use aim::Expression as E;
-        match expression {
-            E::Object(object) => format!(
-                "object{{{}}}",
-                object
-                    .properties
-                    .iter()
-                    .map(|property| format!(
-                        "{}={}",
-                        property.key.clone().unwrap_or_default(),
-                        property
-                            .value
-                            .as_ref()
-                            .map(argument_kind)
-                            .unwrap_or_default()
-                    ))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            E::Arrow(_) => expression_detail(expression),
-            E::Call(_) => format!("call:{}", expression_detail(expression)),
-            E::StaticMember(_) => format!("member:{}", expression_detail(expression)),
-            E::Identifier(identifier) => format!("id:{}", identifier.name),
-            E::String(literal) => format!("str:{:?}", literal.value),
-            E::Numeric(literal) => format!("num:{}", literal.raw),
-            E::Conditional(_) => "conditional".to_string(),
-            _ => "?".to_string(),
-        }
-    }
-
-    /// One top-level statement's AIM variant name, for the class probe.
-    fn top_kind(statement: &aim::Statement) -> String {
-        match statement {
-            aim::Statement::Declaration(aim::Declaration::Class(class)) => {
-                format!("class {}", class.name)
-            }
-            aim::Statement::Declaration(aim::Declaration::Function(function)) => {
-                format!("function {}", function.name)
-            }
-            aim::Statement::Declaration(aim::Declaration::Interface(interface)) => {
-                format!("interface {}", interface.name)
-            }
-            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => {
-                format!("variable {} declarators", variable.declarations.len())
-            }
-            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::Import(import)) => {
-                format!(
-                    "import [{}] from {}",
-                    import
-                        .specifiers
-                        .iter()
-                        .map(|specifier| match specifier {
-                            aim::ImportSpecifier::Named { local, .. } => local.clone(),
-                            aim::ImportSpecifier::Default { local, .. } => local.clone(),
-                            aim::ImportSpecifier::Namespace { local, .. } => local.clone(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(","),
-                    import.source
-                )
-            }
-            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
-                match export.declaration.as_deref() {
-                    Some(aim::Declaration::Class(class)) => format!("export class {}", class.name),
-                    Some(_) => "export declaration".to_string(),
-                    None => "export named".to_string(),
-                }
-            }
-            aim::Statement::Expression(_) => "expression".to_string(),
-            aim::Statement::If(_) => "if".to_string(),
-            _ => "other".to_string(),
-        }
-    }
-
-    /// The construction sequence a statement block runs: declarations, call callees and
-    /// assignments, so two arms' `if` bodies can be compared statement by statement.
-    fn collect_sequence(statement: &aim::Statement, out: &mut Vec<String>) {
-        match statement {
-            aim::Statement::Block(block) => {
-                for inner in &block.statements {
-                    collect_sequence(inner, out);
-                }
-            }
-            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => {
-                for declarator in &variable.declarations {
-                    let name = match &declarator.binding {
-                        aim::BindingPattern::Identifier(name) => name.clone(),
-                        _ => "?".to_string(),
-                    };
-                    let init = declarator
-                        .init
-                        .as_ref()
-                        .map(|init| format!("={}", expression_detail(init)))
-                        .unwrap_or_default();
-                    out.push(format!("const {name}{init}"));
-                }
-            }
-            aim::Statement::Expression(expression) => {
-                out.push(expression_detail(&expression.expression));
-            }
-            other => out.push(statement_kind(other).to_string()),
-        }
-    }
-
-    /// The names a statement declares, recursed through blocks and if-statements.
-    fn collect_decl_names(statement: &aim::Statement, out: &mut Vec<String>) {
-        match statement {
-            aim::Statement::Block(block) => {
-                for inner in &block.statements {
-                    collect_decl_names(inner, out);
-                }
-            }
-            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => {
-                for declarator in &variable.declarations {
-                    if let aim::BindingPattern::Identifier(name) = &declarator.binding {
-                        out.push(name.clone());
+                // The same pre-expansion chain `ets_transpile::prepare` runs: the component route
+                // reads the rewritten/masked source in production, so the comparison reads it too.
+                let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
+                let animated =
+                    crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
+                let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
+                let (masked, _) = crate::build::ets_compile::mask_concurrent(&masked);
+                let source = masked;
+                // This fixture's own structs are the components its call sites can name: a
+                // `Child({…})` only takes the child path (`child_params` / `link_replacement` /
+                // `rewrite_dollar_reads`) when the index knows the declaration. Without the table
+                // both arms fell into the built-in `create()` path and the comparison judged a
+                // construction production never runs.
+                install_fixture_index(&directory, &source);
+                let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
+                    crate::build::lower::ui_syntax::route::Route::None => {
+                        *refused.entry("no component route".to_string()).or_default() += 1;
+                        continue;
                     }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// One statement's AIM variant name, for the class probe.
-    fn statement_kind(statement: &aim::Statement) -> &'static str {
-        use aim::Statement as S;
-        match statement {
-            S::Block(_) => "Block",
-            S::Expression(_) => "Expression",
-            S::Declaration(_) => "Declaration",
-            S::ModuleDeclaration(_) => "ModuleDeclaration",
-            S::If(_) => "If",
-            S::Return(_) => "Return",
-            S::For(_) => "For",
-            S::While(_) => "While",
-            S::Throw(_) => "Throw",
-            S::Try(_) => "Try",
-            S::Switch(_) => "Switch",
-            _ => "other",
-        }
-    }
-
-    #[test]
-    fn the_direct_expansion_matches_the_expanded_text() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-        let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(&root)
-            .expect("fixtures")
-            .flatten()
-            .map(|entry| entry.path())
-            .collect();
-        entries.sort();
-        let opts = TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        };
-        let mut compared = 0usize;
-        let mut mismatched: Vec<String> = Vec::new();
-        let mut refused: std::collections::BTreeMap<String, usize> =
-            std::collections::BTreeMap::new();
-        for directory in entries {
-            let input = directory.join("input.ets");
-            if !input.is_file() {
-                continue;
-            }
-            let Ok(source) = std::fs::read_to_string(&input) else {
-                continue;
-            };
-            // The same pre-expansion chain `ets_transpile::prepare` runs: the component route
-            // reads the rewritten/masked source in production, so the comparison reads it too.
-            let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
-            let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
-            let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
-            let (masked, _) = crate::build::ets_compile::mask_concurrent(&masked);
-            let source = masked;
-            // This fixture's own structs are the components its call sites can name: a
-            // `Child({…})` only takes the child path (`child_params` / `link_replacement` /
-            // `rewrite_dollar_reads`) when the index knows the declaration. Without the table
-            // both arms fell into the built-in `create()` path and the comparison judged a
-            // construction production never runs.
-            install_fixture_index(&directory, &source);
-            let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
-                crate::build::lower::ui_syntax::route::Route::None => {
-                    *refused.entry("no component route".to_string()).or_default() += 1;
+                    crate::build::lower::ui_syntax::route::Route::V1 => V1_PROTOCOL,
+                    crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
+                };
+                let flag_before_text =
+                    crate::build::ets::api_available::uses_recycle_render_stack();
+                let text = match super::expand_component_file_with(&source, &opts, protocol) {
+                    Ok(text) => text,
+                    Err(reason) => {
+                        *refused.entry(format!("text: {reason}")).or_default() += 1;
+                        continue;
+                    }
+                };
+                let Some(text_aim) = crate::build::lower::staged_text::lower(&text) else {
+                    *refused
+                        .entry("the expanded text does not lower".to_string())
+                        .or_default() += 1;
                     continue;
+                };
+                let flag_before_direct =
+                    crate::build::ets::api_available::uses_recycle_render_stack();
+                if std::env::var("PROBE_FLAG").is_ok() {
+                    eprintln!(
+                        "FLAG {} text={flag_before_text} direct={flag_before_direct}",
+                        directory
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    );
                 }
-                crate::build::lower::ui_syntax::route::Route::V1 => V1_PROTOCOL,
-                crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
-            };
-            let flag_before_text = crate::build::ets::api_available::uses_recycle_render_stack();
-            let text = match super::expand_component_file_with(&source, &opts, protocol) {
-                Ok(text) => text,
-                Err(reason) => {
-                    *refused.entry(format!("text: {reason}")).or_default() += 1;
-                    continue;
-                }
-            };
-            let Some(text_aim) = crate::build::lower::staged_text::lower(&text) else {
-                *refused
-                    .entry("the expanded text does not lower".to_string())
-                    .or_default() += 1;
-                continue;
-            };
-            let flag_before_direct = crate::build::ets::api_available::uses_recycle_render_stack();
-            if std::env::var("PROBE_FLAG").is_ok() {
-                eprintln!(
-                    "FLAG {} text={flag_before_text} direct={flag_before_direct}",
-                    directory
+                let direct =
+                    match super::aim_expand::expand_component_file_aim(&source, &opts, protocol) {
+                        Ok(direct) => direct,
+                        Err(reason) => {
+                            *refused.entry(reason).or_default() += 1;
+                            continue;
+                        }
+                    };
+                compared += 1;
+                let expected = abc(&text_aim);
+                let actual = abc(&direct);
+                if expected != actual {
+                    let name = directory
                         .file_name()
                         .map(|name| name.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                );
-            }
-            let direct = match super::aim_expand::expand_component_file_aim(&source, &opts, protocol)
-            {
-                Ok(direct) => direct,
-                Err(reason) => {
-                    *refused.entry(reason).or_default() += 1;
-                    continue;
+                        .unwrap_or_default();
+                    mismatched.push(name.clone());
                 }
-            };
-            compared += 1;
-            let expected = abc(&text_aim);
-            let actual = abc(&direct);
-            if expected != actual {
-                let name = directory
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                mismatched.push(name.clone());
             }
+            // Text-emitter deviations registered against the reference: the **direct** arm matches
+            // `golden.ts` for each of these, and the old text emitter does not. They are not direct
+            // construction defects, so the gate reports them separately instead of failing on them.
+            // Evidence per fixture is in `work/migrate-align/STATE.md` §9.2 (golden line numbers and
+            // both arms' shapes). Adding an entry needs a golden citation; removing one means the
+            // text emitter caught up.
+            const TEXT_ARM_DEVIATIONS: [&str; 5] = [
+                // golden.ts:90/100/112/122 — `builder: { builder: () => { … } }` (two levels);
+                // the text arm emits `builder: popupContent('hello')` (one level). The extra
+                // anonymous sources (flattened_sources 33 vs 29) are the four inner `#builder`
+                // arrows, i.e. exactly the four `.bindPopup` sites.
+                "bind-popup-global-builder",
+                // golden.ts:207/:216 — a nested conditional wraps each branch
+                // (`cond ? { builder: () => { MyMenu.call(this) } } : …`); the text arm keeps the
+                // whole nested conditional under one `{ builder: … }`.
+                "conditional-builder",
+                // golden.ts:1646-1651 — `builder: { builder: () => { PopupBuilder.call(this, …) } }`
+                // plus the `Gesture.create(GesturePriority.Low) … pop()` expansion; the text arm
+                // emits the single-level `builder: PopupBuilder(…)`.
+                "configuration-page",
+                // golden — `PopupBuilder.call(this, this, PopTips[2], …)`: the text arm forwards the
+                // call without the `call(this, this, …)` re-spelling.
+                "proxy-group-item",
+                // The text arm's frame reads one `wide`+`jmp` pair differently (first diff `ins@77`);
+                // the direct arm matches the reference's segment.
+                "reusable-guard-boundary",
+            ];
+            println!(
+                "AIM-EXPAND compared={compared} mismatched={} registered={} refused={refused:?}",
+                mismatched.len(),
+                TEXT_ARM_DEVIATIONS.len()
+            );
+            for name in mismatched.iter().take(60) {
+                println!("  MISMATCH {name}");
+            }
+            let unregistered: Vec<&String> = mismatched
+                .iter()
+                .filter(|name| !TEXT_ARM_DEVIATIONS.contains(&name.as_str()))
+                .collect();
+            // A registered deviation that no longer differs means the text emitter caught up: drop
+            // the entry rather than let a stale allowance hide a future regression.
+            let healed: Vec<&str> = TEXT_ARM_DEVIATIONS
+                .iter()
+                .copied()
+                .filter(|name| !mismatched.iter().any(|mismatch| mismatch == name))
+                .collect();
+            println!(
+                "AIM-EXPAND unregistered={} healed={healed:?}",
+                unregistered.len()
+            );
+            assert!(compared > 0, "no fixture file was compared");
+            assert!(
+                unregistered.is_empty(),
+                "{} unregistered mismatches: {unregistered:?}",
+                unregistered.len()
+            );
         }
-        // Text-emitter deviations registered against the reference: the **direct** arm matches
-        // `golden.ts` for each of these, and the old text emitter does not. They are not direct
-        // construction defects, so the gate reports them separately instead of failing on them.
-        // Evidence per fixture is in `work/migrate-align/STATE.md` §9.2 (golden line numbers and
-        // both arms' shapes). Adding an entry needs a golden citation; removing one means the
-        // text emitter caught up.
-        const TEXT_ARM_DEVIATIONS: [&str; 5] = [
-            // golden.ts:90/100/112/122 — `builder: { builder: () => { … } }` (two levels);
-            // the text arm emits `builder: popupContent('hello')` (one level). The extra
-            // anonymous sources (flattened_sources 33 vs 29) are the four inner `#builder`
-            // arrows, i.e. exactly the four `.bindPopup` sites.
-            "bind-popup-global-builder",
-            // golden.ts:207/:216 — a nested conditional wraps each branch
-            // (`cond ? { builder: () => { MyMenu.call(this) } } : …`); the text arm keeps the
-            // whole nested conditional under one `{ builder: … }`.
-            "conditional-builder",
-            // golden.ts:1646-1651 — `builder: { builder: () => { PopupBuilder.call(this, …) } }`
-            // plus the `Gesture.create(GesturePriority.Low) … pop()` expansion; the text arm
-            // emits the single-level `builder: PopupBuilder(…)`.
-            "configuration-page",
-            // golden — `PopupBuilder.call(this, this, PopTips[2], …)`: the text arm forwards the
-            // call without the `call(this, this, …)` re-spelling.
-            "proxy-group-item",
-            // The text arm's frame reads one `wide`+`jmp` pair differently (first diff `ins@77`);
-            // the direct arm matches the reference's segment.
-            "reusable-guard-boundary",
-        ];
-        println!(
-            "AIM-EXPAND compared={compared} mismatched={} registered={} refused={refused:?}",
-            mismatched.len(),
-            TEXT_ARM_DEVIATIONS.len()
-        );
-        for name in mismatched.iter().take(60) {
-            println!("  MISMATCH {name}");
-        }
-        let unregistered: Vec<&String> = mismatched
-            .iter()
-            .filter(|name| !TEXT_ARM_DEVIATIONS.contains(&name.as_str()))
-            .collect();
-        // A registered deviation that no longer differs means the text emitter caught up: drop
-        // the entry rather than let a stale allowance hide a future regression.
-        let healed: Vec<&str> = TEXT_ARM_DEVIATIONS
-            .iter()
-            .copied()
-            .filter(|name| !mismatched.iter().any(|mismatch| mismatch == name))
-            .collect();
-        println!(
-            "AIM-EXPAND unregistered={} healed={healed:?}",
-            unregistered.len()
-        );
-        assert!(compared > 0, "no fixture file was compared");
-        assert!(
-            unregistered.is_empty(),
-            "{} unregistered mismatches: {unregistered:?}",
-            unregistered.len()
-        );
     }
-}
 }

@@ -754,7 +754,7 @@ pub(crate) fn v1_backstore_type(decorator: &str, simple: bool) -> &'static str {
 /// `FieldType` code and the `AddFieldType` operand sequence, all projected from the same bytes the
 /// emitter writes (S9-0, `aim::types`).
 #[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
-fn aim_type_position(
+pub(crate) fn aim_type_position(
     text: Option<&str>,
 ) -> (aim::TypeFacts, aim::FieldType, Vec<aim::FieldTypeMember>) {
     match text {
@@ -957,7 +957,7 @@ fn aim_set_accessor(name: &str, type_text: &str) -> aim::ClassElement {
 /// the caller cannot answer refuses the decorator — and with it the member — rather than
 /// building a node with a half-list.
 #[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
-fn aim_decorator(text: &str, expressions: Expressions<'_>) -> Option<aim::Decorator> {
+pub(crate) fn aim_decorator(text: &str, expressions: Expressions<'_>) -> Option<aim::Decorator> {
     let text = text.trim();
     let spelling = text.strip_prefix('@')?.trim();
     let open = spelling.find('(');

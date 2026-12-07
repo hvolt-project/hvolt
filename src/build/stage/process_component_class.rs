@@ -1560,3 +1560,810 @@ mod tests {
         assert_eq!(freeze_when_inactive_option(source, "G"), None);
     }
 }
+
+// ============================================================================
+// R7C rebuild (2026-12-07): the AIM direct construction the L0 checkout lost.
+// Every shape mirrors the text emitters above (and in process_component_member.rs)
+// statement for statement; the AIM-EXPAND gate judges the result at abc bytes.
+// Comments are trivia and never reach abc, so the carried-comment blocks the text
+// emitters print have no counterpart here.
+// ============================================================================
+
+use crate::aim::node as aim;
+use crate::build::lower::ets2aim::span::synthetic_span;
+use crate::build::stage::utils::FieldInfo;
+
+/// One written expression text answered from the typed tree (`expression_lookup`).
+pub(crate) type Expressions<'a> = &'a dyn Fn(&str) -> Option<aim::Expression>;
+
+pub(crate) fn aim_span() -> aim::AimSpan {
+    synthetic_span()
+}
+
+pub(crate) fn aim_ident(name: &str) -> aim::Expression {
+    aim::Expression::Identifier(aim::Identifier {
+        name: name.to_string(),
+        span: aim_span(),
+    })
+}
+
+pub(crate) fn aim_string(value: &str) -> aim::Expression {
+    aim::Expression::String(aim::StringLiteral {
+        value: value.to_string(),
+        span: aim_span(),
+    })
+}
+
+pub(crate) fn aim_numeric(raw: &str) -> aim::Expression {
+    aim::Expression::Numeric(aim::NumericLiteral {
+        raw: raw.to_string(),
+        span: aim_span(),
+    })
+}
+
+fn aim_bool(value: bool) -> aim::Expression {
+    aim::Expression::Boolean(aim::BooleanLiteral {
+        value,
+        span: aim_span(),
+    })
+}
+
+pub(crate) fn aim_this() -> aim::Expression {
+    aim::Expression::This(aim::ThisExpression { span: aim_span() })
+}
+
+pub(crate) fn aim_undefined() -> aim::Expression {
+    aim_ident("undefined")
+}
+
+pub(crate) fn aim_member(object: aim::Expression, property: &str) -> aim::Expression {
+    aim::Expression::StaticMember(aim::StaticMemberExpression {
+        object: Box::new(object),
+        property: property.to_string(),
+        optional: false,
+        span: aim_span(),
+    })
+}
+
+fn aim_computed_member(object: aim::Expression, expression: aim::Expression) -> aim::Expression {
+    aim::Expression::ComputedMember(aim::ComputedMemberExpression {
+        object: Box::new(object),
+        expression: Box::new(expression),
+        optional: false,
+        span: aim_span(),
+    })
+}
+
+pub(crate) fn aim_call(
+    callee: aim::Expression,
+    arguments: Vec<aim::Expression>,
+) -> aim::Expression {
+    aim::Expression::Call(aim::CallExpression {
+        callee: Box::new(callee),
+        arguments: arguments
+            .into_iter()
+            .map(aim::Argument::Expression)
+            .collect(),
+        optional: false,
+        span: aim_span(),
+    })
+}
+
+pub(crate) fn aim_expr(expression: aim::Expression) -> aim::Statement {
+    aim::Statement::Expression(aim::ExpressionStatement {
+        expression,
+        span: aim_span(),
+    })
+}
+
+pub(crate) fn aim_block(statements: Vec<aim::Statement>) -> aim::Block {
+    aim::Block {
+        directives: Vec::new(),
+        statements,
+        span: aim_span(),
+    }
+}
+
+pub(crate) fn aim_assign(left: aim::Expression, right: aim::Expression) -> aim::Statement {
+    aim_expr(aim::Expression::Assignment(aim::AssignmentExpression {
+        left: aim::AssignmentTarget::Expression(Box::new(left)),
+        operator: "=".to_string(),
+        right: Box::new(right),
+        span: aim_span(),
+    }))
+}
+
+pub(crate) fn aim_binary(
+    left: aim::Expression,
+    operator: &str,
+    right: aim::Expression,
+) -> aim::Expression {
+    aim::Expression::Binary(aim::BinaryExpression {
+        left: Box::new(left),
+        operator: operator.to_string(),
+        right: Box::new(right),
+        span: aim_span(),
+    })
+}
+
+pub(crate) fn aim_logical(
+    left: aim::Expression,
+    operator: &str,
+    right: aim::Expression,
+) -> aim::Expression {
+    aim::Expression::Logical(aim::LogicalExpression {
+        left: Box::new(left),
+        operator: operator.to_string(),
+        right: Box::new(right),
+        span: aim_span(),
+    })
+}
+
+fn aim_super() -> aim::Expression {
+    aim::Expression::Super(aim::Super { span: aim_span() })
+}
+
+fn aim_typeof(argument: aim::Expression) -> aim::Expression {
+    aim::Expression::Unary(aim::UnaryExpression {
+        operator: "typeof".to_string(),
+        argument: Box::new(argument),
+        span: aim_span(),
+    })
+}
+
+pub(crate) fn aim_if(test: aim::Expression, body: Vec<aim::Statement>) -> aim::Statement {
+    aim::Statement::If(aim::IfStatement {
+        test,
+        consequent: Box::new(aim::Statement::Block(aim_block(body))),
+        alternate: None,
+        span: aim_span(),
+    })
+}
+
+pub(crate) fn aim_param(name: &str) -> aim::Parameter {
+    aim::Parameter {
+        binding: aim::BindingPattern::Identifier(name.to_string()),
+        type_facts: aim::TypeFacts::none(),
+        default: None,
+        rest: false,
+        optional: false,
+        accessibility: None,
+        readonly: false,
+        is_override: false,
+        span: aim_span(),
+    }
+}
+
+pub(crate) fn aim_param_typed(name: &str, type_text: &str) -> aim::Parameter {
+    let mut parameter = aim_param(name);
+    parameter.type_facts =
+        crate::build::stage::process_component_member::aim_type_position(Some(type_text)).0;
+    parameter
+}
+
+fn aim_param_default(name: &str, default: aim::Expression) -> aim::Parameter {
+    let mut parameter = aim_param(name);
+    parameter.default = Some(default);
+    parameter
+}
+
+pub(crate) fn aim_method(
+    key: &str,
+    params: Vec<aim::Parameter>,
+    statements: Vec<aim::Statement>,
+) -> aim::MethodDefinition {
+    aim::MethodDefinition {
+        kind: aim::MethodKind::Method,
+        key: key.to_string(),
+        computed: false,
+        params,
+        return_type_facts: aim::TypeFacts::none(),
+        body: Some(aim_block(statements)),
+        is_static: false,
+        is_abstract: false,
+        is_async: false,
+        is_generator: false,
+        accessibility: None,
+        decorators: Vec::new(),
+        span: aim_span(),
+    }
+}
+
+fn aim_constructor(
+    params: Vec<aim::Parameter>,
+    statements: Vec<aim::Statement>,
+) -> aim::MethodDefinition {
+    let mut method = aim_method("constructor", params, statements);
+    method.kind = aim::MethodKind::Constructor;
+    method
+}
+
+fn aim_arrow(params: Vec<aim::Parameter>, body: aim::ArrowBody) -> aim::Expression {
+    aim::Expression::Arrow(aim::ArrowFunctionExpression {
+        params,
+        return_type_facts: aim::TypeFacts::none(),
+        body,
+        is_async: false,
+        span: aim_span(),
+    })
+}
+
+fn aim_empty_arrow() -> aim::Expression {
+    aim_arrow(Vec::new(), aim::ArrowBody::Block(aim_block(Vec::new())))
+}
+
+/// `super["<name>"]` — the computed read the freeze / memory-strategy guards take.
+fn super_member(name: &str) -> aim::Expression {
+    aim_computed_member(aim_super(), aim_string(name))
+}
+
+/// The guard the reference opens the constructor with for a base-class hook:
+/// `if (super["<name>"] && typeof super["<name>"] === "function") { super["<name>"](value); }`.
+fn super_guard(name: &str, value: aim::Expression) -> aim::Statement {
+    aim_if(
+        aim_logical(
+            super_member(name),
+            "&&",
+            aim_binary(
+                aim_typeof(super_member(name)),
+                "===",
+                aim_string("function"),
+            ),
+        ),
+        vec![aim_expr(aim_call(super_member(name), vec![value]))],
+    )
+}
+
+/// The argument list `updateConsumeProperty` builds (`consume_call_args`), as nodes.
+fn consume_args_aim(f: &FieldInfo, expressions: Expressions<'_>) -> Option<Vec<aim::Expression>> {
+    let name = &f.name;
+    let key = match (&f.key_value, &f.key_expr) {
+        (Some(value), _) => aim_string(value),
+        (None, Some(expr)) => expressions(expr)?,
+        (None, None) => aim_string(name),
+    };
+    let mut arguments = vec![key, aim_string(name)];
+    if let Some(initial) = f.initial.as_deref() {
+        arguments.push(expressions(initial)?);
+    }
+    Some(arguments)
+}
+
+/// `addAddProvidedVar`, as nodes (`emit_add_provided_var`).
+fn add_provided_var_aim(f: &FieldInfo, expressions: Expressions<'_>) -> Vec<aim::Statement> {
+    let name = &f.name;
+    let backstore = || aim_member(aim_this(), &format!("__{name}"));
+    let register = |key: aim::Expression| {
+        aim_expr(aim_call(
+            aim_member(aim_this(), "addProvidedVar"),
+            vec![key, backstore(), aim_bool(false)],
+        ))
+    };
+    let alias = match (&f.key_value, &f.key_expr) {
+        (Some(value), _) => Some(aim_string(value)),
+        (None, Some(expr)) => expressions(expr),
+        (None, None) => None,
+    };
+    match alias {
+        Some(alias) => {
+            let mut out = vec![register(alias)];
+            let alias_text = f
+                .key_value
+                .as_deref()
+                .or(f.key_expr.as_deref())
+                .unwrap_or_default();
+            if alias_text != name {
+                out.push(register(aim_string(name)));
+            }
+            out
+        }
+        None => vec![register(aim_string(name))],
+    }
+}
+
+/// One field's constructor statements (`emit_v1_field_init`), as nodes. A written
+/// expression the typed lookup cannot answer drops the statement, the same way the
+/// text emitter drops a storage member without a key; the gate judges the result.
+fn v1_field_init_aim(
+    f: &FieldInfo,
+    facts: &FileFacts,
+    expressions: Expressions<'_>,
+) -> Vec<aim::Statement> {
+    if f.is_static || crate::build::stage::process_component_member::custom_decorator_member(f) {
+        return Vec::new();
+    }
+    let name = &f.name;
+    let init_text = f.initial.as_deref().unwrap_or("undefined");
+    let Some(decorator) = f.decorator() else {
+        return match expressions(init_text) {
+            Some(init) => vec![aim_assign(aim_member(aim_this(), name), init)],
+            None => Vec::new(),
+        };
+    };
+    let backstore = || aim_member(aim_this(), &format!("__{name}"));
+    match decorator {
+        "Consume" => match consume_args_aim(f, expressions) {
+            Some(arguments) => vec![aim_assign(
+                backstore(),
+                aim_call(aim_member(aim_this(), "initializeConsume"), arguments),
+            )],
+            None => Vec::new(),
+        },
+        "StorageLink" | "StorageProp" => {
+            let key = match (&f.key_value, &f.key_expr) {
+                (Some(value), _) => Some(aim_string(value)),
+                (None, Some(expr)) => expressions(expr),
+                _ => None,
+            };
+            match (key, expressions(init_text)) {
+                (Some(key), Some(init)) => {
+                    let maker = if decorator == "StorageProp" {
+                        "createStorageProp"
+                    } else {
+                        "createStorageLink"
+                    };
+                    vec![aim_assign(
+                        backstore(),
+                        aim_call(
+                            aim_member(aim_this(), maker),
+                            vec![key, init, aim_string(name)],
+                        ),
+                    )]
+                }
+                _ => Vec::new(),
+            }
+        }
+        "LocalStorageLink" | "LocalStorageProp" => Vec::new(),
+        _ => {
+            let simple = is_simple_type_text(f.type_text.as_deref(), facts);
+            let class = crate::build::ets_compile::observed_class(decorator, simple);
+            let seed = match decorator {
+                "Prop" | "Link" | "ObjectLink" => Some(aim_member(aim_ident("params"), name)),
+                _ => expressions(init_text),
+            };
+            let mut out = Vec::new();
+            if let Some(seed) = seed {
+                out.push(aim_assign(
+                    backstore(),
+                    aim::Expression::New(aim::NewExpression {
+                        callee: Box::new(aim_ident(class)),
+                        arguments: vec![seed, aim_this(), aim_string(name)],
+                        span: aim_span(),
+                    }),
+                ));
+            }
+            if decorator == "Provide" {
+                out.extend(add_provided_var_aim(f, expressions));
+            }
+            out
+        }
+    }
+}
+
+/// The V1 constructor (`emit_v1_class`'s constructor block), as nodes.
+pub(crate) fn constructor_aim(
+    comp: &ComponentInfo,
+    local: &FileFacts,
+    expressions: Expressions<'_>,
+) -> aim::MethodDefinition {
+    let mut body = vec![
+        aim_expr(aim_call(
+            aim_super(),
+            vec![
+                aim_ident("parent"),
+                aim_ident("__localStorage"),
+                aim_ident("elmtId"),
+                aim_ident("extraInfo"),
+            ],
+        )),
+        aim_if(
+            aim_binary(
+                aim_typeof(aim_ident("paramsLambda")),
+                "===",
+                aim_string("function"),
+            ),
+            vec![aim_assign(
+                aim_member(aim_this(), "paramsGenerator_"),
+                aim_ident("paramsLambda"),
+            )],
+        ),
+    ];
+    if let Some(freeze) = &comp.freeze_when_inactive {
+        if let Some(value) = expressions(freeze) {
+            body.push(super_guard("initAllowComponentFreeze", value));
+        }
+    }
+    for f in &comp.fields {
+        body.extend(v1_field_init_aim(f, local, expressions));
+    }
+    if let Some(strategy) = &comp.mem_opt_strategy {
+        if let Some(value) = expressions(strategy) {
+            body.push(super_guard("__setReusableMemOptStrategy__Internal", value));
+        }
+    }
+    body.push(aim_expr(aim_call(
+        aim_member(aim_this(), "setInitiallyProvidedValue"),
+        vec![aim_ident("params")],
+    )));
+    for f in &comp.fields {
+        if let Some(watcher) = &f.watch_method {
+            body.push(aim_expr(aim_call(
+                aim_member(aim_this(), "declareWatch"),
+                vec![aim_string(&f.name), aim_member(aim_this(), watcher)],
+            )));
+        }
+    }
+    body.push(aim_expr(aim_call(
+        aim_member(
+            aim_this(),
+            crate::build::stage::pre_define::FINALIZE_CONSTRUCTION,
+        ),
+        Vec::new(),
+    )));
+    aim_constructor(
+        vec![
+            aim_param("parent"),
+            aim_param("params"),
+            aim_param("__localStorage"),
+            aim_param_default(
+                "elmtId",
+                aim::Expression::Unary(aim::UnaryExpression {
+                    operator: "-".to_string(),
+                    argument: Box::new(aim_numeric("1")),
+                    span: aim_span(),
+                }),
+            ),
+            aim_param_default("paramsLambda", aim_undefined()),
+            aim_param("extraInfo"),
+        ],
+        body,
+    )
+}
+
+/// `setInitiallyProvidedValue` (`emit_v1_initial_params`), as nodes.
+pub(crate) fn initial_params_aim(
+    comp: &ComponentInfo,
+    expressions: Expressions<'_>,
+) -> aim::MethodDefinition {
+    let mut body = Vec::new();
+    for f in comp.fields.iter().filter(|f| !f.is_static) {
+        let name = &f.name;
+        let params_name = || aim_member(aim_ident("params"), name);
+        let this_name = || aim_member(aim_this(), name);
+        let backstore = || aim_member(aim_this(), &format!("__{name}"));
+        match f.decorator() {
+            Some("State" | "Provide") | None => {
+                body.push(aim_if(
+                    aim_binary(params_name(), "!==", aim_undefined()),
+                    vec![aim_assign(this_name(), params_name())],
+                ));
+            }
+            Some("Prop") => {
+                if let Some(initial) = f.initial.as_deref().and_then(expressions) {
+                    body.push(aim_if(
+                        aim_binary(params_name(), "===", aim_undefined()),
+                        vec![aim_expr(aim_call(
+                            aim_member(backstore(), "set"),
+                            vec![initial],
+                        ))],
+                    ));
+                }
+            }
+            Some("ObjectLink") => {
+                body.push(aim_expr(aim_call(
+                    aim_member(backstore(), "set"),
+                    vec![params_name()],
+                )));
+            }
+            _ => {}
+        }
+    }
+    aim_method(
+        "setInitiallyProvidedValue",
+        vec![aim_param_typed("params", &format!("{}_Params", comp.name))],
+        body,
+    )
+}
+
+/// `updateStateVars` (`emit_v1_update_state_vars`), as nodes.
+pub(crate) fn update_state_vars_aim(comp: &ComponentInfo) -> aim::MethodDefinition {
+    let mut body = Vec::new();
+    for f in comp.fields.iter().filter(|f| !f.is_static) {
+        let name = &f.name;
+        let backstore = || aim_member(aim_this(), &format!("__{name}"));
+        let params_name = || aim_member(aim_ident("params"), name);
+        match f.decorator() {
+            Some("Prop") => body.push(aim_expr(aim_call(
+                aim_member(backstore(), "reset"),
+                vec![params_name()],
+            ))),
+            Some("ObjectLink") => body.push(aim_expr(aim_call(
+                aim_member(backstore(), "set"),
+                vec![params_name()],
+            ))),
+            _ => {}
+        }
+    }
+    aim_method(
+        "updateStateVars",
+        vec![aim_param_typed("params", &format!("{}_Params", comp.name))],
+        body,
+    )
+}
+
+/// `purgeVariableDependenciesOnElmtId` (`emit_v1_class`), as nodes.
+pub(crate) fn purge_aim(comp: &ComponentInfo) -> aim::MethodDefinition {
+    let body = comp
+        .fields
+        .iter()
+        .filter(|f| f.decorator().is_some())
+        .map(|f| {
+            aim_expr(aim_call(
+                aim_member(
+                    aim_member(aim_this(), &format!("__{}", f.name)),
+                    "purgeDependencyOnElmtId",
+                ),
+                vec![aim_ident("rmElmtId")],
+            ))
+        })
+        .collect();
+    aim_method(
+        "purgeVariableDependenciesOnElmtId",
+        vec![aim_param("rmElmtId")],
+        body,
+    )
+}
+
+/// `aboutToBeDeleted` (`emit_v1_class`), as nodes.
+pub(crate) fn about_to_be_deleted_aim(comp: &ComponentInfo) -> aim::MethodDefinition {
+    let mut body: Vec<aim::Statement> = comp
+        .fields
+        .iter()
+        .filter(|f| f.decorator().is_some())
+        .map(|f| {
+            aim_expr(aim_call(
+                aim_member(
+                    aim_member(aim_this(), &format!("__{}", f.name)),
+                    "aboutToBeDeleted",
+                ),
+                Vec::new(),
+            ))
+        })
+        .collect();
+    body.push(aim_expr(aim_call(
+        aim_member(
+            aim_call(
+                aim_member(aim_ident("SubscriberManager"), "Get"),
+                Vec::new(),
+            ),
+            "delete",
+        ),
+        vec![aim_call(aim_member(aim_this(), "id__"), Vec::new())],
+    )));
+    body.push(aim_expr(aim_call(
+        aim_member(aim_this(), "aboutToBeDeletedInternal"),
+        Vec::new(),
+    )));
+    aim_method("aboutToBeDeleted", Vec::new(), body)
+}
+
+/// `updateRecycleElmtId` (`emit_v1_class`, `@Reusable` only), as nodes.
+pub(crate) fn update_recycle_elmt_id_aim(comp: &ComponentInfo) -> Option<aim::MethodDefinition> {
+    if !comp.is_reusable {
+        return None;
+    }
+    let body = comp
+        .fields
+        .iter()
+        .filter(|f| f.decorator().is_some())
+        .map(|f| {
+            aim_expr(aim_call(
+                aim_member(
+                    aim_member(aim_this(), &format!("__{}", f.name)),
+                    "updateElmtId",
+                ),
+                vec![aim_ident("oldElmtId"), aim_ident("newElmtId")],
+            ))
+        })
+        .collect();
+    Some(aim_method(
+        "updateRecycleElmtId",
+        vec![aim_param("oldElmtId"), aim_param("newElmtId")],
+        body,
+    ))
+}
+
+/// The member slots `emit_members` walks, in the order the struct wrote them.
+pub(crate) fn member_slots(comp: &ComponentInfo) -> Vec<(usize, &'static str)> {
+    let mut slots: Vec<(usize, &'static str)> = Vec::new();
+    for offset in &comp.method_offsets {
+        slots.push((*offset, "method"));
+    }
+    for method in &comp.struct_builder_methods {
+        slots.push((method.offset, "builder"));
+    }
+    for field in &comp.fields {
+        slots.push((field.offset, "field"));
+    }
+    slots.push((comp.build_offset, "render"));
+    slots.sort_by_key(|(offset, _)| *offset);
+    slots
+}
+
+/// `rerender` (`emit_rerender`), as nodes.
+pub(crate) fn rerender_aim(local: &FileFacts) -> aim::MethodDefinition {
+    let stack = || aim_member(aim_ident("PUV2ViewBase"), "contextStack");
+    let mut body = Vec::new();
+    if local.present {
+        body.push(aim_expr(aim_logical(
+            stack(),
+            "&&",
+            aim_call(aim_member(stack(), "push"), vec![aim_this()]),
+        )));
+    }
+    body.push(aim_expr(aim_call(
+        aim_member(aim_this(), "updateDirtyElements"),
+        Vec::new(),
+    )));
+    if local.present {
+        body.push(aim_expr(aim_logical(
+            stack(),
+            "&&",
+            aim_call(aim_member(stack(), "pop"), Vec::new()),
+        )));
+    }
+    aim_method("rerender", Vec::new(), body)
+}
+
+/// `resetStateVarsOnReuse` (`emit_v1_reset_state_vars`), as nodes.
+pub(crate) fn reset_state_vars_aim(
+    comp: &ComponentInfo,
+    expressions: Expressions<'_>,
+) -> aim::MethodDefinition {
+    let mut body = Vec::new();
+    for f in comp.fields.iter().filter(|f| !f.is_static) {
+        if f.has("Consume") {
+            if let Some(arguments) = consume_args_aim(f, expressions) {
+                body.push(aim_expr(aim_call(
+                    aim_member(aim_this(), "reInitializeConsume"),
+                    arguments,
+                )));
+            }
+        } else if f.has("StorageProp") || f.has("LocalStorageProp") {
+            body.push(aim_expr(aim_call(
+                aim_member(
+                    aim_member(aim_this(), &format!("__{}", f.name)),
+                    "resetSource",
+                ),
+                Vec::new(),
+            )));
+        }
+    }
+    for f in comp.fields.iter().filter(|f| f.has("Link")) {
+        body.push(aim_expr(aim_call(
+            aim_member(
+                aim_member(aim_this(), &format!("__{}", f.name)),
+                "resetSource",
+            ),
+            vec![aim_member(aim_ident("params"), &f.name)],
+        )));
+    }
+    let mut method = aim_method(
+        "resetStateVarsOnReuse",
+        vec![aim_param_typed("params", "Object")],
+        body,
+    );
+    method.accessibility = Some(aim::Accessibility::Public);
+    method.return_type_facts =
+        crate::build::stage::process_component_member::aim_type_position(Some("void")).0;
+    method
+}
+
+/// `getEntryName` (`emit_entry_name`, `@Entry` only), as nodes.
+pub(crate) fn entry_name_aim(comp: &ComponentInfo) -> Option<aim::MethodDefinition> {
+    if !comp.is_entry {
+        return None;
+    }
+    let mut method = aim_method(
+        "getEntryName",
+        Vec::new(),
+        vec![aim::Statement::Return(aim::ReturnStatement {
+            argument: Some(aim_string(&comp.name)),
+            span: aim_span(),
+        })],
+    );
+    method.is_static = true;
+    method.return_type_facts =
+        crate::build::stage::process_component_member::aim_type_position(Some("string")).0;
+    Some(method)
+}
+
+/// `checkFinalizeConstruction`'s header polyfill, as nodes.
+pub(crate) fn finalize_construction_header_aim() -> aim::Statement {
+    let prototype = || aim_member(aim_ident("ViewPU"), "prototype");
+    aim_if(
+        aim::Expression::Unary(aim::UnaryExpression {
+            operator: "!".to_string(),
+            argument: Box::new(aim_binary(
+                aim_string("finalizeConstruction"),
+                "in",
+                prototype(),
+            )),
+            span: aim_span(),
+        }),
+        vec![aim_expr(aim_call(
+            aim_member(aim_ident("Reflect"), "set"),
+            vec![
+                prototype(),
+                aim_string("finalizeConstruction"),
+                aim_empty_arrow(),
+            ],
+        ))],
+    )
+}
+
+/// `checkContextStack`'s header (`context_stack_header`), as nodes.
+pub(crate) fn context_stack_header_aim() -> aim::Statement {
+    let base = || aim_ident("PUV2ViewBase");
+    let stack = || aim_member(base(), "contextStack");
+    aim_if(
+        aim_binary(stack(), "===", aim_undefined()),
+        vec![aim_expr(aim_call(
+            aim_member(aim_ident("Reflect"), "set"),
+            vec![
+                base(),
+                aim_string("contextStack"),
+                aim::Expression::Array(aim::ArrayExpression {
+                    elements: Vec::new(),
+                    span: aim_span(),
+                }),
+            ],
+        ))],
+    )
+}
+
+/// `createReusableV2ReflectFunction` (`reusable_v2_reflect_function`), as nodes.
+pub(crate) fn reusable_v2_reflect_aim() -> aim::Statement {
+    let prototype = || aim_member(aim_ident("BaseClass"), "prototype");
+    let get_arrow = aim_arrow(
+        Vec::new(),
+        aim::ArrowBody::Expression(Box::new(aim_bool(true))),
+    );
+    let descriptor = aim::Expression::Object(aim::ObjectExpression {
+        properties: vec![aim::ObjectProperty {
+            kind: aim::PropertyKind::Init,
+            key: Some("get".to_string()),
+            computed: false,
+            value: Some(get_arrow),
+            method: false,
+            shorthand: false,
+            span: aim_span(),
+        }],
+        span: aim_span(),
+    });
+    let body = vec![aim_expr(aim_call(
+        aim_member(aim_ident("Reflect"), "defineProperty"),
+        vec![prototype(), aim_string("isReusable_"), descriptor],
+    ))];
+    aim::Statement::Declaration(aim::Declaration::Function(aim::FunctionDeclaration {
+        name: "__ReusableV2_Inner_Decorator__".to_string(),
+        is_declare: false,
+        params: vec![aim_param("BaseClass")],
+        return_type_facts: aim::TypeFacts::none(),
+        body: Some(aim_block(body)),
+        is_async: false,
+        is_generator: false,
+        decorators: Vec::new(),
+        directives: aim::DirectiveFlags::default(),
+        span: aim_span(),
+    }))
+}
+
+/// One `_Params` interface (`emit_params`). The interface is a type-only declaration:
+/// AIM keeps the name and the range, the member list has no runtime reading.
+pub(crate) fn params_interface_aim(comp: &ComponentInfo) -> aim::Statement {
+    aim::Statement::Declaration(aim::Declaration::Interface(aim::InterfaceDeclaration {
+        name: format!("{}_Params", comp.name),
+        span: aim_span(),
+    }))
+}
