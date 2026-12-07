@@ -3045,7 +3045,7 @@ fn touched_ranges(
 /// `before` is an index into `stages` (the print's own transforms first, then the six assembly
 /// rewrites in pipeline order), so a pass measuring on the text its stage produced composes
 /// exactly the transforms that ran before it.
-pub(crate) fn content_offset_of(
+fn content_offset_of(
     stages: &[Vec<(usize, usize, String)>],
     before: usize,
 ) -> impl Fn(u32) -> u32 + '_ {
@@ -3282,7 +3282,7 @@ type DialogStage = (
 /// nodes the writer reads and the staged text is not re-read (D11-6c-1b). `final_start` is where
 /// each replacement lands in the rewritten text: an earlier replacement of a different length
 /// moves it.
-pub(crate) fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogStage> {
+fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogStage> {
     use crate::aim::pass::assembly::{DialogPlan, DialogPlanKind};
     // `builder: SomeComponent({…})` builds a component, so it becomes a construction. The site
     // is read from the tree: an `ObjectProperty` whose key is `builder` and whose value calls a
@@ -6203,71 +6203,6 @@ mod tests {
             );
         }
     }
-    /// The direct AIM keeps source spans while the staged text is the printed (expanded) class;
-    /// the dialog plan anchors in staged coordinates, so `settle_dialog_builders` must bridge the
-    /// two through the print stages. `fixtures/customdialog-no-params` pins this: its `builder:`
-    /// is a field initializer, and the reference writes the dialog arrow there.
-    #[test]
-    fn a_field_initializer_dialog_builder_settles_through_the_print_stages() {
-        use crate::build::compile::component_index::{self, ComponentMap};
-        let src = include_str!("../../fixtures/customdialog-no-params/input.ets");
-        let owner = "entry";
-        let path = "src/main/ets/pages/Index.ets";
-        let mut map = ComponentMap::new();
-        let decls = component_index::scan_declarations(owner, path, src);
-        component_index::record(&mut map, owner, path, decls);
-        component_index::set(map);
-        let previous = component_index::current_source();
-        component_index::set_current_source(owner, path);
-        let opts = crate::build::lower::ets_transpile::TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        };
-        let transpiled =
-            crate::build::lower::ets_transpile::transpile(src, &opts).expect("transpiles");
-        let (nodes, source) = match transpiled {
-            crate::build::lower::ets_transpile::Transpiled::Aim { nodes, source, .. } => {
-                (nodes, source)
-            }
-            _ => panic!("expected direct AIM"),
-        };
-        let (lowered, print_stages) =
-            crate::build::lower::aim_stage::print_aim_with_edits(&source, &nodes);
-        let (import_edits, _iplans) = crate::build::ets_transform::rewrite_imports_plans(
-            &lowered,
-            Some(&source),
-            &|_| None,
-            &|_, _| false,
-        )
-        .unwrap_or_default();
-        let content = super::apply_replacements(&lowered, &import_edits);
-        let (_edits, plans) =
-            super::rewrite_dialog_builders_edits(&content, &source).expect("dialog plans");
-        assert!(
-            plans
-                .iter()
-                .any(|p| p.kind == crate::aim::pass::assembly::DialogPlanKind::DialogBuilder),
-            "a field-declaration controller must yield a DialogBuilder plan, got {plans:?}"
-        );
-        let print_count = print_stages.len();
-        let mut stages = print_stages;
-        stages.push(import_edits);
-        for _ in 0..3 {
-            stages.push(Vec::new());
-        }
-        let base = source.len() as u32 + 1;
-        let content_of = super::content_offset_of(&stages, print_count + 4);
-        let mut aim = nodes;
-        let edits =
-            crate::aim::pass::assembly::settle_dialog_builders(&mut aim, &plans, base, &content_of);
-        component_index::restore_source(previous);
-        assert!(
-            edits > 0,
-            "the field-initializer dialog builder must settle (plans={plans:?})"
-        );
-    }
-
     /// A module's widget definitions become its card pages, keyed the way the checker names a
     /// file, and only when the `.ets` exists and the form is ArkTS.
     ///
