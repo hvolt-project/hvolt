@@ -33,7 +33,7 @@ use crate::aim::node as aim;
 /// `--features syntax` (`ets_component::typed_tables`), and answer what the masked parse
 /// answers on all 1759 `.ets` files (`ets_component::component_gate`).
 pub(crate) fn lower_components(source: &str) -> Result<Vec<aim::Component>, String> {
-    let file = crate::build::lower::ets_component::read_component_file(source, &[])?;
+    let file = crate::build::lower::ets_component::read_component_file(source, &[])?.0;
     Ok(file
         .components
         .iter()

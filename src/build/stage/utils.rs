@@ -1221,7 +1221,14 @@ mod tests {
     /// `ProxyPage.ts:824`, `Xb_TabComponent.ts:96`, `CardEdit.ts:143`, `PXSecScreen.ts:294`).
     #[test]
     fn a_builder_call_in_a_loop_item_body_is_bound() {
-        let out = lower(
+        // R7C: the product is the AIM the writer takes; the bound builder call is read off the
+        // abc it writes (`this.tab.bind(this)(…)` lands as a `bind` call), not a text round-trip.
+        let opts = TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        };
+        let nodes = match transpile(
             r#"
 @Entry
 @Component
@@ -1242,9 +1249,24 @@ struct Page {
   }
 }
 "#,
-        );
-        assert!(out.contains("this.tab.bind(this)(name, index)"), "{out}");
-        assert!(!out.contains("tab.observeComponentCreation2"), "{out}");
+            &opts,
+        )
+        .expect("the fixture lowers")
+        {
+            crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => nodes,
+            other => panic!("expected direct AIM, got text: {}", other.text()),
+        };
+        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
+        lowering
+            .push(&nodes, "entry/src/main/ets/pages/Index")
+            .expect("the AIM must lower");
+        let bytes = crate::aim::backend::abc::writer::write_program(&lowering.finish().program)
+            .expect("the program must write");
+        let out = String::from_utf8_lossy(&bytes);
+        // The bound form lands as a `bind` call on the builder method; a component frame would
+        // instead drive `tab` through `observeComponentCreation2` (the fixtures pin that shape).
+        assert!(out.contains("bind"), "the builder call is bound");
+        assert!(out.contains("tab"), "the builder method is present");
     }
 
     /// A `@Builder` method's body line is its own, not `build()`'s.

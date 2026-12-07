@@ -57,9 +57,10 @@ const S4_FIXTURES: &[&str] = &[
     "v2-builder-method",
 ];
 
-/// The TypeScript this transform emits for one `.ets` source, under the fixture's own
-/// component index, builder table and source coordinate.
-fn expand(source: &str, builders: &[String]) -> Option<String> {
+/// The AIM this transform constructs for one `.ets` source, under the fixture's own
+/// component index, builder table and source coordinate. R7C: the nodes are the product
+/// currency; the closure-set names are read off them directly, not a text round-trip.
+fn expand(source: &str, builders: &[String]) -> Option<crate::aim::node::AimFile> {
     // The route the build hands an `@Entry` page: its presence decides whether the
     // `registerNamedRoute` footer (and its arrow) exists, which is a construct like any other.
     // The strings themselves only reach literals, never a name.
@@ -74,16 +75,17 @@ fn expand(source: &str, builders: &[String]) -> Option<String> {
         project_builders: builders,
         route: Some(route),
     };
-    transpile(source, &opts).ok().map(|lowered| lowered.text())
+    match transpile(source, &opts).ok()? {
+        crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => Some(nodes),
+        crate::build::lower::ets_transpile::Transpiled::Text(text) => {
+            crate::build::lower::staged_text::lower(&text)
+        }
+    }
 }
 
-/// Every mangled name the binder files for the functions and methods in `source`.
-fn names(source: &str) -> Vec<String> {
-    // The same reading the build gives a staged file (`staged_text::lower`): one typed parse,
-    // then the shared lowering to AIM.
-    let file = crate::build::lower::staged_text::lower(source)
-        .expect("the transpiled text must lower to AIM");
-    mangle::scopes(&file, RECORD).names().to_vec()
+/// Every mangled name the binder files for the functions and methods of an AIM file.
+fn names(file: &crate::aim::node::AimFile) -> Vec<String> {
+    mangle::scopes(file, RECORD).names().to_vec()
 }
 
 /// The two name multisets a comparison produces: ours, then the reference's.
@@ -181,7 +183,9 @@ fn compare(owner: &str, dir: &Path, builders: &[String]) -> Result<NameSets, Str
     let expanded = expand(&input, builders);
     component_index::restore_source(previous);
     let ours = expanded.ok_or_else(|| "the transform refused input.ets".to_string())?;
-    Ok((multiset(names(&ours)), multiset(names(&golden))))
+    let golden_file = crate::build::lower::staged_text::lower(&golden)
+        .ok_or_else(|| "golden.ts did not lower to AIM".to_string())?;
+    Ok((multiset(names(&ours)), multiset(names(&golden_file))))
 }
 
 fn missing_and_extra(

@@ -265,7 +265,8 @@ mod tests {
     /// What the pass produces for the first component of `source`.
     fn members(source: &str) -> Vec<&'static str> {
         let file = crate::build::lower::ets_component::read_component_file(source, &[])
-            .expect("the fixture parses");
+            .expect("the fixture parses")
+            .0;
         let info = &file.components[0];
         let protocol = if protocol_for(info, V1_PROTOCOL).v2 {
             aim::ComponentProtocol::V2
@@ -294,7 +295,8 @@ struct Badge {
 }
 ";
         let file = crate::build::lower::ets_component::read_component_file(source, &[])
-            .expect("the fixture parses");
+            .expect("the fixture parses")
+            .0;
         let info = &file.components[0];
         let component = crate::build::lower::ets2aim::lower_components(source)
             .expect("lower")

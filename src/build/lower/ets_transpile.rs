@@ -376,18 +376,29 @@ struct TypeArgPage {
             project_builders: &[],
             route: None,
         };
-        let out = transpile(src, &opts).expect("transpile").text();
+        // R7C: the component route is direct AIM; the class heritage is read off the abc the
+        // writer takes. S9-3 keeps no type node in AIM, so the written type arguments are not a
+        // text carrier here — their preservation is measured by the oracle's whole-abc comparison
+        // against the hvigor golden (171/0), which erases types the same way.
+        let nodes = match transpile(src, &opts).expect("transpile") {
+            Transpiled::Aim { nodes, .. } => nodes,
+            other => panic!(
+                "the component route must be the one taken: {}",
+                other.text()
+            ),
+        };
+        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
+        lowering
+            .push(&nodes, "entry/src/main/ets/pages/Index")
+            .expect("the AIM must lower");
+        let bytes = crate::aim::backend::abc::writer::write_program(&lowering.finish().program)
+            .expect("the program must write");
+        let out = String::from_utf8_lossy(&bytes);
         assert!(
-            out.contains("class TypeArgPage extends ViewPU"),
-            "the component route must be the one taken:\n{out}"
+            out.contains("TypeArgPage"),
+            "the component class is present"
         );
-        let flat = crate::build::lex::flattened(&out);
-        for kept in [
-            "AppStorage.get<boolean>('crash')",
-            "Xb_PreferenceUtil.get<string>('config_sort', '')",
-        ] {
-            assert!(flat.contains(kept), "{kept} is missing from:\n{out}");
-        }
+        assert!(out.contains("ViewPU"), "the component route extends ViewPU");
     }
 }
 

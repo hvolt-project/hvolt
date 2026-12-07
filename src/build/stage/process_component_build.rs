@@ -528,30 +528,6 @@ fn push_builder_name(builders: &mut Vec<Builder>, name: String) {
     });
 }
 
-/// The trailing object a navigation component's `create` call carries.
-///
-/// `navigationOrNavDestinationCreateContent` (`process_component_build.js`) writes
-/// `{ moduleName, pagePath }` from `projectConfig.moduleName` and the source file relative to
-/// the project root without its extension. This build records that coordinate for the file
-/// (`ets_compile::source_page`, `<module>/src/main/ets/<page>.ets`), so `pagePath` is the same
-/// string with its extension stripped; `moduleName` is the module the task assembles, which is
-/// not the module that owns the source file. A file with no coordinate — an unnamed source the
-/// build never routed — names nothing and gets no argument.
-///
-/// A `NavDestination` writes the two keys and nothing else. A `Navigation` adds
-/// `isUserCreateStack`: `true` when the source supplied the stack, `false` when
-/// `navigationCreateParam` started one for it. The SDK's external components join on the
-/// `Navigation` side or the `NavDestination` side according to
-/// `equalToHiddenNav` / `equalToHiddenNavDes` — `HdsNavigation` takes the flag,
-/// `HdsNavDestination` does not. Any other component takes no such argument
-/// (`CREATE_ROUTER_COMPONENT_COLLECT`).
-fn navigation_route(name: &str, caller_owns_stack: bool) -> String {
-    let Some((module_name, page_path, _)) = navigation_route_parts(name, caller_owns_stack) else {
-        return String::new();
-    };
-    route_object(name, &page_path, &module_name, caller_owns_stack)
-}
-
 /// The route coordinate's parts: `moduleName`, `pagePath` and the optional
 /// `isUserCreateStack` flag. `None` when the component takes no coordinate. Split from
 /// [`navigation_route`] so a node construction can build the object the text form spells.
@@ -590,11 +566,13 @@ pub(super) fn navigation_route_parts(
     ))
 }
 
-/// The route argument itself, with the two module names kept apart.
+/// The route coordinate's text shape, with the two module names kept apart.
 ///
-/// Split from [`navigation_route`] so the emitted shape is testable without a build:
-/// `page_path` is the recorded coordinate (the page's own module first), `module_name` the
-/// module the task assembles.
+/// R7C: the production path carries the coordinate as AIM (`aim_build::route_arguments` off
+/// `navigation_route_parts`); this text form is kept only so the coordinate semantics — the
+/// page's own module first, the assembled module name, the `isUserCreateStack` flag — are
+/// testable without a build.
+#[cfg(test)]
 fn route_object(name: &str, page_path: &str, module_name: &str, caller_owns_stack: bool) -> String {
     // `navigationOrNavDestinationCreateContent`: the flag is added for `Navigation` and for
     // `equalToHiddenNav`, not for `NavDestination` / `equalToHiddenNavDes`.

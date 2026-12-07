@@ -4802,11 +4802,7 @@ fn stage_package(
                     nodes,
                     direct: true,
                     ..
-                } if matches!(
-                    crate::build::lower::ui_syntax::route::detect(&live),
-                    crate::build::lower::ui_syntax::route::Route::None
-                ) =>
-                {
+                } => {
                     direct_nodes = Some(nodes);
                     live.clone()
                 }
@@ -6114,18 +6110,27 @@ mod tests {
             crate::build::ets_compile::source_page().as_deref(),
             Some(coordinate)
         );
-        // The route object the file emits reads the same coordinate back.
-        let staged = staged_text
+        // The route object the file emits reads the same coordinate back. R7C: the component
+        // is direct AIM, so the coordinate lives in the nodes the writer takes, not a staged
+        // text round-trip.
+        let staged = direct
             .get(&out.join(package.staging_dir()).join("Nav.ts"))
-            .expect("the staged source");
-        assert!(staged.contains("pagePath:"), "{staged}");
+            .expect("the direct aim");
+        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
+        lowering
+            .push(&staged.aim, "entry/src/main/ets/pages/Index")
+            .expect("the AIM must lower");
+        let bytes = crate::aim::backend::abc::writer::write_program(&lowering.finish().program)
+            .expect("the program must write");
+        let nodes = String::from_utf8_lossy(&bytes);
+        assert!(nodes.contains("pagePath"), "{nodes}");
         assert!(
-            staged.contains(
+            nodes.contains(
                 "oh_modules/.ohpm/@mcui+mccharts@2.8.9/oh_modules/@mcui/mccharts/src/main/ets/Nav"
             ),
-            "{staged}"
+            "{nodes}"
         );
-        assert!(!staged.contains("Xb_Studio"), "{staged}");
+        assert!(!nodes.contains("Xb_Studio"), "{nodes}");
     }
 
     /// The owner argument belongs to the construction, not to the builder: a controller whose

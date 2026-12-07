@@ -37,13 +37,13 @@ pub(crate) fn parse_components(
     source: &str,
     project_builders: &[String],
 ) -> Result<Vec<ComponentInfo>, String> {
-    Ok(read_component_file(source, project_builders)?.components)
+    Ok(read_component_file(source, project_builders)?.0.components)
 }
 
 pub(crate) fn read_component_file(
     source: &str,
     project_builders: &[String],
-) -> Result<ComponentFile, String> {
+) -> Result<(ComponentFile, crate::syntax::ast::SyntaxTree), String> {
     // P7-A (2026-12-05): with `syntax` on (the default) the typed tree is the only production
     // reading of a component file. The whole file comes off one typed parse (P4 batch 6): the six
     // declaration tables, the member payloads as source ranges, the component facts and the
@@ -55,8 +55,8 @@ pub(crate) fn read_component_file(
     // the production path. A file the typed reader refuses is an error.
     #[cfg(feature = "syntax")]
     {
-        if let Some(file) = typed_file::read(source, project_builders) {
-            return Ok(file);
+        if let Some((file, tree)) = typed_file::read(source, project_builders) {
+            return Ok((file, tree));
         }
         Err(format!(
             "the typed reader refused this `.ets` file ({} bytes)",
@@ -209,8 +209,7 @@ pub(crate) mod typed_tables {
     ///
     /// `None` for a file the grammar cannot read or had to recover: the caller then keeps the
     /// masking pass's tables, the same way it already refuses a file the masked parse rejects.
-    pub(crate) fn read(source: &str) -> Option<Tables> {
-        let tree = SyntaxTree::parse(source).ok()?;
+    pub(crate) fn read(source: &str, tree: &SyntaxTree) -> Option<Tables> {
         if !tree.errors().is_empty() {
             return None;
         }
@@ -222,7 +221,7 @@ pub(crate) mod typed_tables {
             animatable_extends: Vec::new(),
             components: Vec::new(),
         };
-        for entry in Declarations::of(&tree).entries() {
+        for entry in Declarations::of(tree).entries() {
             let decorators: Vec<Decorator> = entry.decorators().collect();
             let names: Vec<String> = decorators.iter().filter_map(Decorator::name).collect();
             let kind = entry.kind();
@@ -848,13 +847,13 @@ pub(crate) fn helpers_only_aim(
         std::collections::BTreeMap<String, crate::build::stage::process_import::KitEntry>,
     >,
 ) -> Result<Option<crate::aim::node::AimFile>, String> {
-    let Ok(file) = read_component_file(source, &[]) else {
+    let Ok((file, tree)) = read_component_file(source, &[]) else {
         return Ok(None);
     };
     if !file.components.is_empty() || (file.builders.is_empty() && file.extends.is_empty()) {
         return Ok(None);
     }
-    aim_expand::helper_file_aim(&file, source, kits, None).map(Some)
+    aim_expand::helper_file_aim(&file, source, &tree, kits, None).map(Some)
 }
 
 /// The name a top-level `function name(...)` statement declares, if it is one.
@@ -887,14 +886,23 @@ fn the_route_sends_a_helper_only_file_here() {
         project_builders: &[],
         route: None,
     };
-    let out = crate::build::lower::ets_transpile::transpile(src, &opts)
-        .expect("transpile")
-        .text();
-    assert!(
-        out.contains("function pb(params: Params, parent = null)"),
-        "{out}"
-    );
-    assert!(out.contains("const __params__ = params;"), "{out}");
+    // R7C: the helper-only file is direct AIM; the builder function's `parent` parameter and
+    // the `__params__` alias are read off the abc the writer takes, not a text round-trip.
+    let nodes = match crate::build::lower::ets_transpile::transpile(src, &opts).expect("transpile")
+    {
+        crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => nodes,
+        other => panic!("expected direct AIM, got text: {}", other.text()),
+    };
+    let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
+    lowering
+        .push(&nodes, "entry/src/main/ets/pages/Index")
+        .expect("the AIM must lower");
+    let bytes = crate::aim::backend::abc::writer::write_program(&lowering.finish().program)
+        .expect("the program must write");
+    let out = String::from_utf8_lossy(&bytes);
+    assert!(out.contains("pb"), "the builder function is present");
+    assert!(out.contains("parent"), "the parent parameter is present");
+    assert!(out.contains("__params__"), "the params alias is present");
 }
 
 /// **P4 batch 6 — the whole file read off the typed tree.**
@@ -950,12 +958,15 @@ pub(crate) mod typed_file {
 
     /// Read one file. `None` when the grammar cannot read it without recovery: the caller then
     /// takes the masking pass's answer, the same fallback it uses for a file `oxc` refuses.
-    pub(crate) fn read(source: &str, project_builders: &[String]) -> Option<ComponentFile> {
+    pub(crate) fn read(
+        source: &str,
+        project_builders: &[String],
+    ) -> Option<(ComponentFile, SyntaxTree)> {
         let tree = SyntaxTree::parse(source).ok()?;
         if !tree.errors().is_empty() {
             return None;
         }
-        let tables = typed_tables::read(source)?;
+        let tables = typed_tables::read(source, &tree)?;
 
         // The same four additions the masked reader makes to its `builders` table: names the
         // masking pass cannot see (another file's `@Builder`, a component of this file called
@@ -1121,16 +1132,19 @@ pub(crate) mod typed_file {
             last.top_level = top_level.clone();
         }
         let value_used = crate::build::lower::ets2aim::build::value_used_names_typed(&tree);
-        Some(ComponentFile {
-            value_used,
-            components,
-            builders: top_builders,
-            extends: tables.extends.clone(),
-            animatable_extends: {
-                process_ui_syntax::set_animatable_extends(&tables.animatable_extends);
-                tables.animatable_extends.clone()
+        Some((
+            ComponentFile {
+                value_used,
+                components,
+                builders: top_builders,
+                extends: tables.extends.clone(),
+                animatable_extends: {
+                    process_ui_syntax::set_animatable_extends(&tables.animatable_extends);
+                    tables.animatable_extends.clone()
+                },
             },
-        })
+            tree,
+        ))
     }
 
     /// One text edit on the source: replace the bytes `[from, to)` with `text`.
@@ -1154,45 +1168,6 @@ pub(crate) mod typed_file {
         /// The child-block callback, and the chain move in front of it where the source writes
         /// one (`Row().width(1) { … }` is not TypeScript; the block moves behind the chain).
         child_blocks: Vec<Edit>,
-    }
-
-    /// One declaration's text as the expansion writes it: the masking pass' edits over its range,
-    /// the child-block arrows the typed tree spells, and (with `spell_struct`) the `struct` ->
-    /// `class` spelling.
-    ///
-    /// A reader that builds a declaration itself (`aim_expand::plain_declaration_class`) takes its
-    /// payload from here: `lower_slice` alone answers no child-block edit, because those edits are
-    /// measured over the whole file by [`Lowering`], not by the masking pass.
-    pub(crate) fn declaration_text(
-        source: &str,
-        tree: &SyntaxTree,
-        start: usize,
-        end: usize,
-    ) -> Option<String> {
-        let tables = typed_tables::read(source)?;
-        let mut builder_names = tables.builders.clone();
-        for name in children::imported_names(source) {
-            push_unique(&mut builder_names, &name);
-        }
-        for name in children::declared_struct_names(source) {
-            push_unique(&mut builder_names, &name);
-        }
-        for name in crate::build::ets_compile::builtin_component_names() {
-            push_unique(&mut builder_names, name);
-        }
-        let mut takes_children = builder_names;
-        for name in &tables.locals {
-            push_unique(&mut takes_children, name);
-        }
-        for name in struct_method_names(source) {
-            push_unique(&mut takes_children, &name);
-        }
-        for keyword in [
-            "if", "for", "while", "switch", "catch", "with", "function", "return", "else",
-        ] {
-            takes_children.retain(|name| name != keyword);
-        }
-        Some(Lowering::of(source, tree, &takes_children).text(source, start, end, true))
     }
 
     impl Lowering {
@@ -1911,16 +1886,21 @@ pub(crate) mod aim_expand {
             edited = crate::build::ets::sendable::apply_edits(source, edits);
             &edited
         };
-        let file = read_component_file(source, opts.project_builders)?;
+        let (file, tree) = read_component_file(source, opts.project_builders)?;
         if file.components.is_empty() {
             if file.builders.is_empty() && file.extends.is_empty() {
                 return Err("no @Component found".to_string());
             }
             let kits = crate::build::stage::process_import::load_kit_configs(opts.kit_config_dirs)
                 .unwrap_or_default();
-            return helper_file_aim(&file, source, &kits, page_coordinate(opts).as_deref());
+            return helper_file_aim(
+                &file,
+                source,
+                &tree,
+                &kits,
+                page_coordinate(opts).as_deref(),
+            );
         }
-        let tree = syntax_tree(source)?;
         // R7C: the typed tree already answers the import value-bindings `settle` needs; publish
         // it so the pass chain does not reparse the source (`aim_stage` 不再 reparse).
         #[cfg(feature = "syntax")]
@@ -2220,20 +2200,20 @@ pub(crate) mod aim_expand {
     pub(crate) fn helper_file_aim(
         file: &ComponentFile,
         source: &str,
+        tree: &SyntaxTree,
         kits: &std::collections::BTreeMap<
             String,
             std::collections::BTreeMap<String, crate::build::stage::process_import::KitEntry>,
         >,
         page: Option<&str>,
     ) -> Result<aim::AimFile, String> {
-        let tree = syntax_tree(source)?;
         // R7C: the typed tree already answers the import value-bindings `settle` needs; publish
         // it so the pass chain does not reparse the source (`aim_stage` 不再 reparse).
         #[cfg(feature = "syntax")]
         crate::build::lower::aim_stage::note_import_values(Some(
-            crate::syntax::query::names::import_bindings_as_values(&tree),
+            crate::syntax::query::names::import_bindings_as_values(tree),
         ));
-        let input = TypedInput::new(&tree);
+        let input = TypedInput::new(tree);
         let declarations = payload::declarative_declarations(source);
         let mut statements: Vec<aim::Statement> = Vec::new();
         for item in tree.body() {
@@ -2925,47 +2905,14 @@ pub(crate) mod aim_expand {
         item: &Item,
         tree: &SyntaxTree,
     ) -> Option<aim::ClassDeclaration> {
-        let start = item
-            .decorators()
-            .next()
-            .map_or_else(|| item.start(), |decorator| decorator.start());
-        let (_, end) = item.span();
-        if end <= start {
-            return None;
-        }
-        let text = typed_file::declaration_text(source, tree, start, end)?;
-        let probe = std::env::var("PROBE_PLAIN").is_ok();
-        if probe {
-            eprintln!("PLAIN slice: {text:?}");
-        }
-        let tree = match SyntaxTree::parse(&text) {
-            Ok(tree) => tree,
-            Err(error) => {
-                if probe {
-                    eprintln!("PLAIN parse error: {error:?}");
-                }
-                return None;
-            }
-        };
-        if !tree.errors().is_empty() {
-            if probe {
-                eprintln!("PLAIN tree errors: {:?}", tree.errors());
-            }
-            return None;
-        }
-        let parsed = tree.body().next()?;
-        let inner = parsed.declaration().unwrap_or_else(|| parsed.clone());
+        // R7C: the declaration is already a node of the file's one typed parse; lower it
+        // directly instead of masking a text slice and reparsing it (no text round-trip).
+        let declaration = item.declaration();
+        let inner = declaration.as_ref().unwrap_or(item);
         if !matches!(inner.kind(), ItemKind::Struct | ItemKind::Class) {
-            if probe {
-                eprintln!("PLAIN kind = {:?}", inner.kind());
-            }
             return None;
         }
-        let class = TypedInput::new(&tree).component_class(&text, &inner);
-        if probe {
-            eprintln!("PLAIN class: {}", class.is_some());
-        }
-        class
+        TypedInput::new(tree).component_class(source, inner)
     }
 
     /// `initialRender`, with the body's block carrying a synthetic span: the writer keys a

@@ -1243,11 +1243,6 @@ fn node_frames(
     if name == super::LIST_ITEM && super::is_lazy_list_item(node) {
         return list_item_frames(node, payloads, builders, extends, styles, classify);
     }
-    if !super::navigation_route(name, false).is_empty()
-        || !super::navigation_route(name, true).is_empty()
-    {
-        return Err(format!("{name} carries a route coordinate"));
-    }
     if !super::xcomponent_module_argument(name, create_method(name, node.has_block)).is_empty() {
         return Err(format!("{name} takes a module argument"));
     }
@@ -1282,10 +1277,18 @@ fn node_frames(
             // (`Navigation.create(new NavPathStack())`, `fixtures/navigation-empty`): the
             // reference's `None` branch supplies it, together with the route coordinate when
             // the page carries one.
-            if name == crate::build::stage::pre_define::COMPONENT_NAVIGATION
-                || crate::build::stage::pre_define::equal_to_hidden_nav(name)
-            {
-                navigation_create_arguments(name)
+            if crate::build::stage::pre_define::in_create_router_component_collect(name) {
+                // `navigationOrNavDestinationCreateContent`: Navigation / hidden-nav take the
+                // stack plus the route coordinate; the other router components (NavDestination /
+                // hidden-nav-des and the external white list) take the coordinate alone, without
+                // a stack or the `isUserCreateStack` flag.
+                if name == crate::build::stage::pre_define::COMPONENT_NAVIGATION
+                    || crate::build::stage::pre_define::equal_to_hidden_nav(name)
+                {
+                    navigation_create_arguments(name)
+                } else {
+                    route_arguments(name, false)
+                }
             } else {
                 Vec::new()
             }
