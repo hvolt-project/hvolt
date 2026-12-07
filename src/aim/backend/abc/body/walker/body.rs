@@ -144,6 +144,14 @@ impl<'a> Walker<'a> {
         // reference injects the `"use concurrent"` prologue the mask took out of the source
         // (`build/ets/sendable.rs` `inject_concurrent`), so emit it here when the flag is set
         // and the body's own prologue does not already carry it.
+        if self.sendable_directive
+            && !block
+                .directives
+                .iter()
+                .any(|directive| directive == "use sendable")
+        {
+            self.directives(&["use sendable".to_string()])?;
+        }
         let prologue_concurrent = block
             .directives
             .iter()

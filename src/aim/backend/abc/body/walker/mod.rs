@@ -145,6 +145,8 @@ pub(super) struct Walker<'a> {
     /// (`FunctionBuilder::DirectReturn` / `ImplicitReturn`,
     /// `compiler/function/functionBuilder.cpp:34-73`).
     pub(super) concurrent: bool,
+    /// `@Sendable` function fact: emit the `"use sendable"` prologue.
+    pub(super) sendable_directive: bool,
     /// Break targets, innermost last.
     pub(super) breaks: Vec<usize>,
     /// Continue targets, innermost last.
@@ -411,6 +413,7 @@ impl<'a> Walker<'a> {
             scopes: vec![Vec::new()],
             optional_label: None,
             concurrent: header.concurrent,
+            sendable_directive: header.sendable,
             breaks: Vec::new(),
             continues: Vec::new(),
             items: Vec::new(),

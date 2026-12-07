@@ -83,6 +83,9 @@ pub(crate) struct Header {
     /// `@Concurrent` fact (`DirectiveFlags.concurrent`): the body carries the `"use concurrent"`
     /// directive prologue and `callruntime.notifyconcurrentresult` before each return.
     pub(crate) concurrent: bool,
+    /// `@Sendable` fact (`DirectiveFlags.sendable`) on a function: the body carries the
+    /// `"use sendable"` directive prologue (`build/ets/sendable.rs` `inject_sendable`).
+    pub(crate) sendable: bool,
 }
 
 impl core::fmt::Debug for Header {
@@ -152,6 +155,7 @@ impl Header {
             is_generator: is_generator && !is_async,
             has_this: true,
             concurrent: false,
+            sendable: false,
         }
     }
 
@@ -159,6 +163,12 @@ impl Header {
     /// `DirectiveFlags` carry the fact); the body emits the `"use concurrent"` prologue.
     pub(crate) fn with_concurrent(mut self, concurrent: bool) -> Header {
         self.concurrent = concurrent;
+        self
+    }
+
+    /// Set the `@Sendable` fact on a function header; the body emits the `"use sendable"` prologue.
+    pub(crate) fn with_sendable(mut self, sendable: bool) -> Header {
+        self.sendable = sendable;
         self
     }
 
@@ -196,6 +206,7 @@ impl Header {
             is_generator: false,
             has_this: true,
             concurrent: false,
+            sendable: false,
         }
     }
 
@@ -240,6 +251,7 @@ impl Header {
             is_generator: false,
             has_this: true,
             concurrent: false,
+            sendable: false,
         }
     }
 
@@ -257,6 +269,7 @@ impl Header {
             is_generator: false,
             has_this: true,
             concurrent: false,
+            sendable: false,
         }
     }
 
@@ -277,6 +290,7 @@ impl Header {
             is_generator: false,
             has_this: true,
             concurrent: false,
+            sendable: false,
         }
     }
 
@@ -293,6 +307,7 @@ impl Header {
             is_generator: false,
             has_this: true,
             concurrent: false,
+            sendable: false,
         }
     }
 }
