@@ -53,7 +53,7 @@ import shutil
 import subprocess
 import sys
 
-CLOSING_TESTS_MD5 = "42b000ffc2bb495cf9d79a53558379c4"
+CLOSING_TESTS_MD5 = "e41108e380b77a2faa5c2065fba46371"
 ENTRY_NAME = "retire-verify-entry.rs"
 
 CATEGORIES = (
