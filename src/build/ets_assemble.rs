@@ -6177,7 +6177,7 @@ mod tests {
     #[test]
     fn a_field_initializer_dialog_builder_settles_through_the_print_stages() {
         use crate::build::compile::component_index::{self, ComponentMap};
-        let src = "@CustomDialog\nstruct ProbeDialog {\n  controller?: CustomDialogController\n  build() {\n    Column() {\n      Text('probe')\n    }\n  }\n}\n@Entry\n@Component\nstruct CustomDialogNoParams {\n  private dlg: CustomDialogController = new CustomDialogController({\n    builder: ProbeDialog(),\n    autoCancel: true\n  })\n  build() {\n    Column() {\n      Button('open')\n    }\n  }\n}\n";
+        let src = include_str!("../../fixtures/customdialog-no-params/input.ets");
         let owner = "entry";
         let path = "src/main/ets/pages/Index.ets";
         let mut map = ComponentMap::new();
