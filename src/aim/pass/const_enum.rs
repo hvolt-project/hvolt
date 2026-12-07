@@ -20,7 +20,9 @@
 //! A name this file declares itself wins over the project entry of the same name: module scope is
 //! what a use site means. A use in a type position does not exist in AIM (S9-3 removed the type
 //! nodes), so there is no type position to skip; the one text carrier the tree keeps
-//! (`Statement::PendingDeclaration`) is raw source, and the walk does not enter it.
+//! (`Statement::Declaration(Declaration::Interface | Declaration::TypeAlias)` is a binding and
+//! a range; the transitional `Statement::PendingDeclaration`) is raw source, and the walk does
+//! not enter it.
 //!
 //! The JavaScript half is **not** an exception: a file the reference emits as JavaScript has no
 //! runtime object for a `const enum`, so its uses are values exactly like everywhere else, and P5

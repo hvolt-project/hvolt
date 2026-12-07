@@ -738,6 +738,11 @@ impl<'a> Builder<'a> {
                 }
             }
             aim::Declaration::Using(_) => {}
+            // A TypeScript-only declaration opens no function scope and files no method item,
+            // so it claims no `scopeNames` slot: `DeclType::INTERFACE` binds through
+            // `AddTSBinding` (`binder/scope.cpp:782-784`) and a type alias through the scope's
+            // `default:` arm (`:785-793`); neither creates a scope.
+            aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_) => {}
         }
     }
 
@@ -924,7 +929,7 @@ impl<'a> Builder<'a> {
             }
         }
         // `build` becomes `initialRender`, the last method `flattened_sources` pushes.
-        if component.build.is_some() {
+        if !component.build.is_empty() {
             self.push(TAG_METHOD, String::from("initialRender"), index, true);
         }
         self.implicit_constructor(index, &component.name, has_constructor);

@@ -57,6 +57,10 @@ fn declaration_reason(declaration: &aim::Declaration) -> &'static str {
         aim::Declaration::Using(_) => "using-declaration",
         aim::Declaration::Enum(_) => "enum",
         aim::Declaration::Namespace(_) => "namespace",
+        // A TypeScript-only declaration has no body to degrade: the node is the binding it
+        // creates (`aim::InterfaceDeclaration`). One key for both spellings so the report does
+        // not grow a bucket per keyword.
+        aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_) => "ts-only-declaration",
     }
 }
 

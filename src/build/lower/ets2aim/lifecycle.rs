@@ -33,9 +33,6 @@ use super::{anchor, span_at};
 /// `protocol` is the caller's decision (`process_component_class.rs` takes the same one through
 /// `utils::protocol_for`), so a front end that already knows the protocol does not have to
 /// re-derive it from the decorators.
-// Wired by the `Component` assembly slice: `ets2aim::mod.rs` still passes `Vec::new()` for
-// `lifecycle`, and this slice does not touch that file.
-#[allow(dead_code)]
 pub(super) fn lifecycle_of(
     info: &ComponentInfo,
     protocol: aim::ComponentProtocol,

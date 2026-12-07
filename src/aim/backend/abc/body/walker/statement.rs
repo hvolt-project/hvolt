@@ -42,8 +42,14 @@ impl<'a> Walker<'a> {
                 self.namespace_declaration(namespace)
             }
             ModuleDeclaration(module) if self.module => self.module_declaration(module),
-            // A type-only declaration (`interface` / `type`) is source text AIM keeps for the
-            // printer; it emits no code at module scope.
+            // A TypeScript-only declaration emits no code -- at module scope or in a body: the
+            // binding is the binder's (`ModuleScope::AddBinding`'s `AddTSBinding` arm,
+            // `binder/scope.cpp:782-793` files it under `#` + name) and no instruction ever
+            // names it, while the register it takes is the record's business
+            // (`record.rs::module_scope_slots`).
+            Declaration(aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_)) => Ok(()),
+            // The transitional carrier for a statement AIM has no node for: also no code at
+            // module scope.
             #[expect(deprecated)]
             PendingDeclaration(_) if self.module => Ok(()),
             Block(block) => self.nested_block(block),

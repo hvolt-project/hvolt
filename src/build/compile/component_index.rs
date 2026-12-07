@@ -89,6 +89,30 @@ static IMPORTS: OnceLock<BTreeMap<(String, String, String), String>> = OnceLock:
 /// a component (`X.bind(this)(…)`), and the name may be declared in another file.
 static BUILDERS: OnceLock<std::collections::BTreeSet<String>> = OnceLock::new();
 
+// The component table the equivalence gate installs for its own thread.
+//
+// The build's table is a `OnceLock` -- one process, one project, one table -- so a test that
+// compares one fixture at a time cannot replace it, and must not: another test in the same
+// binary is entitled to the table it set. The gate therefore leaks one small table per
+// fixture and answers lookups from it on the thread that installed it.
+#[cfg(test)]
+thread_local! {
+    static GATE_INDEX: RefCell<Option<&'static ComponentMap>> = const { RefCell::new(None) };
+}
+
+/// Install a component table for the calling thread, replacing the previous one.
+#[cfg(test)]
+pub(crate) fn set_gate_index(map: ComponentMap) {
+    let table: &'static ComponentMap = Box::leak(Box::new(map));
+    GATE_INDEX.with(|slot| *slot.borrow_mut() = Some(table));
+}
+
+/// Drop the calling thread's table, so lookups fall back to the build's.
+#[cfg(test)]
+pub(crate) fn clear_gate_index() {
+    GATE_INDEX.with(|slot| *slot.borrow_mut() = None);
+}
+
 /// Publish the project-wide builder-function names.
 pub fn set_builders(names: std::collections::BTreeSet<String>) {
     let _ = BUILDERS.set(names);
@@ -331,6 +355,12 @@ fn prepare(source: &str, extra: &[String]) -> String {
 /// The recorded metadata for one declared component.
 pub fn meta_of(name: &str) -> Option<&'static Meta> {
     let (owner, path) = current_source()?;
+    #[cfg(test)]
+    if let Some(index) = GATE_INDEX.with(|slot| *slot.borrow()) {
+        // The gate's table holds one fixture's declarations and no imports: a fixture is its
+        // own project, and a name the file does not declare is not a component there.
+        return resolve(index, None, &owner, &path, name);
+    }
     resolve(INDEX.get()?, IMPORTS.get(), &owner, &path, name)
 }
 

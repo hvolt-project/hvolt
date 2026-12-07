@@ -2023,7 +2023,7 @@ pub(crate) fn flattened_sources<'a>(
                 report,
             );
         }
-        if component.build.is_some() {
+        if !component.build.is_empty() {
             push_synthesised_source(BUILD_NAME, "component-build", &mut methods, report);
         }
         let has_constructor = component
@@ -2114,22 +2114,6 @@ fn module_bindings(file: &aim::AimFile) -> Vec<ModuleBindingInfo> {
         match statement {
             aim::Statement::Declaration(declaration) => {
                 declaration_bindings_for_module(declaration, false, &mut out)
-            }
-            // A type-only declaration still binds at module scope: `ModuleScope::AddBinding`
-            // files an interface as a `LocalVariable` (`binder/scope.cpp:782-784`) and a type
-            // alias through the `default:` arm (`:785-793`), so both take a register
-            // (`FunctionRegScope`, `compiler/core/regScope.cpp:112-119`) even though no
-            // instruction ever names them.
-            #[expect(deprecated)]
-            aim::Statement::PendingDeclaration(declaration) => {
-                if let Some(name) = pending_declaration_name(&declaration.raw) {
-                    out.push(ModuleBindingInfo {
-                        name,
-                        assignable: false,
-                        check_hole: false,
-                        module_variable: false,
-                    });
-                }
             }
             aim::Statement::ModuleDeclaration(module) => match module {
                 aim::ModuleDeclaration::Import(import) => {
@@ -2269,37 +2253,27 @@ fn declaration_bindings_for_module(
                 });
             }
         }
+        // A TypeScript-only declaration binds at module scope and is **never** a
+        // `ModuleVariable`, exported or not: `ModuleScope::AddBinding`'s `DeclType::INTERFACE`
+        // arm files it through `AddTSBinding<LocalVariable>(…, currentVariable, …)`
+        // (`binder/scope.cpp:782-784`), which is `bindings_.insert` (`binder/scope.h:1304-1310`),
+        // and a type alias takes the scope's `default:` arm (`:785-793`) --
+        // `AddLexical<LocalVariable>` for a declaration that is not `IsImportOrExportDecl()`.
+        // Both therefore take one register (`compiler/core/regScope.cpp:104-119`) and no
+        // instruction ever names them.
+        aim::Declaration::Interface(declaration) => out.push(ModuleBindingInfo {
+            name: declaration.name.clone(),
+            assignable: false,
+            check_hole: false,
+            module_variable: false,
+        }),
+        aim::Declaration::TypeAlias(declaration) => out.push(ModuleBindingInfo {
+            name: declaration.name.clone(),
+            assignable: false,
+            check_hole: false,
+            module_variable: false,
+        }),
     }
-}
-
-/// The name an `interface` / `type` declaration binds.
-///
-/// AIM carries these as source text (`aim::PendingDeclaration`), so the name is read from the
-/// text: an optional `export` / `declare`, the keyword, then an identifier.
-fn pending_declaration_name(raw: &str) -> Option<String> {
-    let mut rest = raw.trim_start();
-    for keyword in ["export", "declare"] {
-        if let Some(tail) = rest.strip_prefix(keyword) {
-            if tail.starts_with(|c: char| c.is_whitespace()) {
-                rest = tail.trim_start();
-            }
-        }
-    }
-    for keyword in ["interface", "type"] {
-        if let Some(tail) = rest.strip_prefix(keyword) {
-            if tail.starts_with(|c: char| c.is_whitespace()) {
-                let name: String = tail
-                    .trim_start()
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-                    .collect();
-                if !name.is_empty() {
-                    return Some(name);
-                }
-            }
-        }
-    }
-    None
 }
 
 // ---------------------------------------------------------------------------
@@ -2346,7 +2320,6 @@ fn pending_declaration_name(raw: &str) -> Option<String> {
 /// parameters, and a capture that lands on a **loop** scope, which the env model counts but
 /// does not resolve (`LexModel::nested_scope_slots`). A model that refuses itself
 /// (`LexModel::refused`) emits no name at all.
-#[expect(deprecated)]
 fn local_variable_debug(file: &aim::AimFile, source: &FlatMethod<'_>) -> Vec<String> {
     let statements: &[aim::Statement] = if let Some(module) = source.module_statements {
         module
@@ -2443,15 +2416,22 @@ fn local_variable_debug(file: &aim::AimFile, source: &FlatMethod<'_>) -> Vec<Str
             }
             own.push(binding.name);
         }
-        // A TS-only declaration is filed under `#` + name, not under the spelling the source
-        // text gives `module_bindings`.
+        // A TS-only declaration is filed under `#` + name, not under the spelling
+        // `module_bindings` reports: `binder::TSBinding::TS_PREFIX` is the prefix
+        // `Scope::FindLocal` looks the binding up with (`binder/scope.cpp:52-60`,
+        // `binder/tsBinding.h:40`).
         for statement in &file.statements {
-            if let aim::Statement::PendingDeclaration(declaration) = statement {
-                if let Some(name) = pending_declaration_name(&declaration.raw) {
-                    own.retain(|entry| entry != &name);
-                    own.push(format!("#{name}"));
+            let name = match statement {
+                aim::Statement::Declaration(aim::Declaration::Interface(declaration)) => {
+                    &declaration.name
                 }
-            }
+                aim::Statement::Declaration(aim::Declaration::TypeAlias(declaration)) => {
+                    &declaration.name
+                }
+                _ => continue,
+            };
+            own.retain(|entry| entry != name);
+            own.push(format!("#{name}"));
         }
         // The decorator transform's `##var_N` temporaries are module-scope `LocalVariable`s
         // (`CreateNewVariable` / `AddVariableToNearestStatements`,
@@ -2540,6 +2520,11 @@ fn declaration_bindings(declaration: &aim::Declaration, out: &mut Vec<String>) {
                 }
             }
         }
+        // The source spelling, as for every other binding here: the `#`-prefixed spelling the
+        // binder files it under is applied by the module-scope register walk
+        // (`module_scope_slots`), not here.
+        aim::Declaration::Interface(declaration) => out.push(declaration.name.clone()),
+        aim::Declaration::TypeAlias(declaration) => out.push(declaration.name.clone()),
     }
 }
 
@@ -2886,13 +2871,15 @@ fn module_scope_tables(file: &aim::AimFile) -> (ModuleSlots, ModuleRegisters, Mo
     // [`super::body::walker`]'s `module_body` puts them ahead of this list -- then the TS-only
     // declarations, which `ModuleScope::AddBinding` files through `AddTSBinding`
     // (`binder/scope.cpp:782-793`), then every other binding.
-    #[expect(deprecated)]
-    let ts_names: std::collections::HashSet<String> = file
+    let ts_names: std::collections::HashSet<&str> = file
         .statements
         .iter()
         .filter_map(|statement| match statement {
-            aim::Statement::PendingDeclaration(declaration) => {
-                pending_declaration_name(&declaration.raw)
+            aim::Statement::Declaration(aim::Declaration::Interface(declaration)) => {
+                Some(declaration.name.as_str())
+            }
+            aim::Statement::Declaration(aim::Declaration::TypeAlias(declaration)) => {
+                Some(declaration.name.as_str())
             }
             _ => None,
         })
@@ -2905,12 +2892,12 @@ fn module_scope_tables(file: &aim::AimFile) -> (ModuleSlots, ModuleRegisters, Mo
     // and the string table (`local_variable_debug` already files it under `#`), never the body.
     let mut ts: Vec<(String, bool)> = registers
         .iter()
-        .filter(|(name, _)| ts_names.contains(name))
+        .filter(|(name, _)| ts_names.contains(name.as_str()))
         .map(|(name, assignable)| (format!("#{name}"), *assignable))
         .collect();
     let mut rest: Vec<(String, bool)> = registers
         .into_iter()
-        .filter(|(name, _)| !ts_names.contains(name))
+        .filter(|(name, _)| !ts_names.contains(name.as_str()))
         .collect();
     for group in [&mut ts, &mut rest] {
         group.sort_by(|left, right| left.0.cmp(&right.0));
@@ -3251,6 +3238,9 @@ fn namespace_declaration_methods<'a>(
         aim::Declaration::Class(class) => class_methods(class, &class.name, methods, report),
         aim::Declaration::Enum(declaration) => push_enum_source(declaration, methods, report),
         aim::Declaration::Namespace(inner) => push_namespace_source(inner, methods, report),
+        // A TypeScript-only declaration owns no function: the binding is filed by the binder
+        // (`binder/scope.cpp:782-793`) and no `definefunc` names it.
+        aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_) => {}
         aim::Declaration::Variable(declaration) => {
             count(report, "module-variable");
             // A module-level (or namespace-level) declaration's initializer can hold a
@@ -3669,6 +3659,9 @@ fn declaration_methods<'a>(
             }
         }
         aim::Declaration::Class(class) => class_methods(class, &class.name, methods, report),
+        // A TypeScript-only declaration owns no function: see
+        // `namespace_declaration_methods`.
+        aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_) => {}
         aim::Declaration::Variable(declaration) => {
             count(report, "module-variable");
             // A module-level (or namespace-level) declaration's initializer can hold a

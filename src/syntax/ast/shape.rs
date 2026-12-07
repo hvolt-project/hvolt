@@ -925,12 +925,15 @@ impl ExpressionStatement {
 /// [`ExtendAttributeStatement`]'s `@Extend` block (`.fontSize(20)`) -- because the
 /// grammar spells both as `dot _ property_identifier _ arguments`
 /// (`typescript.abnf:1314` / `:1324`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct BuilderAttribute {
     name: String,
     /// The `ARGUMENTS` node's direct `EXPRESSION` / `SPREAD_ELEMENT` children.
     /// `foo()` is 0.
     argument_count: usize,
+    /// The link's argument expressions, in source order. A spread is not an [`Expr`], the
+    /// same limit [`BuilderStatement::arguments`] states; [`argument_count`] is what counts it.
+    arguments: Vec<Expr>,
     /// From the `.` to the end of its `arguments`.
     span: (usize, usize),
 }
@@ -953,6 +956,12 @@ impl BuilderAttribute {
     /// (`0 < e.arguments.length`).
     pub fn has_argument(&self) -> bool {
         self.argument_count > 0
+    }
+
+    /// The link's argument expressions, in source order (spreads excluded -- see
+    /// [`Self::argument_count`]).
+    pub fn arguments(&self) -> Vec<Expr> {
+        self.arguments.clone()
     }
 
     /// The link's byte range: the `.` through the end of its `arguments`.
@@ -1208,6 +1217,7 @@ fn attribute_chain_of(node: &SyntaxNode) -> Vec<BuilderAttribute> {
                 attributes.push(BuilderAttribute {
                     name,
                     argument_count: argument_count_of(arguments),
+                    arguments: arguments_of(arguments),
                     span: (dot, usize::from(arguments.text_range().end())),
                 });
             }

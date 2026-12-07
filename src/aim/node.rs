@@ -107,47 +107,50 @@ pub(crate) enum Statement {
     Declaration(Declaration),
     /// `import` / `export`.
     ModuleDeclaration(ModuleDeclaration),
-    /// **临时透传，不是 AIM 的目标节点**：一条 AIM 还没有节点的声明（`interface` / `type`），
-    /// 原文照抄。存在的理由、删除条件与删除时要同步改的地方都写在 `note` 里，也说在
-    /// [`PendingDeclaration`] 的文档里。
+    /// **Transitional carrier, not a target node**: a statement AIM has no node for, kept as
+    /// its own source text. Two users remain after `interface` / `type` became real
+    /// declarations ([`Declaration::Interface`], [`Declaration::TypeAlias`]):
     ///
-    /// 挂 `#[deprecated]` 不是装饰：它让「谁在碰这条临时通道」在编译器层面可枚举 —— 每个使用点
-    /// 都配一个 `#[expect(deprecated)]`，等这个变体被真节点取代时，那些 `expect` 会因为不再被满足
-    /// 而变成编译错误，于是清理是编译器催出来的，不是靠记忆。
+    /// * the ETS front end's component declarations -- a `struct` is not a statement in AIM
+    ///   ([`Component`] carries its content), and `ets2aim::lower_file_typed` keeps one
+    ///   placeholder per top-level item so no bytes of the file are dropped;
+    /// * a top-level item the shared lowering refuses -- `lower_statement`'s `None`, which
+    ///   `ets2aim::lower_file_typed` turns into the item's own bytes. That fallback is what
+    ///   keeps `lower_file` total.
+    ///
+    /// Nothing reads `raw` for semantics any more: the back end used to recover an
+    /// `interface` / `type` binding's name out of it (`record.rs::pending_declaration_name`),
+    /// and that reader went away with the real nodes.
+    ///
+    /// The `#[deprecated]` marker is not decoration: it enumerates every place that touches the
+    /// channel at compile time (each use site carries `#[expect(deprecated)]`), so the cleanup
+    /// is forced by the compiler when the variant goes away instead of by memory.
     #[deprecated(
-        note = "临时透传（pending passthrough）：`through_aim` 往返会吃掉生成代码里 AIM 未建模的\
-                声明。实测证据：`CMP_DEBUG=1` 报 golden 有 `InterfaceDeclaration \
-                Identifier:VisualPage_Params` 而 actual 没有，142 个 oracle fixture 因此 AST 差异。\
-                删除条件：`interface` 与 `type` 在 AIM 里有真节点之后。\
-                删的时候要同步改两处：`frontend/statement.rs::lower_statements` 的保留分支，\
-                与 `gate/walk_src.rs::stmts` 的 source mirror（一处构造、一处配对，都不能单独活）。"
+        note = "临时透传（pending passthrough）：一条 AIM 还没有节点的语句，原文照抄。\
+                `interface` / `type` 已由 `Declaration::Interface` / `Declaration::TypeAlias`\
+                取代；剩下的两个使用者是 ETS 前端的 `struct` 组件声明与共享下降拒收的项。\
+                删除条件：ETS 前端直构 `Component`、语句表不再需要占位（⑦b–⑦e）。"
     )]
     PendingDeclaration(PendingDeclaration),
 }
 
-/// 一条 AIM 还没有节点的声明，原文照抄 —— 过渡实现（pending passthrough）。
+/// One statement AIM has no node for, carried as its own source text -- a transitional
+/// channel, not a node of the goal shape.
 ///
-/// **为什么存在。** `ets_component` 在文本层生成 `interface <Name>_Params`，这段文本随后被送进
-/// `build/lower/aim_stage.rs::roundtrip`。AIM 的 `frontend/declaration.rs::lower_declaration` 对
-/// `interface` 与 `type` 返回 `None`（这是对的：AIM 里它们还没有节点），而
-/// `frontend/statement.rs::lower_statements` 过去用 `filter_map` 把这个 `None` 直接丢掉。于是
-/// 「生成代码里的 interface」在往返后消失：`CMP_DEBUG=1` 报 golden 有
-/// `InterfaceDeclaration Identifier:VisualPage_Params`、actual 没有，142 个 oracle fixture 判
-/// AST 差异。旧实现的前提是「源码里的类型声明被丢掉时，门禁的 source mirror 也丢同样的语句，
-/// 两边节点序列因此对齐」—— 这对源码里的类型声明成立，对生成代码里的 interface 不成立，因为
-/// 那是**要交给 `es2abc` 的产物**，丢掉就是丢产物。
+/// **Why it exists.** A `struct` component declaration is not a statement in AIM (`Component`
+/// carries what the file's structs declare), and the shared lowering refuses items outside its
+/// slice; both would otherwise be dropped from the statement list, and the staged text they
+/// stand for is what the back end lowers. Passing the statement through keeps
+/// `ets2aim::lower_file` total while the modelling grows.
 ///
-/// 现在未建模的声明原样通过而不是被吃掉：建模范围可以逐步扩大，未建模的部分透传，每一步都不
-/// 产生 fail。
+/// **What it is not for any more.** `interface` and `type` used to travel through here and the
+/// back end read their binding name out of `raw` (`record.rs::pending_declaration_name`); they
+/// are [`Declaration::Interface`] / [`Declaration::TypeAlias`] now, so no semantic reader of the
+/// text is left -- the field is only the bytes a later front end will stop producing.
 ///
-/// **什么条件下才能删。** `interface` 与 `type` 在 AIM 里有真节点之后（`AIM-TYPES-AUDIT.md` §2
-/// 的 `Declaration::Interface` / `Declaration::TypeAlias`）。这个结构体与
-/// `Statement::PendingDeclaration` 一起删，`#[deprecated]` 的 `note` 会把条件再复述一遍。
-///
-/// **删的时候要同步改哪里。** ① `frontend/statement.rs::lower_statements` 的保留分支（那个
-/// `unwrap_or_else` 现在把 `None` 变成原文，要变回按真节点构造）；② `gate/walk_src.rs::stmts`
-/// 的 source mirror（它现在为同一条语句发一条 `Statement::Raw` 记录，要跟着改）。少改任何一处，
-/// 「节点守恒」这一组判据都会在第一个带 `interface` 的 fixture 上红。
+/// **When it goes.** When the ETS front end constructs components directly and the statement
+/// list needs no placeholder for them (⑦b–⑦e); the `#[deprecated]` note on the variant restates
+/// the condition.
 #[derive(Clone)]
 pub(crate) struct PendingDeclaration {
     /// 语句的源文本，逐字保留：`span` 覆盖的源码切片，不做任何重新格式化。
@@ -326,6 +329,35 @@ pub(crate) enum Declaration {
     Using(UsingDeclaration),
     Enum(EnumDeclaration),
     Namespace(NamespaceDeclaration),
+    Interface(InterfaceDeclaration),
+    TypeAlias(TypeAlias),
+}
+
+/// `interface I { … }` -- a TypeScript-only declaration, in AIM's own shape.
+///
+/// **What the node carries, and why that is the whole of it.** A running program cannot observe
+/// an interface: `ModuleScope::AddBinding` files it through `AddTSBinding` under `#` + name
+/// (`binder/scope.cpp:782-793`, `binder/tsBinding.h:40`), so it takes one register
+/// (`compiler/core/regScope.cpp:104-119`) and no instruction ever names it. The two facts the
+/// back end reads are therefore the **binding name** -- the `local_variable_debug` entry and the
+/// register's place in `Bindings()` order -- and the **range** the declaration occupied. The
+/// members, the `extends` clause and the type parameters are type positions, and AIM models no
+/// type position (S9): the `_Params` interface the component front end writes is a binding like
+/// any other.
+#[derive(Clone)]
+pub(crate) struct InterfaceDeclaration {
+    pub(crate) name: String,
+    pub(crate) span: AimSpan,
+}
+
+/// `type A = B` -- a TypeScript-only declaration, modelled the same way as
+/// [`InterfaceDeclaration`] and for the same reason: `ModuleScope::AddBinding`'s `default:` arm
+/// files a type alias beside an interface (`binder/scope.cpp:785-793`), so the aliased type
+/// position has no runtime reading and no AIM node. The name and the range are the payload.
+#[derive(Clone)]
+pub(crate) struct TypeAlias {
+    pub(crate) name: String,
+    pub(crate) span: AimSpan,
 }
 
 #[derive(Clone)]
@@ -1352,7 +1384,14 @@ pub(crate) struct Component {
     pub(crate) fields: Vec<StateField>,
     pub(crate) methods: Vec<MethodDefinition>,
     pub(crate) lifecycle: Vec<LifecycleMember>,
-    pub(crate) build: Option<Frame>,
+    /// The `build()` body, item by item; empty when the struct declares none.
+    ///
+    /// A body is not one frame: it is the list of what the declarative UI says (a construction,
+    /// an `if`, a loop, a plain statement), and a construction's children are the same list one
+    /// level down. `Component::build().is_some()` used to answer "does this struct build" only
+    /// because nothing could read the content; `build.is_empty()` is the same question and the
+    /// content now travels.
+    pub(crate) build: Vec<FrameItem>,
     pub(crate) span: AimSpan,
 }
 
@@ -1485,19 +1524,141 @@ pub(crate) enum LifecycleKind {
     ResetMonitorsOnReuse,
 }
 
+/// What one `build()` body holds, item by item -- the declarative UI with the emitter's
+/// spelling taken away.
+///
+/// The shape is the reference's: `process_component_build.rs` walks the body's statements and
+/// writes one frame per component construction (`emit_child`), one `If.create()`/`If.pop()`
+/// pair per `if` (`emit_if`), one `ForEach`/`LazyForEach` pair per loop (`emit_for_each` /
+/// `emit_lazy_for_each`), the `Repeat` frame (`emit_repeat`), and everything else as the
+/// statement it is. A child block of a frame is this same list, which is what makes the model a
+/// tree rather than a flattened sequence.
+#[derive(Clone)]
+pub(crate) enum FrameItem {
+    /// One component construction (`observeComponentCreation2`).
+    Frame(Frame),
+    /// `if` / `else if` / `else` (`If.create()` … `If.pop()`).
+    If(FrameIf),
+    /// `ForEach` / `LazyForEach` (`ForEach.create()` … `ForEach.pop()`).
+    Loop(FrameLoop),
+    /// `Repeat<T>(source).each(…)` -- one frame whose callbacks' bodies are build bodies.
+    Repeat(FrameRepeat),
+    /// Any other statement of the body, as the shared lowering built it.
+    Statement(Statement),
+}
+
 /// One `observeComponentCreation2` frame: the component call, its position and its children.
 ///
-/// This is the whole shape of `process_component_build.rs`: a flat, nested sequence of
-/// these frames replaces the declared component tree.
+/// This is the whole shape of `process_component_build.rs`: a nested sequence of these frames
+/// replaces the declared component tree.
 #[derive(Clone)]
 pub(crate) struct Frame {
     pub(crate) view_class: String,
+    /// The construction's written arguments, minus the trailing child-block callback the
+    /// child-block rewrite appends (`call_arguments` in the emitter drops the same one).
     pub(crate) construct_params: Vec<Expression>,
     pub(crate) page: Option<String>,
     pub(crate) line: u32,
     pub(crate) column: u32,
     pub(crate) param_generator: Option<ParamGenerator>,
-    pub(crate) children: Vec<Frame>,
+    /// The `__Common__` frame the attribute chain opens (`emit_common_frame`): every attribute
+    /// call that is neither the component's own construction nor the `reuseId` key, in chain
+    /// order. Empty when the chain holds nothing but `reuseId`.
+    pub(crate) attributes: Vec<FrameAttribute>,
+    /// The recycle key the call site writes -- `.reuseId(x)` / `.reuse({ … })`, the
+    /// **call-site half** of the `@Reusable` fact (`emit_recyclable_child` emits
+    /// `createRecycle` for it). `None` for an ordinary child.
+    ///
+    /// The declaration half (is the *constructed* component `@Reusable`?) is the component
+    /// index's answer for that component (`Meta`), which a source file does not carry.
+    pub(crate) reuse: Option<FrameAttribute>,
+    pub(crate) children: Vec<FrameItem>,
+    pub(crate) span: AimSpan,
+}
+
+/// One attribute call of a frame's chain: `.width(1)` on the component the chain starts from.
+///
+/// The emitter writes these onto the `__Common__` frame of the same node
+/// (`emit_common_frame`, `process_component_build.rs:1010-1043`), which is why they belong to
+/// the frame rather than to a frame of their own.
+#[derive(Clone)]
+pub(crate) struct FrameAttribute {
+    pub(crate) name: String,
+    /// How many arguments the link writes, **spreads included**: the facade's
+    /// `BuilderAttribute::argument_count` (a spread is an argument to the callee even though it
+    /// is not an `Expr`), which is what rule #30 asks about.
+    pub(crate) argument_count: usize,
+    /// The written arguments as AIM expressions, in source order; a spread has no slot (the same
+    /// limit `aim::NewExpression` records). `ets2aim::payload::attribute` fills them.
+    pub(crate) arguments: Vec<Expression>,
+    pub(crate) span: AimSpan,
+}
+
+/// `if (cond) { … } else if (cond) { … } else { … }` as the frames it emits: the branches in
+/// source order, each with its own condition expression and its own body.
+#[derive(Clone)]
+pub(crate) struct FrameIf {
+    pub(crate) branches: Vec<FrameBranch>,
+    pub(crate) span: AimSpan,
+}
+
+/// One arm of a [`FrameIf`]. `condition` is `None` for the final `else`.
+#[derive(Clone)]
+pub(crate) struct FrameBranch {
+    pub(crate) condition: Option<Expression>,
+    pub(crate) body: Vec<FrameItem>,
+    pub(crate) span: AimSpan,
+}
+
+/// `ForEach(source, (item, index) => { … }, (item, index) => key)` and its `LazyForEach`
+/// spelling -- the two differ only in the frame they open, so one node carries both.
+#[derive(Clone)]
+pub(crate) struct FrameLoop {
+    pub(crate) kind: FrameLoopKind,
+    /// The array expression, lowered.
+    pub(crate) source: Expression,
+    /// The name the item generator binds the item to.
+    pub(crate) item: String,
+    /// The item generator's second parameter, when the source writes one (`(item, i) => …`).
+    pub(crate) index: Option<String>,
+    /// That parameter's written type (`(item, i: number) => …`): the reference keeps the
+    /// annotation on the emitted generator (`_item, i: number`), so the node carries the facts
+    /// rather than the spelling.
+    pub(crate) index_type_facts: crate::aim::node::TypeFacts,
+    /// The key generator, lowered, when the source writes one.
+    pub(crate) key: Option<Expression>,
+    /// Attribute calls written on the loop itself (`ForEach(…).onMove(…)`): the reference
+    /// keeps them inside the loop's frame, so they belong to the loop.
+    pub(crate) attributes: Vec<FrameAttribute>,
+    pub(crate) body: Vec<FrameItem>,
+    pub(crate) span: AimSpan,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameLoopKind {
+    ForEach,
+    LazyForEach,
+}
+
+/// `Repeat<T>(source).each((item, index) => { … })`: one frame, whose `.each` / `.template`
+/// callback bodies are build bodies (`processRepeatComponent`).
+#[derive(Clone)]
+pub(crate) struct FrameRepeat {
+    /// The `Repeat(…)` construction's own arguments.
+    pub(crate) source: Vec<Expression>,
+    /// The chained calls, in source order; a callback body is a build body.
+    pub(crate) links: Vec<FrameRepeatLink>,
+    pub(crate) span: AimSpan,
+}
+
+/// One link of a `Repeat` chain: `.each(…)`, `.template(…)`, `.key(…)`, `.render()`.
+#[derive(Clone)]
+pub(crate) struct FrameRepeatLink {
+    pub(crate) name: String,
+    /// `.each` / `.template`: the callback's body as build items. `None` for every other link.
+    pub(crate) body: Option<Vec<FrameItem>>,
+    /// The written arguments of every other link, lowered.
+    pub(crate) arguments: Vec<Expression>,
     pub(crate) span: AimSpan,
 }
 

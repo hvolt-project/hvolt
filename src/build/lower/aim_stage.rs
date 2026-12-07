@@ -131,7 +131,17 @@ fn roundtrip(source: &str, base: Base, facts: &SendableFacts) -> Result<(String,
 /// keeps only the wiring: lower, run the passes in their data order (P1, then P2, which reads
 /// the class flag P1 settles), say what they edited.
 fn lower_with_facts(source: &str, base: Base, facts: &SendableFacts) -> Result<AimFile, String> {
-    let mut file = lower(source, base)?;
+    let file = lower(source, base)?;
+    settle(file, source, facts)
+}
+
+/// The pass chain on a file that is already AIM.
+///
+/// The direct front end (R7C: `ets2aim::lower_component_file`) builds its nodes off the typed
+/// tree; the six passes read the nodes and the build-side facts, never the staged text, so the
+/// same chain settles a constructed file. `source` is where the per-binding import answer and
+/// the text release are measured; a constructed file passes the source it was built from.
+fn settle(mut file: AimFile, source: &str, facts: &SendableFacts) -> Result<AimFile, String> {
     // The build-side facts AIM must not carry (`D11-DESIGN.md` §3.1): the project's `const enum`
     // tables — `ets_assemble` collects them from AIM before it lowers any file, and publishes them
     // here — and whether this file is the reference's JavaScript half. The table lives behind a
@@ -266,15 +276,26 @@ fn report_pass(name: &'static str, result: Result<pass::PassReport, pass::PassEr
 /// this way keeps its transpiled text (`through_aim`'s fallback), which is what makes an
 /// off-corpus shape (`declare`) a degradation instead of a wrong build.
 #[cfg(feature = "syntax")]
+#[expect(deprecated)] // `PendingDeclaration` is the channel `lower_file` stays total with.
 fn lower_typed(source: &str) -> Result<crate::aim::node::AimFile, String> {
-    let tree = crate::syntax::ast::SyntaxTree::parse(source)
-        .map_err(|error| format!("parse (typed): {error}"))?;
-    let input = crate::build::lower::ets2aim::frontend::typed_input::TypedInput::new(&tree);
-    crate::build::lower::ets2aim::frontend::lower_program(&input, source).ok_or_else(|| {
-        "the typed base's shared lowering does not cover this whole file (a statement is \
-         outside the slice)"
-            .to_string()
-    })
+    // One reading for both the raw `.ets` front end and the staged text: `lower_file` parses
+    // the file with `crate::syntax`, lowers every top-level item through the shared lowering,
+    // and carries the component declarations (none on a staged text, which is a class).
+    let file = crate::build::lower::ets2aim::lower_file(source)?;
+    let lowered_whole = !file.statements.iter().any(|statement| {
+        matches!(
+            statement,
+            crate::aim::node::Statement::PendingDeclaration(_)
+        )
+    });
+    if !lowered_whole {
+        return Err(
+            "the typed base's shared lowering does not cover this whole file (a statement is \
+             outside the slice)"
+                .to_string(),
+        );
+    }
+    Ok(file)
 }
 
 /// What the transpile hands its caller: the AIM nodes (the P6.2 currency) or the printed text
@@ -370,19 +391,34 @@ pub(crate) fn wants_aim() -> bool {
 /// guard and a caught panic becomes a fallback reason (the caller keeps the transpiled text).
 pub(crate) fn aim_file(source: &str, facts: &SendableFacts) -> Result<AimFile, String> {
     let base = base();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        lower_with_facts(source, base, facts)
-    }));
-    let result = match result {
+    let lowered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lower(source, base)));
+    let lowered = match lowered {
         Ok(result) => result,
-        Err(_) => Err(format!("unsupported node ({} base)", base.name())),
+        Err(_) => return Err(format!("unsupported node ({} base)", base.name())),
     };
+    let result = aim_file_from_nodes(lowered?, source, facts);
     // `trace` names the currency so a build log says which return path it took, not only the
     // bytes: the text currency's line comes later, from `through_aim`'s own print.
     if result.is_ok() && mode().as_deref() == Some("trace") {
         eprintln!("AIM: lowered to nodes ({} base, aim currency)", base.name());
     }
     result
+}
+
+/// Settle an `AimFile` a front end constructed, without parsing anything.
+///
+/// This is the entry the direct component route hands its nodes to (R7C): the same six passes,
+/// the same containment (`todo!()` in a pass must not take the build down), the same release for
+/// the staged text. `source` is the text the nodes were built from, used only where the passes
+/// ask the source a question (the per-binding import answer, the text release offsets).
+pub(crate) fn aim_file_from_nodes(
+    file: AimFile,
+    source: &str,
+    facts: &SendableFacts,
+) -> Result<AimFile, String> {
+    let settled =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| settle(file, source, facts)));
+    settled.unwrap_or_else(|_| Err("unsupported node in the pass chain (direct base)".to_string()))
 }
 
 /// Print an AIM file for the assembler: the one place the AIM currency becomes the text `es2abc`

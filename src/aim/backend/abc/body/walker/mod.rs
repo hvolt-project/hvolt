@@ -359,6 +359,8 @@ pub(super) fn stmt_span(statement: &aim::Statement) -> aim::AimSpan {
         Declaration(aim::Declaration::Using(v)) => v.span,
         Declaration(aim::Declaration::Enum(v)) => v.span,
         Declaration(aim::Declaration::Namespace(v)) => v.span,
+        Declaration(aim::Declaration::Interface(v)) => v.span,
+        Declaration(aim::Declaration::TypeAlias(v)) => v.span,
         ModuleDeclaration(aim::ModuleDeclaration::Import(v)) => v.span,
         ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(v)) => v.span,
         ModuleDeclaration(aim::ModuleDeclaration::ExportDefault(v)) => v.span,

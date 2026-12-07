@@ -124,26 +124,6 @@ impl<'a> AstInput for TypedInput<'a> {
         super::comments_in(&self.tree.text())
     }
 
-    fn pending_declaration(&self, item: Self::Item) -> Option<AimSpan> {
-        // `interface` / `type`: no AIM node, so the shared lowering needs only the range. The
-        // facade classifies all four item shapes that carry one — bare, `export`-wrapped, and
-        // `declare`-wrapped (`AMBIENT_DECLARATION`) — and the range is the **whole statement**
-        // in each, which is what `oxc_input` answers too.
-        match item.kind() {
-            ItemKind::Interface => Some(span_of(item.span())),
-            ItemKind::TypeAlias => Some(type_alias_span(&item, item.start())),
-            ItemKind::Export | ItemKind::AmbientDeclaration => {
-                let inner = item.declaration()?;
-                match inner.kind() {
-                    ItemKind::Interface => Some(span_of(item.span())),
-                    ItemKind::TypeAlias => Some(type_alias_span(&inner, item.start())),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
     fn module_declaration(&self, item: Self::Item) -> Option<ModuleIn<Self::Expr>> {
         if item.kind() == ItemKind::Import {
             return self.import(&item);
@@ -755,6 +735,21 @@ impl<'a> TypedInput<'a> {
                     span,
                 })
             }
+            // `interface I { … }` / `declare interface I { … }`: AIM's node keeps the name and
+            // the range. `Item::span()` covers the declaration the grammar rule wrote (the
+            // wrapper's range is `ambient_span` when a `declare` preceded it, the same rule the
+            // function arm applies), and the members are type positions AIM does not model.
+            ItemKind::Interface => Some(DeclarationIn::Interface {
+                name: inner.name()?,
+                span: ambient_span.unwrap_or_else(|| span_of(inner.span())),
+            }),
+            // `type A = B;` / `export type A = B;`: the range covers the statement's terminator
+            // (`type_alias_span`), because the JS half erases a type declaration whole and a
+            // leftover `;` would be one statement more than the reference leaves behind.
+            ItemKind::TypeAlias => Some(DeclarationIn::TypeAlias {
+                name: inner.name()?,
+                span: ambient_span.unwrap_or_else(|| type_alias_span(&inner, inner.start())),
+            }),
             _ => None,
         }
     }
@@ -835,6 +830,24 @@ impl<'a> TypedInput<'a> {
     /// The payload is [`ClassIn`] with every expression slot already [`ExprIn`], because the
     /// same function answers a class **expression** (`Atom::class_item()` wraps the `CLASS`
     /// node as an `Item`, and every head / member accessor is `Item`'s own).
+    /// One `struct` / `@Component` item and its members, lowered to the `class` shape AIM's
+    /// public API takes (`R7C`: a component's user methods and fields are text in
+    /// `ComponentInfo`, and a direct `Declaration::Class` has to read them from the typed tree).
+    ///
+    /// The grammar spells a struct as `class_body`
+    /// (`struct_declaration = *( _ decorator ) _ struct_kw !_idc _ _type_identifier _ [class_heritage] _ class_body`),
+    /// so the member accessors are the class ones. The item's own decorators stay out of the
+    /// answer -- the component emission consumes them before the class statement is built -- while
+    /// each member's decorators are kept.
+    pub(crate) fn component_class(
+        &self,
+        source: &str,
+        item: &Item,
+    ) -> Option<aim::ClassDeclaration> {
+        let class = self.class_in(item, false, Vec::new())?;
+        super::lower_class(self, source, class)
+    }
+
     fn class_in(
         &self,
         inner: &Item,

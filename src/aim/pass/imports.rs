@@ -35,7 +35,8 @@
 //!
 //! An occurrence of the local name in an AIM **expression** is a value read. AIM keeps no type
 //! nodes (S9-3), so there is no type position to skip, and the one text carrier the tree keeps
-//! (`Statement::PendingDeclaration`, an `interface`/`type` statement's raw source) is not entered
+//! (`Statement::Declaration`'s `interface` / `type` nodes carry no expression, and the
+//! transitional `Statement::PendingDeclaration` is raw source) is not entered
 //! by the walk.
 //!
 //! ## The scope the walk does not have

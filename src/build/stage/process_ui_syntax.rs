@@ -27,6 +27,7 @@
 // ([`super::process_component_member::emit_controller_set`]): this stage builds the call site,
 // that stage builds the setter the call site assigns through.
 
+use crate::aim::node as aim;
 use crate::build::ets::build_body;
 use crate::build::ets::{Builder, ExtendFn, StyleFn};
 use crate::build::lex::{matching_delimiter, split_top_level_commas, tokenize, Kind};
@@ -1316,6 +1317,24 @@ fn capture_single_parameter(builder: &Builder, body: &str) -> String {
     out
 }
 
+/// `true` when the parameter's type text carries a default initializer: a top-level `=` that is
+/// not the arrow of a function type (`=>`). `size: number = 1` is a default; `onClose: () => void`
+/// and `(index: number) => void` are types.
+fn has_default_initializer(type_text: &str) -> bool {
+    let bytes = type_text.as_bytes();
+    let mut depth = 0i32;
+    for (index, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' | b'<' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            // `=>` is an arrow type; anything else is a default.
+            b'=' if depth <= 0 && bytes.get(index + 1) != Some(&b'>') => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn params_text(params: &[String]) -> String {
     params.join(", ")
 }
@@ -1919,6 +1938,139 @@ pub(crate) fn custom_dialog_builder(
         params_lambda = pre_define::COMPONENT_PARAMS_LAMBDA_FUNCTION,
         params_generator = pre_define::COMPONENT_PARAMS_FUNCTION,
     )
+}
+
+/// The same arrow as AIM: the construction `judgment 4` moved into the pass, so the pass stops
+/// reading [`custom_dialog_builder`]'s text back through the front end
+/// (`aim::pass::assembly::lowered_generated_expression`).
+///
+/// Every statement and every argument is the node the text arm writes: `new <Cmp>(this, params,
+/// undefined, -1, () => {}, { page, line, col })`, `setController(this.<owner>)`,
+/// `ViewPU.create(jsDialog)`, the `paramsLambda` arrow, and its `paramsGenerator_` assignment.
+/// The owner's comment block is the printer's trivia and has no AIM slot, so it stays with the
+/// text arm — a byte-level difference the gate measures as none (comments are not code).
+#[allow(dead_code)] // ⑦-U 过渡：R7C 接生产前只由等价门禁调用（ROWAN-R7C.md 登记）
+pub(crate) fn custom_dialog_builder_aim(
+    component: &str,
+    params: aim::Expression,
+    controller: ControllerOwner<'_>,
+    page: &str,
+    line: usize,
+    column: usize,
+) -> aim::Expression {
+    let span = aim_span();
+    let js_dialog = pre_define::JS_DIALOG;
+    let construction = aim::Expression::New(aim::NewExpression {
+        callee: Box::new(aim_ident(component)),
+        arguments: vec![
+            aim_this(),
+            params.clone(),
+            aim_ident(pre_define::COMPONENT_CONSTRUCTOR_UNDEFINED),
+            // `-1` is the unary the reference's own text parses to, not a negative literal.
+            aim::Expression::Unary(aim::UnaryExpression {
+                operator: "-".to_string(),
+                argument: Box::new(aim_numeric("1")),
+                span,
+            }),
+            aim::Expression::Arrow(aim::ArrowFunctionExpression {
+                params: Vec::new(),
+                return_type_facts: aim::TypeFacts::none(),
+                body: aim::ArrowBody::Block(aim_block(Vec::new())),
+                is_async: false,
+                span,
+            }),
+            aim::Expression::Object(aim::ObjectExpression {
+                properties: vec![
+                    aim_object_property("page", aim_string(page)),
+                    aim_object_property("line", aim_numeric(&line.to_string())),
+                    aim_object_property("col", aim_numeric(&column.to_string())),
+                ],
+                span,
+            }),
+        ],
+        span,
+    });
+    let declare_dialog = aim_variable_let(js_dialog, Some(construction), span);
+    let set_controller = aim_expr(aim_call(
+        aim_member(aim_ident(js_dialog), pre_define::SET_CONTROLLER_METHOD),
+        vec![aim_member(aim_this(), controller.name)],
+    ));
+    let create_view = aim_expr(aim_call(
+        aim_member(
+            aim_ident(pre_define::BASE_COMPONENT_NAME_PU),
+            pre_define::COMPONENT_CREATE_FUNCTION,
+        ),
+        vec![aim_ident(js_dialog)],
+    ));
+    let params_lambda = pre_define::COMPONENT_PARAMS_LAMBDA_FUNCTION;
+    let declare_lambda = aim_variable_let(
+        params_lambda,
+        Some(aim::Expression::Arrow(aim::ArrowFunctionExpression {
+            params: Vec::new(),
+            return_type_facts: aim::TypeFacts::none(),
+            body: aim::ArrowBody::Block(aim_block(vec![aim::Statement::Return(
+                aim::ReturnStatement {
+                    argument: Some(params),
+                    span,
+                },
+            )])),
+            is_async: false,
+            span,
+        })),
+        span,
+    );
+    let assign_generator = aim_assign(
+        aim_member(aim_ident(js_dialog), pre_define::COMPONENT_PARAMS_FUNCTION),
+        aim_ident(params_lambda),
+    );
+    aim::Expression::Arrow(aim::ArrowFunctionExpression {
+        params: Vec::new(),
+        return_type_facts: aim::TypeFacts::none(),
+        body: aim::ArrowBody::Block(aim_block(vec![
+            declare_dialog,
+            set_controller,
+            create_view,
+            declare_lambda,
+            assign_generator,
+        ])),
+        is_async: false,
+        span,
+    })
+}
+
+/// `let <name> = <init>;` — the two locals the dialog arrow declares.
+#[allow(dead_code)] // ⑦-U 过渡：R7C 接生产前只由等价门禁调用（ROWAN-R7C.md 登记）
+fn aim_variable_let(
+    name: &str,
+    init: Option<aim::Expression>,
+    span: aim::AimSpan,
+) -> aim::Statement {
+    aim::Statement::Declaration(aim::Declaration::Variable(aim::VariableDeclaration {
+        kind: aim::VariableKind::Let,
+        declarations: vec![aim::VariableDeclarator {
+            binding: aim::BindingPattern::Identifier(name.to_string()),
+            type_facts: aim::TypeFacts::none(),
+            init,
+            definite: false,
+            span,
+        }],
+        is_declare: false,
+        span,
+    }))
+}
+
+/// One `key: value` of the arrow's `{ page, line, col }` argument.
+#[allow(dead_code)] // ⑦-U 过渡：R7C 接生产前只由等价门禁调用（ROWAN-R7C.md 登记）
+fn aim_object_property(key: &str, value: aim::Expression) -> aim::ObjectProperty {
+    aim::ObjectProperty {
+        kind: aim::PropertyKind::Init,
+        key: Some(key.to_string()),
+        computed: false,
+        value: Some(value),
+        method: false,
+        shorthand: false,
+        span: aim_span(),
+    }
 }
 
 // `createNavigationInit` (`process_ui_syntax.js`) registers the global `@Builder` functions a
@@ -3164,5 +3316,1182 @@ mod mask_source_gate {
             differing.len()
         );
         assert_eq!(files, 1759, "the corpus is the one the other gates measure");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The generated ui-syntax declarations, as AIM nodes (task-292 / ⑦-U, ruled A).
+//
+// R7C switches the expansion to `AimFile`; until then the builders below have no production
+// caller and are held to the text emitters by the `navigation_init_equivalence` gate. The debt
+// is registered in `ROWAN-R7-UI.md`.
+// ---------------------------------------------------------------------------
+
+use crate::build::stage::process_component_class::{
+    aim_assign, aim_block, aim_call, aim_expr, aim_ident, aim_member, aim_numeric, aim_span,
+    aim_string, aim_this,
+};
+
+/// The `NavigationBuilderRegister` block a file's end carries, as AIM
+/// (`createNavigationInit`, process_ui_syntax.js).
+///
+/// The rule and its data are the text emitter's own (`navigation_init`): only the pairs whose
+/// `buildFunction` is a global `@Builder` function are registered, and they go into one IIFE
+/// per file. The construction states the same call shape; nothing here reads generated text.
+#[allow(dead_code)] // ⑦-U 过渡：R7C 接生产前只由等价门禁调用（ROWAN-R7-UI.md 登记）
+pub(crate) fn navigation_init_aim(page: &str, declared: &[&str]) -> Option<aim::Statement> {
+    let map = router_map().read().ok()?;
+    let entries = map.get(page)?;
+    let calls: Vec<aim::Statement> = entries
+        .iter()
+        .filter(|entry| declared.contains(&entry.build_function.as_str()))
+        .map(|entry| {
+            crate::build::stage::process_component_class::aim_expr(aim_call(
+                aim_ident("NavigationBuilderRegister"),
+                vec![
+                    aim_string(&entry.name),
+                    aim_call(
+                        aim_ident("wrapBuilder"),
+                        vec![aim_ident(&entry.build_function)],
+                    ),
+                ],
+            ))
+        })
+        .collect();
+    if calls.is_empty() {
+        return None;
+    }
+    let register_test = crate::build::stage::process_component_class::aim_binary(
+        aim::Expression::Unary(aim::UnaryExpression {
+            operator: "typeof".to_string(),
+            argument: Box::new(aim_ident("NavigationBuilderRegister")),
+            span: aim_span(),
+        }),
+        "===",
+        aim_string("function"),
+    );
+    let body = crate::build::stage::process_component_class::aim_block(vec![aim::Statement::If(
+        aim::IfStatement {
+            test: register_test,
+            consequent: Box::new(aim::Statement::Block(aim_block(calls))),
+            alternate: None,
+            span: aim_span(),
+        },
+    )]);
+    let function = aim::Expression::Function(aim::FunctionExpression {
+        name: None,
+        params: Vec::new(),
+        return_type_facts: aim::TypeFacts::none(),
+        body,
+        is_async: false,
+        is_generator: false,
+        span: aim_span(),
+    });
+    let callee = aim::Expression::Parenthesized(aim::ParenthesizedExpression {
+        expression: Box::new(function),
+        span: aim_span(),
+    });
+    Some(aim::Statement::Expression(aim::ExpressionStatement {
+        expression: aim_call(callee, Vec::new()),
+        span: aim_span(),
+    }))
+}
+
+/// The `@AnimatableExtend` helper as AIM: the function `processAnimatableExtend`
+/// (`process_ui_syntax.js`) builds, with the attribute writes taking their arguments from the
+/// typed tree's chain.
+///
+/// Shape, from `emit_animatable_extend`:
+/// `[export ]function {name}({params}, elmtId, isInitialRender, parent): void {`
+/// `  if (isInitialRender) { {comp}.createAnimatableProperty("{name}", p…, (params) => {`
+/// `    ViewStackProcessor.StartGetAccessRecordingFor(elmtId);`
+/// `    ViewStackProcessor.GetAndPushFrameNode("{comp}", elmtId); <writes>`
+/// `    ViewStackProcessor.StopGetAccessRecording(); parent.finishUpdateFunc(elmtId);`
+/// `  }); <writes> } else { {comp}.updateAnimatableProperty("{name}", p…); }`
+///
+/// A declaration whose parameter list is outside a plain typed name, and a chain the payload
+/// cannot answer, are refused rather than guessed.
+#[allow(dead_code)] // ⑦-U 过渡：R7C 接生产前只由等价门禁调用（ROWAN-R7-UI.md 登记）
+pub(crate) fn animatable_extend_aim(
+    declaration: &crate::build::lower::ets2aim::payload::DeclarativeDeclaration,
+    comp: &str,
+) -> Option<aim::Statement> {
+    let params = extend_params_aim(&declaration.params_text)?;
+    let mut param_names: Vec<aim::Expression> = Vec::with_capacity(params.len());
+    for parameter in &params {
+        let aim::BindingPattern::Identifier(name) = &parameter.binding else {
+            return None;
+        };
+        param_names.push(aim_ident(name));
+    }
+    let mut writes: Vec<aim::Statement> = Vec::with_capacity(declaration.chain.len());
+    for link in &declaration.chain {
+        writes.push(aim_expr(aim_call(
+            aim_member(aim_ident(comp), &link.name),
+            link.arguments.clone(),
+        )));
+    }
+    // The registration callback the first render runs: the frame recording brackets one copy
+    // of the writes.
+    let mut callback: Vec<aim::Statement> = Vec::new();
+    callback.push(aim_expr(aim_call(
+        aim_member(
+            aim_ident(pre_define::VIEW_STACK_PROCESSOR),
+            pre_define::STARTGETACCESSRECORDINGFOR,
+        ),
+        vec![aim_ident(pre_define::ELMTID)],
+    )));
+    callback.push(aim_expr(aim_call(
+        aim_member(
+            aim_ident(pre_define::VIEW_STACK_PROCESSOR),
+            pre_define::GET_AND_PUSH_FRAME_NODE,
+        ),
+        vec![aim_string(comp), aim_ident(pre_define::ELMTID)],
+    )));
+    callback.extend(writes.iter().cloned());
+    callback.push(aim_expr(aim_call(
+        aim_member(
+            aim_ident(pre_define::VIEW_STACK_PROCESSOR),
+            pre_define::STOPGETACCESSRECORDING,
+        ),
+        Vec::new(),
+    )));
+    callback.push(aim_expr(aim_call(
+        aim_member(
+            aim_ident(pre_define::COMPONENT_CONSTRUCTOR_PARENT),
+            pre_define::FINISH_UPDATE_FUNC,
+        ),
+        vec![aim_ident(pre_define::ELMTID)],
+    )));
+    let callback_arrow = aim::Expression::Arrow(aim::ArrowFunctionExpression {
+        params: params.clone(),
+        return_type_facts: aim::TypeFacts::none(),
+        body: aim::ArrowBody::Block(aim_block(callback)),
+        is_async: false,
+        span: aim_span(),
+    });
+    let mut create_arguments: Vec<aim::Expression> = Vec::with_capacity(param_names.len() + 2);
+    create_arguments.push(aim_string(&declaration.name));
+    create_arguments.extend(param_names.iter().cloned());
+    create_arguments.push(callback_arrow);
+    let mut then_body: Vec<aim::Statement> = Vec::new();
+    then_body.push(aim_expr(aim_call(
+        aim_member(aim_ident(comp), pre_define::CREATE_ANIMATABLE_PROPERTY),
+        create_arguments,
+    )));
+    then_body.extend(writes.iter().cloned());
+    let mut update_arguments: Vec<aim::Expression> = Vec::with_capacity(param_names.len() + 1);
+    update_arguments.push(aim_string(&declaration.name));
+    update_arguments.extend(param_names.iter().cloned());
+    let else_body: Vec<aim::Statement> = vec![aim_expr(aim_call(
+        aim_member(aim_ident(comp), pre_define::UPDATE_ANIMATABLE_PROPERTY),
+        update_arguments,
+    ))];
+    // An empty chain is an empty body: `emit_animatable_extend` returns before writing the
+    // `if (isInitialRender)` block when the declaration declares no attribute write.
+    let body = if declaration.chain.is_empty() {
+        Vec::new()
+    } else {
+        vec![aim::Statement::If(aim::IfStatement {
+            test: aim_ident(pre_define::ISINITIALRENDER),
+            consequent: Box::new(aim::Statement::Block(aim_block(then_body))),
+            alternate: Some(Box::new(aim::Statement::Block(aim_block(else_body)))),
+            span: aim_span(),
+        })]
+    };
+    let mut signature = params;
+    for extra in [
+        pre_define::ELMTID,
+        pre_define::ISINITIALRENDER,
+        pre_define::COMPONENT_CONSTRUCTOR_PARENT,
+    ] {
+        signature.push(aim::Parameter {
+            binding: aim::BindingPattern::Identifier(extra.to_string()),
+            type_facts: aim::TypeFacts::none(),
+            default: None,
+            rest: false,
+            optional: false,
+            accessibility: None,
+            readonly: false,
+            is_override: false,
+            span: aim_span(),
+        });
+    }
+    let function = aim::FunctionDeclaration {
+        name: declaration.name.clone(),
+        is_declare: false,
+        params: signature,
+        return_type_facts: aim::TypeFacts {
+            descriptor: Some(crate::aim::types::descriptor_from_text("void")),
+            references: Vec::new(),
+        },
+        body: Some(aim_block(body)),
+        is_async: false,
+        is_generator: false,
+        decorators: Vec::new(),
+        directives: aim::DirectiveFlags::default(),
+        span: aim_span(),
+    };
+    let element = aim::Declaration::Function(function);
+    if !declaration.exported {
+        return Some(aim::Statement::Declaration(element));
+    }
+    Some(aim::Statement::ModuleDeclaration(
+        aim::ModuleDeclaration::ExportNamed(aim::ExportNamedDeclaration {
+            declaration: Some(Box::new(element)),
+            specifiers: Vec::new(),
+            source: None,
+            type_only: false,
+            span: aim_span(),
+        }),
+    ))
+}
+
+/// The `@Extend` helper as AIM: `function __{comp}__{name}({params}): void { ... }`
+/// (`process_ui_syntax.js` `processExtend`), with every attribute write taking its arguments
+/// from the typed tree's chain instead of the emitter's argument text.
+///
+/// The chain is the declaration's own (`payload::declarative_declarations`, matched by the
+/// source offset `ets::ExtendFn::source_order` carries); a declaration the payload cannot
+/// answer, a chain shorter or longer than the emitter's body, and a parameter list beyond a
+/// plain typed name (a default, a rest, a destructuring) are refused rather than guessed.
+#[allow(dead_code)] // ⑦-U 过渡：R7C 接生产前只由等价门禁调用（ROWAN-R7-UI.md 登记）
+pub(crate) fn extend_aim(
+    extend: &ExtendFn,
+    declarations: &[crate::build::lower::ets2aim::payload::DeclarativeDeclaration],
+) -> Option<aim::Statement> {
+    let declaration = declarations
+        .iter()
+        .find(|declaration| {
+            declaration.start == extend.source_order && declaration.name == extend.name
+        })
+        .or_else(|| {
+            declarations
+                .iter()
+                .find(|declaration| declaration.name == extend.name)
+        })?;
+    if declaration.chain.len() != extend.body.len() {
+        return None;
+    }
+    let params = extend_params_aim(&extend.params_text)?;
+    let mut statements = Vec::with_capacity(declaration.chain.len());
+    for link in &declaration.chain {
+        statements.push(aim_expr(aim_call(
+            aim_member(aim_ident(&extend.comp), &link.name),
+            link.arguments.clone(),
+        )));
+    }
+    let function = aim::FunctionDeclaration {
+        name: format!("__{}__{}", extend.comp, extend.name),
+        is_declare: false,
+        params,
+        return_type_facts: aim::TypeFacts {
+            descriptor: Some(crate::aim::types::descriptor_from_text("void")),
+            references: Vec::new(),
+        },
+        body: Some(aim_block(statements)),
+        is_async: false,
+        is_generator: false,
+        decorators: Vec::new(),
+        directives: aim::DirectiveFlags::default(),
+        span: aim_span(),
+    };
+    Some(aim::Statement::Declaration(aim::Declaration::Function(
+        function,
+    )))
+}
+
+/// The helper's parameter list as AIM: `size: number` keeps its written type through the same
+/// text projection the constructor base uses (`aim::types::descriptor_from_text`), because the
+/// payload layer has no parameter-type reader.
+fn extend_params_aim(text: &str) -> Option<Vec<aim::Parameter>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in crate::build::lex::split_top_level_commas(text) {
+        let part = part.trim();
+        if part.is_empty() {
+            return None;
+        }
+        let (head, type_text) = match part.split_once(':') {
+            Some((head, tail)) => (head.trim(), Some(tail.trim())),
+            None => (part, None),
+        };
+        let optional = head.ends_with('?');
+        let head = head.trim_end_matches('?').trim();
+        if head.is_empty()
+            || head.starts_with("...")
+            || !head.chars().all(|character| {
+                character.is_alphanumeric() || character == '_' || character == '$'
+            })
+        {
+            return None;
+        }
+        let type_facts = match type_text {
+            Some(type_text) if !type_text.is_empty() => {
+                // A default initializer (`size: number = 1`) is not a type fact this shape
+                // carries -- but `=>` is a function type, not a default (`onClose: () => void`),
+                // so only a top-level assignment `=` refuses.
+                if has_default_initializer(type_text) {
+                    return None;
+                }
+                aim::TypeFacts {
+                    descriptor: Some(crate::aim::types::descriptor_from_text(type_text)),
+                    references: Vec::new(),
+                }
+            }
+            _ => aim::TypeFacts::none(),
+        };
+        out.push(aim::Parameter {
+            binding: aim::BindingPattern::Identifier(head.to_string()),
+            type_facts,
+            default: None,
+            rest: false,
+            optional,
+            accessibility: None,
+            readonly: false,
+            is_override: false,
+            span: aim_span(),
+        });
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod navigation_init_equivalence {
+    //! The gate ruled A: the AIM construction of `navigation_init` is held to the text emitter
+    //! through the product writer (`ProgramLowering` + `write_program`), `debug = false`.
+
+    use super::*;
+    use crate::aim::backend::abc::lower::ProgramLowering;
+    use crate::aim::backend::abc::writer::write_program;
+
+    const RECORD: &str = "entry/src/main/ets/pages/Index";
+    const PAGE: &str = "pages/Index";
+
+    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
+        let mut lowering = ProgramLowering::new();
+        lowering.push(file, RECORD).expect("the AIM must lower");
+        write_program(&lowering.finish().program).expect("the program must write")
+    }
+
+    fn aim_file(statements: Vec<aim::Statement>) -> aim::AimFile {
+        aim::AimFile {
+            directives: Vec::new(),
+            statements,
+            components: Vec::new(),
+            comments: Vec::new(),
+        }
+    }
+
+    fn parsed(text: &str) -> aim::AimFile {
+        crate::build::lower::staged_text::lower(text)
+            .unwrap_or_else(|| panic!("the emitter's text must lower:\n{text}"))
+    }
+
+    #[test]
+    fn the_register_block_matches_the_emitter() {
+        set_router_map(&[
+            crate::build::deps::pipeline::RouterMapEntry {
+                name: "detail".to_string(),
+                build_function: "DetailBuilder".to_string(),
+                page_source_file: PAGE.to_string(),
+            },
+            crate::build::deps::pipeline::RouterMapEntry {
+                name: "other".to_string(),
+                build_function: "OtherBuilder".to_string(),
+                page_source_file: PAGE.to_string(),
+            },
+        ]);
+        let direct = navigation_init_aim(PAGE, &["DetailBuilder"]).expect("one entry registers");
+        let text = navigation_init(PAGE, &["DetailBuilder"]).expect("the emitter answers too");
+        assert_eq!(
+            abc_of(&aim_file(vec![direct])),
+            abc_of(&parsed(&text)),
+            "the construction and the emitter disagree; emitter text:\n{text}"
+        );
+        assert!(
+            navigation_init_aim(PAGE, &[]).is_none(),
+            "no declared builder registers nothing"
+        );
+        assert!(
+            navigation_init_aim("pages/Absent", &["DetailBuilder"]).is_none(),
+            "a page outside the map registers nothing"
+        );
+    }
+}
+
+#[cfg(test)]
+mod extend_equivalence {
+    //! In-situ gate (ruled A): the `@Extend` helper built by `extend_aim` takes the place of the
+    //! parsed statement **inside the whole expanded file**, and both files go through the product
+    //! writer (`ProgramLowering` + `write_program`, `debug = false`).
+    //!
+    //! In-situ, not isolated: the helper shares the file's literal and string tables, and ⑦-U's
+    //! isolated arm measured a two-entry immediate difference that only the whole file can
+    //! attribute. This is the arm the final switch is defended by.
+
+    use super::*;
+    use crate::aim::backend::abc::lower::ProgramLowering;
+    use crate::aim::backend::abc::writer::write_program;
+
+    const RECORD: &str = "entry/src/main/ets/pages/Index";
+
+    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
+        let mut lowering = ProgramLowering::new();
+        lowering.push(file, RECORD).expect("the AIM must lower");
+        write_program(&lowering.finish().program).expect("the program must write")
+    }
+
+    fn options() -> crate::build::lower::ets_transpile::TranspileOptions<'static> {
+        crate::build::lower::ets_transpile::TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        }
+    }
+
+    /// The expanded text through the route the file takes: component first, helper-only second.
+    fn expanded(source: &str) -> Option<String> {
+        if let Ok(text) =
+            crate::build::lower::ets_component::expand_component_file(source, &options())
+        {
+            return Some(text);
+        }
+        let kits = std::collections::BTreeMap::new();
+        crate::build::lower::ets_component::expand_helpers_only(source, &kits)
+            .ok()
+            .flatten()
+    }
+
+    #[test]
+    fn the_extend_helper_matches_the_emitter_in_situ() {
+        let mut files = 0usize;
+        let mut extends = 0usize;
+        let mut compared = 0usize;
+        let mut refused: Vec<String> = Vec::new();
+        let mut mismatched: Vec<String> = Vec::new();
+        let mut entries = std::fs::read_dir("fixtures")
+            .expect("the fixtures directory")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for dir in entries {
+            let Ok(source) = std::fs::read_to_string(dir.join("input.ets")) else {
+                continue;
+            };
+            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
+            else {
+                continue;
+            };
+            if file.extends.is_empty() {
+                continue;
+            }
+            let Some(text) = expanded(&source) else {
+                continue;
+            };
+            let Some(text_arm) = crate::build::lower::staged_text::lower(&text) else {
+                continue;
+            };
+            let declarations =
+                crate::build::lower::ets2aim::payload::declarative_declarations(&source);
+            files += 1;
+            // Two `@Extend` declarations may share a name (fixtures/ui-extend-duplicate):
+            // each one replaces its own occurrence, in source order, not every occurrence of
+            // the name.
+            let mut consumed: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            for extend in &file.extends {
+                extends += 1;
+                let Some(direct) = extend_aim(extend, &declarations) else {
+                    refused.push(format!("{}:{} (no payload)", dir.display(), extend.name));
+                    continue;
+                };
+                let name = format!("__{}__{}", extend.comp, extend.name);
+                let skip = *consumed.get(&name).unwrap_or(&0);
+                let mut seen = 0usize;
+                let mut rebuilt = text_arm.clone();
+                let mut replaced = false;
+                for statement in &mut rebuilt.statements {
+                    let is_target = matches!(
+                        statement,
+                        aim::Statement::Declaration(aim::Declaration::Function(function))
+                            if function.name == name
+                    );
+                    if !is_target {
+                        continue;
+                    }
+                    seen += 1;
+                    if seen == skip + 1 {
+                        *statement = direct.clone();
+                        replaced = true;
+                        break;
+                    }
+                }
+                if !replaced {
+                    refused.push(format!("{}:{} (occurrence {skip})", dir.display(), name));
+                    continue;
+                }
+                consumed.insert(name.clone(), skip + 1);
+                compared += 1;
+                if abc_of(&text_arm) != abc_of(&rebuilt) {
+                    mismatched.push(format!("{}:{}", dir.display(), name));
+                }
+            }
+        }
+        println!(
+            "AIM-EXTEND fixtures={files} extends={extends} compared={compared} refused={refused:?} mismatched={mismatched:?}"
+        );
+        assert!(
+            mismatched.is_empty(),
+            "{} mismatched: {mismatched:?}",
+            mismatched.len()
+        );
+        assert!(refused.is_empty(), "{} refused: {refused:?}", refused.len());
+        assert!(compared >= 4, "only {compared} @Extend helpers compared");
+    }
+}
+
+#[cfg(test)]
+mod animatable_extend_equivalence {
+    //! In-situ gate (ruled A): the `@AnimatableExtend` helper built by
+    //! `animatable_extend_aim` takes the place of the parsed statement **inside the whole
+    //! expanded file**, and both files go through the product writer.
+
+    use super::*;
+    use crate::aim::backend::abc::lower::ProgramLowering;
+    use crate::aim::backend::abc::writer::write_program;
+
+    const RECORD: &str = "entry/src/main/ets/pages/Index";
+
+    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
+        let mut lowering = ProgramLowering::new();
+        lowering.push(file, RECORD).expect("the AIM must lower");
+        write_program(&lowering.finish().program).expect("the program must write")
+    }
+
+    fn options() -> crate::build::lower::ets_transpile::TranspileOptions<'static> {
+        crate::build::lower::ets_transpile::TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        }
+    }
+
+    fn expanded(source: &str) -> Option<String> {
+        if let Ok(text) =
+            crate::build::lower::ets_component::expand_component_file(source, &options())
+        {
+            return Some(text);
+        }
+        let kits = std::collections::BTreeMap::new();
+        crate::build::lower::ets_component::expand_helpers_only(source, &kits)
+            .ok()
+            .flatten()
+    }
+
+    fn is_function(statement: &aim::Statement, name: &str) -> bool {
+        match statement {
+            aim::Statement::Declaration(aim::Declaration::Function(function)) => {
+                function.name == name
+            }
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
+                matches!(
+                    export.declaration.as_deref(),
+                    Some(aim::Declaration::Function(function)) if function.name == name
+                )
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn the_animatable_extend_helper_matches_the_emitter_in_situ() {
+        let mut files = 0usize;
+        let mut declarations_total = 0usize;
+        let mut compared = 0usize;
+        let mut refused: Vec<String> = Vec::new();
+        let mut mismatched: Vec<String> = Vec::new();
+        let mut entries = std::fs::read_dir("fixtures")
+            .expect("the fixtures directory")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for dir in entries {
+            let Ok(source) = std::fs::read_to_string(dir.join("input.ets")) else {
+                continue;
+            };
+            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
+            else {
+                continue;
+            };
+            if file.animatable_extends.is_empty() {
+                continue;
+            }
+            let Some(text) = expanded(&source) else {
+                continue;
+            };
+            let Some(text_arm) = crate::build::lower::staged_text::lower(&text) else {
+                continue;
+            };
+            let declarations =
+                crate::build::lower::ets2aim::payload::declarative_declarations(&source);
+            files += 1;
+            let mut consumed: std::collections::HashMap<String, usize> =
+                std::collections::HashMap::new();
+            for (comp, name) in &file.animatable_extends {
+                declarations_total += 1;
+                let Some(declaration) = declarations.iter().find(|declaration| {
+                    &declaration.name == name
+                        && declaration
+                            .decorators
+                            .iter()
+                            .any(|decorator| decorator == "AnimatableExtend")
+                }) else {
+                    refused.push(format!("{}:{name} (no payload)", dir.display()));
+                    continue;
+                };
+                let Some(direct) = animatable_extend_aim(declaration, comp) else {
+                    refused.push(format!("{}:{name} (construction)", dir.display()));
+                    continue;
+                };
+                let skip = *consumed.get(name).unwrap_or(&0);
+                let mut seen = 0usize;
+                let mut rebuilt = text_arm.clone();
+                let mut replaced = false;
+                for statement in &mut rebuilt.statements {
+                    if !is_function(statement, name) {
+                        continue;
+                    }
+                    seen += 1;
+                    if seen == skip + 1 {
+                        *statement = direct.clone();
+                        replaced = true;
+                        break;
+                    }
+                }
+                if !replaced {
+                    refused.push(format!("{}:{name} (occurrence {skip})", dir.display()));
+                    continue;
+                }
+                consumed.insert(name.clone(), skip + 1);
+                compared += 1;
+                if abc_of(&text_arm) != abc_of(&rebuilt) {
+                    mismatched.push(format!("{}:{name}", dir.display()));
+                }
+            }
+        }
+        println!(
+            "AIM-ANIMATABLE fixtures={files} declarations={declarations_total} compared={compared} refused={refused:?} mismatched={mismatched:?}"
+        );
+        assert!(
+            mismatched.is_empty(),
+            "{} mismatched: {mismatched:?}",
+            mismatched.len()
+        );
+        assert!(refused.is_empty(), "{} refused: {refused:?}", refused.len());
+        assert!(
+            compared >= 8,
+            "only {compared} @AnimatableExtend helpers compared"
+        );
+    }
+}
+
+/// The `@Builder function` as AIM: `[export ]function {name}({params}, parent = null) { … }`
+/// (`process_ui_syntax.js` `parseGlobalBuilderParams` + `process_component_build.js`'s builder
+/// body walker).
+///
+/// The body is the declaration's own frame tree (`ets2aim::payload::body`), walked into the
+/// statements the view protocol runs by [`crate::build::lower::ets2aim::frames`]; nothing here
+/// reads the emitter's masked body text. A body whose frames reach a shape the walker refuses,
+/// a parameter list beyond a plain typed name, and a `@Styles` call whose body the payload
+/// cannot answer are all refused rather than guessed.
+#[allow(dead_code)] // ⑦-U 过渡：R7C 接生产前只由等价门禁调用（ROWAN-R7-UI.md 登记）
+pub(crate) fn builder_aim(
+    builder: &Builder,
+    extends: &[ExtendFn],
+    styles: &[StyleFn],
+    declarations: &[crate::build::lower::ets2aim::payload::DeclarativeDeclaration],
+) -> Option<aim::Statement> {
+    let declaration = declarations.iter().find(|declaration| {
+        declaration.name == builder.name
+            && declaration
+                .decorators
+                .iter()
+                .any(|name| name == "Builder" || name == "LocalBuilder")
+    })?;
+    let mut params = extend_params_aim(&params_text(&builder.params))?;
+    // A `@Builder function` takes the parent as a trailing parameter the reference always adds
+    // (`parent = null`), so every child construction inside the body is handed it.
+    params.push(aim::Parameter {
+        binding: aim::BindingPattern::Identifier(
+            pre_define::COMPONENT_CONSTRUCTOR_PARENT.to_string(),
+        ),
+        type_facts: aim::TypeFacts::none(),
+        default: Some(aim::Expression::Null(aim::NullLiteral { span: aim_span() })),
+        rest: false,
+        optional: false,
+        accessibility: None,
+        readonly: false,
+        is_override: false,
+        span: aim_span(),
+    });
+    // `parseGlobalBuilderParams` records a `firstParam` only for a builder that declares
+    // **one** parameter; that name is captured across a re-render.
+    let capture = (builder.params.len() == 1)
+        .then(|| {
+            builder
+                .params
+                .first()
+                .and_then(|param| parameter_name(param))
+        })
+        .flatten();
+    // The file-level `@Styles` table: a top-level `@Builder function` belongs to no struct, so
+    // only the declarations no struct owns are in reach (`comp` empty), and their bodies come
+    // from the typed tree, not the emitter's argument text.
+    let mut style_bodies: Vec<crate::build::lower::ets2aim::frames::StyleBody> = Vec::new();
+    for style in styles.iter().filter(|style| style.comp.is_empty()) {
+        let body = declarations.iter().find(|declaration| {
+            declaration.name == style.name
+                && declaration.decorators.iter().any(|name| name == "Styles")
+        })?;
+        style_bodies.push(crate::build::lower::ets2aim::frames::StyleBody {
+            name: style.name.clone(),
+            chain: body.chain.clone(),
+        });
+    }
+    // The builder set a child's params object re-points (`builderLikeCollection`,
+    // `process_component_build.rs::with_builder_params`): this construction is a file-level
+    // `@Builder function`, so its reach is the file's own declarative `@Builder` /
+    // `@LocalBuilder` functions -- the struct-owned builders and `@BuilderParam` fields belong
+    // to a component, and a file-level helper has none.
+    let builders: Vec<String> = declarations
+        .iter()
+        .filter(|declaration| {
+            declaration
+                .decorators
+                .iter()
+                .any(|name| name == "Builder" || name == "LocalBuilder")
+        })
+        .map(|declaration| declaration.name.clone())
+        .collect();
+    let mut statements = crate::build::lower::ets2aim::frames::body(
+        &declaration.body,
+        &crate::build::lower::ets2aim::frames::Tables {
+            extends,
+            styles,
+            style_bodies: &style_bodies,
+            builders: &builders,
+            // `object_state_members` of the enclosing struct: a `@Builder function` belongs to
+            // no struct, so no member of it can be an `@Observed` object field.
+            objects: &[],
+        },
+        crate::build::lower::ets2aim::frames::Layout {
+            capture: capture.as_deref(),
+            // A file-level `@Builder function` renders into its caller's view stack.
+            receiver: crate::build::lower::ets2aim::frames::Receiver::ParentOrThis,
+        },
+    )?;
+    if let Some(capture) = &capture {
+        statements.insert(
+            0,
+            aim::Statement::Declaration(aim::Declaration::Variable(aim::VariableDeclaration {
+                kind: aim::VariableKind::Const,
+                declarations: vec![aim::VariableDeclarator {
+                    binding: aim::BindingPattern::Identifier(format!("__{capture}__")),
+                    type_facts: aim::TypeFacts::none(),
+                    init: Some(aim_ident(capture)),
+                    definite: false,
+                    span: aim_span(),
+                }],
+                is_declare: false,
+                span: aim_span(),
+            })),
+        );
+    }
+    let function = aim::FunctionDeclaration {
+        name: builder.name.clone(),
+        is_declare: false,
+        params,
+        return_type_facts: aim::TypeFacts::none(),
+        body: Some(aim_block(statements)),
+        is_async: false,
+        is_generator: false,
+        decorators: Vec::new(),
+        directives: aim::DirectiveFlags::default(),
+        span: aim_span(),
+    };
+    let element = aim::Declaration::Function(function);
+    if !builder.is_export {
+        return Some(aim::Statement::Declaration(element));
+    }
+    Some(aim::Statement::ModuleDeclaration(
+        aim::ModuleDeclaration::ExportNamed(aim::ExportNamedDeclaration {
+            declaration: Some(Box::new(element)),
+            specifiers: Vec::new(),
+            source: None,
+            type_only: false,
+            span: aim_span(),
+        }),
+    ))
+}
+
+#[cfg(test)]
+mod dialog_equivalence {
+    //! The dialog arrow: [`custom_dialog_builder_aim`] against [`custom_dialog_builder`]'s text,
+    //! both lowered as a module-level `const` and written by the product writer (`debug = false`).
+    //!
+    //! The corpus route (whole fixture file) needs the assembly's dialog plans, whose site and
+    //! controller scan lives in `ets_assemble`; until the pass calls this construction directly
+    //! the gate pins the shapes the reference writes: parameters that are `{}`, an object, a
+    //! call and an arrow, owners with and without a comment block, page/line/column values, and a
+    //! `@ComponentV2` dialog name.
+
+    use super::*;
+    use crate::aim::backend::abc::lower::ProgramLowering;
+    use crate::aim::backend::abc::writer::write_program;
+
+    const RECORD: &str = "entry/src/main/ets/pages/Index";
+
+    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
+        let mut lowering = ProgramLowering::new();
+        lowering.push(file, RECORD).expect("the AIM must lower");
+        write_program(&lowering.finish().program).expect("the program must write")
+    }
+
+    fn expression_of(text: &str) -> aim::Expression {
+        let source = format!("const __v = {text};");
+        let file = crate::build::lower::staged_text::lower(&source)
+            .unwrap_or_else(|| panic!("the fragment must parse: {text}"));
+        let aim::Statement::Declaration(aim::Declaration::Variable(variable)) =
+            file.statements.into_iter().next().expect("one statement")
+        else {
+            panic!("not a variable declaration");
+        };
+        variable
+            .declarations
+            .into_iter()
+            .next()
+            .and_then(|declaration| declaration.init)
+            .expect("an initializer")
+    }
+
+    /// The module-level `const` both arms declare, so one program carries one expression.
+    fn module_of(expression: aim::Expression) -> aim::AimFile {
+        let span = aim_span();
+        aim::AimFile {
+            directives: Vec::new(),
+            statements: vec![aim::Statement::Declaration(aim::Declaration::Variable(
+                aim::VariableDeclaration {
+                    kind: aim::VariableKind::Const,
+                    declarations: vec![aim::VariableDeclarator {
+                        binding: aim::BindingPattern::Identifier("__v".to_string()),
+                        type_facts: aim::TypeFacts::none(),
+                        init: Some(expression),
+                        definite: false,
+                        span,
+                    }],
+                    is_declare: false,
+                    span,
+                },
+            ))],
+            components: Vec::new(),
+            comments: Vec::new(),
+        }
+    }
+
+    /// `(component, parameter object text, owner comments, page, line, column)`.
+    type Case = (
+        &'static str,
+        &'static str,
+        Vec<String>,
+        &'static str,
+        usize,
+        usize,
+    );
+
+    fn cases() -> Vec<Case> {
+        vec![
+            ("ProbeDialog", "{}", Vec::new(), "pages/Index", 12, 4),
+            (
+                "ControlButton",
+                "{ count: this.count, onAccept: () => this.accept() }",
+                vec![
+                    "/* 自定义弹框 */".to_string(),
+                    "// 配置是否保存弹框 Controller定义".to_string(),
+                ],
+                "pages/ComponentTest",
+                0,
+                0,
+            ),
+            (
+                "ThemeDialog",
+                "{ theme: this.theme }",
+                Vec::new(),
+                "",
+                1234,
+                56,
+            ),
+            (
+                "V2Dialog",
+                "{ title: 'x', payload: this.payload }",
+                Vec::new(),
+                "pages/V2Page",
+                7,
+                2,
+            ),
+            ("EmptyParams", "{}", Vec::new(), "pages/Index", 1, 1),
+            // Shapes taken from the corpus (arguments as each fixture writes them):
+            // `fixtures/comment-leading` — a plain controller member whose comment block sits
+            // between `this.` and the name.
+            (
+                "ProbeDialog",
+                "{ title: 'probe' }",
+                vec!["/* 自定义弹框 */".to_string(), "// controller 定义".to_string()],
+                "pages/Index",
+                126,
+                4,
+            ),
+            // `fixtures/configuration-page` — a multi-line object with `$r(…)` calls, member
+            // access, and two nested arrow members with statement bodies.
+            (
+                "CustomConfirmDialog",
+                "{ title: $r('app.string.delete_current_configuration'), cancelText: $r('app.string.delete'), cancel: () => { this.isEnableIndexForegroundBlur = false; this.deleteConfig() }, confirm: () => { Xb_ToastUtil.showToast({ message: $r('app.string.click_error_prompt') }) } }",
+                Vec::new(),
+                "pages/ConfigurationPage",
+                727,
+                4,
+            ),
+            // `fixtures/proxy-group-item` — the same shape with a trailing comma inside the object.
+            (
+                "ProxyCustomDialog",
+                "{ cancel: () => { this.onCancel() }, confirm: () => { this.onAccept() }, }",
+                Vec::new(),
+                "pages/ProxyGroupItem",
+                368,
+                4,
+            ),
+            // `fixtures/link-call-site` — plain property arguments (the call site the `@Link`
+            // projection rewrites before the arrow is built).
+            (
+                "LinkDialog",
+                "{ linked: this.count, copied: this.flag }",
+                Vec::new(),
+                "pages/Index",
+                14,
+                4,
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_dialog_arrow_matches_the_emitter() {
+        for (component, params_text, comments, page, line, column) in cases() {
+            let text = custom_dialog_builder(
+                component,
+                params_text,
+                ControllerOwner {
+                    name: "dialogController",
+                    comments: &comments,
+                },
+                page,
+                line,
+                column,
+                "            ",
+            );
+            let text_arm = module_of(expression_of(&text));
+            let direct = custom_dialog_builder_aim(
+                component,
+                expression_of(params_text),
+                ControllerOwner {
+                    name: "dialogController",
+                    comments: &comments,
+                },
+                page,
+                line,
+                column,
+            );
+            let mine = module_of(direct);
+            assert_eq!(
+                abc_of(&mine),
+                abc_of(&text_arm),
+                "{}: the dialog arrow differs",
+                component
+            );
+        }
+        println!("AIM-DIALOG cases={}", cases().len());
+    }
+}
+
+#[cfg(test)]
+mod builder_equivalence {
+    //! In-situ gate (ruled A): the `@Builder function` built by [`builder_aim`] takes the place
+    //! of the parsed statement **inside the whole expanded file**, and both files go through the
+    //! product writer (`ProgramLowering` + `write_program`, `debug = false`).
+    //!
+    //! The in-situ arm is the one that matters for a file-level declaration, for the reason
+    //! `extend_equivalence` measured: an isolated class wrapper turns a free function into a
+    //! method and changes the literal tables around it.
+
+    use super::*;
+    use crate::aim::backend::abc::lower::ProgramLowering;
+    use crate::aim::backend::abc::writer::write_program;
+
+    const RECORD: &str = "entry/src/main/ets/pages/Index";
+
+    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
+        let mut lowering = ProgramLowering::new();
+        lowering.push(file, RECORD).expect("the AIM must lower");
+        write_program(&lowering.finish().program).expect("the program must write")
+    }
+
+    fn options() -> crate::build::lower::ets_transpile::TranspileOptions<'static> {
+        crate::build::lower::ets_transpile::TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        }
+    }
+
+    /// The expanded text through the route the file takes: component first, helper-only second.
+    fn expanded(source: &str) -> Option<String> {
+        if let Ok(text) =
+            crate::build::lower::ets_component::expand_component_file(source, &options())
+        {
+            return Some(text);
+        }
+        let kits = std::collections::BTreeMap::new();
+        crate::build::lower::ets_component::expand_helpers_only(source, &kits)
+            .ok()
+            .flatten()
+    }
+
+    fn declared_function(statement: &aim::Statement, name: &str) -> bool {
+        match statement {
+            aim::Statement::Declaration(aim::Declaration::Function(function)) => {
+                function.name == name
+            }
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(exported)) => {
+                matches!(
+                    exported.declaration.as_deref(),
+                    Some(aim::Declaration::Function(function)) if function.name == name
+                )
+            }
+            _ => false,
+        }
+    }
+
+    /// Replace the statement the emitter wrote for `name`, keeping every other byte of the file.
+    fn replace(statement: &mut aim::Statement, name: &str, direct: &aim::Statement) -> bool {
+        if !declared_function(statement, name) {
+            return false;
+        }
+        if let (
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(exported)),
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(replacement)),
+        ) = (&mut *statement, direct)
+        {
+            exported.declaration = replacement.declaration.clone();
+            return true;
+        }
+        *statement = direct.clone();
+        true
+    }
+
+    #[test]
+    fn the_builder_function_matches_the_emitter_in_situ() {
+        let mut files = 0usize;
+        let mut builders = 0usize;
+        let mut compared = 0usize;
+        let mut refused: Vec<String> = Vec::new();
+        let mut mismatched: Vec<String> = Vec::new();
+        let mut entries = std::fs::read_dir("fixtures")
+            .expect("the fixtures directory")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for dir in entries {
+            let Ok(source) = std::fs::read_to_string(dir.join("input.ets")) else {
+                continue;
+            };
+            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
+            else {
+                continue;
+            };
+            if file.builders.is_empty() {
+                continue;
+            }
+            let Some(text) = expanded(&source) else {
+                continue;
+            };
+            let Some(text_arm) = crate::build::lower::staged_text::lower(&text) else {
+                continue;
+            };
+            let declarations =
+                crate::build::lower::ets2aim::payload::declarative_declarations(&source);
+            // The table `expand_component_file` hands `emit_builder`: the first component's
+            // struct-less `@Styles` declarations (a helper-only file has no component to read
+            // one from, and passes none).
+            let styles: Vec<crate::build::ets::StyleFn> = file
+                .components
+                .first()
+                .map(|first| {
+                    first
+                        .styles
+                        .iter()
+                        .filter(|style| style.comp.is_empty())
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            files += 1;
+            for builder in &file.builders {
+                builders += 1;
+                let Some(direct) = builder_aim(builder, &file.extends, &styles, &declarations)
+                else {
+                    refused.push(format!(
+                        "{}:{} (no construction)",
+                        dir.display(),
+                        builder.name
+                    ));
+                    continue;
+                };
+                let mut rebuilt = text_arm.clone();
+                let replaced = rebuilt
+                    .statements
+                    .iter_mut()
+                    .any(|statement| replace(statement, &builder.name, &direct));
+                if !replaced {
+                    refused.push(format!(
+                        "{}:{} (no emitted statement)",
+                        dir.display(),
+                        builder.name
+                    ));
+                    continue;
+                }
+                compared += 1;
+                if abc_of(&text_arm) != abc_of(&rebuilt) {
+                    mismatched.push(format!("{}:{}", dir.display(), builder.name));
+                }
+            }
+        }
+        println!(
+            "AIM-BUILDER files={files} builders={builders} compared={compared} refused={refused:?} mismatched={mismatched:?}"
+        );
+        assert!(
+            mismatched.is_empty(),
+            "{} mismatched: {mismatched:?}",
+            mismatched.len()
+        );
+        assert!(refused.is_empty(), "{} refused: {refused:?}", refused.len());
+        assert!(compared >= 4, "only {compared} @Builder bodies compared");
     }
 }

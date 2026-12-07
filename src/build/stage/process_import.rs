@@ -8,6 +8,7 @@
 // the rewrite works on, and `emit_import` the emitter; `value_used_names` is what decides
 // whether a binding that only appears in a type can go.
 //
+use crate::aim::node as aim;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -67,7 +68,10 @@ pub(crate) fn ohos_request_from_source(source: &str) -> String {
     // native names keep their `@native:system.…` spelling.
     let request = crate::build::ets_assemble::system_module_request(stripped);
     match request.strip_prefix("@system:") {
-        Some(rest) => format!("@ohos:{rest}"),
+        // The `@ohos:` namespace is the module identifier the loader resolves, not a statement
+        // spelling: re-attaching the prefix is identifier assembly, so it stays a plain
+        // concatenation and not a text-generation site.
+        Some(rest) => ["@ohos:", rest].concat(),
         None => request,
     }
 }
@@ -264,11 +268,13 @@ pub(crate) fn classify_import(line: &str) -> Option<ParsedImport> {
         Some(rest) => (true, rest),
         None => (false, spec),
     };
-    if let Some(kit) = request.strip_prefix("@kit.") {
+    if request.starts_with("@kit.") {
         return Some(ParsedImport {
             type_only,
             kind: ImportKind::Kit {
-                kit: format!("@kit.{kit}"),
+                // The table is keyed by the request the source wrote (`@kit.<name>`); the
+                // stripped remainder with its prefix re-attached is that same string.
+                kit: request.to_string(),
                 bindings: split_bindings(spec),
             },
         });
@@ -517,4 +523,437 @@ pub(crate) struct SplitBinding {
     pub(crate) symbol: String,
     /// Local binding (after `as`).
     pub(crate) bind: String,
+}
+
+// ---------------------------------------------------------------------------
+// The direct construction (`ROWAN-R7C.md` §2-④: the six text points of this module)
+// ---------------------------------------------------------------------------
+//
+// `emit_import` is the transitional text emitter (ruled A, `AGENTS.md` §5.1): it returns the
+// statements as written. The construction below returns them as AIM nodes, so the switch
+// (`R7C-4`) can hand the writer nodes instead of text. The request strings are the same payload
+// either way — a module identifier the loader resolves (`ets_assemble::system_module_request`),
+// not a statement spelling — and every statement shape is the one `emit_import` writes, field
+// for field: `is_type_only` is the written `import type` qualifier, a binding's `value_used` is
+// the source spelling (`aim::node::ImportSpecifier::value_used`), and `runtime_referenced` is
+// the statement's own answer from them (`aim::pass::imports` settles the same fact on the
+// final code).
+
+/// The statements one import node becomes, built as AIM nodes instead of text.
+///
+/// `None` when the node needs no construction: a plain import is the source statement as
+/// written, and a `@kit.*` request no config answered keeps its statement — the caller lowers
+/// both from the same tree (`ROWAN-R7C.md` §2-④). `Some(Vec::new())` is the case that emits no
+/// statement at all (a `@kit.*` namespace import, a symbol the kit does not export), and
+/// `Some(statements)` is the kit expansion and the `.so` request rewrite.
+///
+/// The emitter's own order is preserved: one statement per binding, in the binding list's
+/// order, which is what `emit_import` writes one line per.
+pub(crate) fn import_statements_aim(
+    line: &str,
+    value_used: &std::collections::HashSet<String>,
+    kits: &BTreeMap<String, BTreeMap<String, KitEntry>>,
+) -> Option<Vec<aim::Statement>> {
+    let parsed = classify_import(line)?;
+    match parsed.kind {
+        ImportKind::So { request } => {
+            // `split_import` reads the same clause the emitter reads: the specifier list is the
+            // source's, kept verbatim on the rewritten request.
+            let (spec, _) = split_import(line)?;
+            let spec = spec.trim();
+            // The `.so` arm of `classify_import` keeps the written `type` in the clause (only
+            // the `@kit.*` arm strips it), so the qualifier is read here, exactly as the parse
+            // of the emitted line reads it.
+            let (type_only, spec) = match strip_leading_type(spec) {
+                Some(rest) => (true, rest),
+                None => (false, spec),
+            };
+            let specifiers = declared_specifiers(spec, type_only)?;
+            Some(vec![import_statement(
+                specifiers,
+                so_module_request(&request),
+                type_only,
+            )])
+        }
+        ImportKind::Kit { kit, bindings } => {
+            // A kit with no config keeps its statement: the reference reports
+            // `ETS2BUNDLE_EXTERNAL_KIT_CONFIG_FILE_NOT_FOUND` and invents no request the
+            // runtime cannot resolve.
+            let symbols = kits.get(&kit)?;
+            let mut out = Vec::new();
+            for b in &bindings {
+                // A name the kit does not export is an error in the reference
+                // (`ETS2BUNDLE_EXTERNAL_IMPORT_NAME_NOT_EXPORTED_FROM_KIT`) and takes no
+                // statement; a namespace import (`* as NS`) lands here too.
+                let Some((request, bkind)) = symbols.get(&b.symbol) else {
+                    continue;
+                };
+                // A `type` written on the clause qualifies every line it becomes, and a symbol
+                // the file only names in a type position keeps its `import type` as well.
+                let type_only = parsed.type_only || !value_used.contains(&b.bind);
+                out.push(import_statement(
+                    vec![kit_specifier(bkind, &b.bind, type_only)],
+                    crate::build::ets_assemble::system_module_request(request),
+                    type_only,
+                ));
+            }
+            Some(out)
+        }
+        // A plain import is the source statement as written: the caller lowers it from the
+        // source, so there is nothing to construct here.
+        ImportKind::Plain(_) => None,
+    }
+}
+
+/// One import statement from its binding list; every field the writer reads is set here.
+fn import_statement(
+    specifiers: Vec<aim::ImportSpecifier>,
+    source: String,
+    type_only: bool,
+) -> aim::Statement {
+    // A statement with no binding (`import './x'`) runs code elsewhere, so it stays runtime
+    // referenced whatever it brings in — the reading the front end and `record.rs` share.
+    let runtime_referenced =
+        specifiers.is_empty() || specifiers.iter().any(aim::ImportSpecifier::value_used);
+    aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::Import(aim::ImportDeclaration {
+        specifiers,
+        source,
+        is_type_only: type_only,
+        runtime_referenced,
+        with_entries: Vec::new(),
+        with_keyword: None,
+        span: aim::AimSpan::new(0, 0),
+    }))
+}
+
+/// One kit binding as its AIM specifier: the kit config's `bindings` field is the name the
+/// module really exports (`KeyAction` is exported as `Action`), and `"default"` marks a default
+/// import.
+fn kit_specifier(bkind: &str, bind: &str, type_only: bool) -> aim::ImportSpecifier {
+    if bkind == "default" {
+        aim::ImportSpecifier::Default {
+            local: bind.to_string(),
+            value_used: !type_only,
+        }
+    } else {
+        aim::ImportSpecifier::Named {
+            imported: bkind.to_string(),
+            local: bind.to_string(),
+            value_used: !type_only,
+        }
+    }
+}
+
+/// The specifier list of a `.so` import's clause (`import <spec> from 'x.so'`), in the three
+/// forms the clause can take.
+///
+/// `None` for a shape this slice does not build: the construction refuses rather than invents
+/// one. `type_only` is the statement's written qualifier, which decides every binding's
+/// `value_used` — the same ceiling the front end fills from the spelling.
+fn declared_specifiers(spec: &str, type_only: bool) -> Option<Vec<aim::ImportSpecifier>> {
+    let spec = spec.trim();
+    let value_used = !type_only;
+    if spec.starts_with('{') {
+        let mut out = Vec::new();
+        for b in split_bindings(spec) {
+            // `{ type A }` is the specifier's own qualifier (`{ type a }` in the neutral
+            // vocabulary); a shape that carries one is outside this slice.
+            if !is_identifier(&b.symbol) || !is_identifier(&b.bind) {
+                return None;
+            }
+            out.push(aim::ImportSpecifier::Named {
+                imported: b.symbol,
+                local: b.bind,
+                value_used,
+            });
+        }
+        return Some(out);
+    }
+    let tokens: Vec<_> = crate::build::lex::tokenize(spec)
+        .into_iter()
+        .filter(|t| t.kind != crate::build::lex::Kind::Comment)
+        .collect();
+    if tokens.first().is_some_and(|t| t.is_punct('*')) {
+        // `* as NS` — three tokens, nothing else.
+        return match tokens.as_slice() {
+            [star, as_keyword, name]
+                if star.is_punct('*')
+                    && as_keyword.kind == crate::build::lex::Kind::Ident
+                    && as_keyword.text == "as"
+                    && name.kind == crate::build::lex::Kind::Ident =>
+            {
+                Some(vec![aim::ImportSpecifier::Namespace {
+                    local: name.text.to_string(),
+                    value_used,
+                }])
+            }
+            _ => None,
+        };
+    }
+    is_identifier(spec).then(|| {
+        vec![aim::ImportSpecifier::Default {
+            local: spec.to_string(),
+            value_used,
+        }]
+    })
+}
+
+/// `getNormalizedOhmUrlByModuleRequest`'s form for a `.so` request: a module identifier (the
+/// statement's `source` payload), not a statement spelling.
+fn so_module_request(request: &str) -> String {
+    ["@normalized:Y&&&", request, "&"].concat()
+}
+
+/// Whether `text` is exactly one identifier, comments aside.
+fn is_identifier(text: &str) -> bool {
+    let tokens: Vec<_> = crate::build::lex::tokenize(text)
+        .into_iter()
+        .filter(|t| t.kind != crate::build::lex::Kind::Comment)
+        .collect();
+    matches!(tokens.as_slice(), [token] if token.kind == crate::build::lex::Kind::Ident)
+}
+
+#[cfg(test)]
+mod import_equivalence {
+    //! In-situ gate (ruled A): every `@kit.*` expansion and `.so` rewrite the file expansion
+    //! emits is rebuilt by [`super::import_statements_aim`] **in place** of the parsed
+    //! statements, and both files go through the product writer (`ProgramLowering` +
+    //! `write_program`, `debug = false`).
+    //!
+    //! Positional: the expander writes every import's statements as one block, in
+    //! `ComponentFile::imports` order and one statement per binding
+    //! (`ets_component.rs` `expand_component_file_with`: after the file headers, and first in a
+    //! helper file), so the gate holds the construction to that same order instead of searching
+    //! for a shape.
+    //!
+    //! The kit symbols are the SDK's own configs (`sdk_kit_configs`), the table the build reads:
+    //! the corpus imports real kit symbols, so a stage that loaded an empty table would compare
+    //! nothing. The tallies below assert each construction branch was reached.
+
+    use super::*;
+    use crate::aim::backend::abc::lower::ProgramLowering;
+    use crate::aim::backend::abc::writer::write_program;
+
+    const RECORD: &str = "entry/src/main/ets/pages/Index";
+
+    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
+        let mut lowering = ProgramLowering::new();
+        lowering.push(file, RECORD).expect("the AIM must lower");
+        write_program(&lowering.finish().program).expect("the program must write")
+    }
+
+    fn is_import(statement: &aim::Statement) -> bool {
+        matches!(
+            statement,
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::Import(_))
+        )
+    }
+
+    /// What one directly built statement covers, for the branch tallies.
+    #[derive(Default)]
+    struct Built {
+        statements: usize,
+        default_bindings: usize,
+        named_bindings: usize,
+        renamed_bindings: usize,
+        type_only: usize,
+    }
+
+    impl Built {
+        fn of(statement: &aim::Statement) -> Built {
+            let mut built = Built {
+                statements: 1,
+                ..Built::default()
+            };
+            let aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::Import(import)) =
+                statement
+            else {
+                return built;
+            };
+            if import.is_type_only {
+                built.type_only += 1;
+            }
+            for specifier in &import.specifiers {
+                match specifier {
+                    aim::ImportSpecifier::Default { .. } => built.default_bindings += 1,
+                    aim::ImportSpecifier::Named {
+                        imported, local, ..
+                    } => {
+                        if imported == local {
+                            built.named_bindings += 1;
+                        } else {
+                            built.renamed_bindings += 1;
+                        }
+                    }
+                    aim::ImportSpecifier::Namespace { .. } => {}
+                }
+            }
+            built
+        }
+    }
+
+    #[test]
+    fn the_import_statements_match_the_emitter_in_situ() {
+        let kit_dirs = crate::build::ets_assemble::sdk_kit_configs().expect("the SDK kit configs");
+        let opts = crate::build::lower::ets_transpile::TranspileOptions {
+            kit_config_dirs: &kit_dirs,
+            project_builders: &[],
+            route: None,
+        };
+        let kits = load_kit_configs(&kit_dirs).unwrap_or_default();
+        let mut fixtures = 0usize;
+        let mut files_compared = 0usize;
+        let mut compared = 0usize;
+        let mut passthrough = 0usize;
+        let mut empty = 0usize;
+        let mut skipped = 0usize;
+        let mut tally = Built::default();
+        let mut mismatched: Vec<String> = Vec::new();
+        let mut structural: Vec<String> = Vec::new();
+        let mut entries = std::fs::read_dir("fixtures")
+            .expect("the fixtures directory")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for dir in entries {
+            let Ok(source) = std::fs::read_to_string(dir.join("input.ets")) else {
+                continue;
+            };
+            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
+            else {
+                continue;
+            };
+            if file.imports.is_empty() {
+                continue;
+            }
+            fixtures += 1;
+            let Ok(text) =
+                crate::build::lower::ets_component::expand_component_file(&source, &opts)
+            else {
+                skipped += 1;
+                continue;
+            };
+            let Some(arm) = crate::build::lower::staged_text::lower(&text) else {
+                skipped += 1;
+                continue;
+            };
+            // The statements the emitter writes, in its own order: the gate replaces these
+            // positions, so the count is the emitter's and the construction has to agree.
+            let mut expected = 0usize;
+            for line in &file.imports {
+                expected += emit_import(line, &file.value_used, &kits).len();
+            }
+            let imports_total = arm.statements.iter().filter(|s| is_import(s)).count();
+            if imports_total != expected {
+                structural.push(format!(
+                    "{}: {imports_total} import statements in the file, {expected} emitted",
+                    dir.display()
+                ));
+                continue;
+            }
+            if expected == 0 {
+                empty += 1;
+                continue;
+            }
+            let Some(start) = arm.statements.iter().position(is_import) else {
+                structural.push(format!(
+                    "{}: {expected} statements emitted, none parsed",
+                    dir.display()
+                ));
+                continue;
+            };
+            let mut rebuilt = arm.clone();
+            let mut cursor = start;
+            let mut file_ok = true;
+            for line in &file.imports {
+                let emitted = emit_import(line, &file.value_used, &kits);
+                match import_statements_aim(line, &file.value_used, &kits) {
+                    Some(built) => {
+                        if built.len() != emitted.len() {
+                            structural.push(format!(
+                                "{}: {} statements built, {} emitted ({line:?})",
+                                dir.display(),
+                                built.len(),
+                                emitted.len()
+                            ));
+                            file_ok = false;
+                            break;
+                        }
+                        for statement in built {
+                            if !rebuilt.statements.get(cursor).is_some_and(is_import) {
+                                structural.push(format!(
+                                    "{}: statement {cursor} is not an import ({line:?})",
+                                    dir.display()
+                                ));
+                                file_ok = false;
+                                break;
+                            }
+                            let covered = Built::of(&statement);
+                            tally.statements += covered.statements;
+                            tally.default_bindings += covered.default_bindings;
+                            tally.named_bindings += covered.named_bindings;
+                            tally.renamed_bindings += covered.renamed_bindings;
+                            tally.type_only += covered.type_only;
+                            rebuilt.statements[cursor] = statement;
+                            cursor += 1;
+                            compared += 1;
+                        }
+                        if !file_ok {
+                            break;
+                        }
+                    }
+                    // The statement is the source as written (a plain import or a kit with no
+                    // config): it stays the parsed one, so it takes its slots without a
+                    // reconstruction.
+                    None => {
+                        passthrough += 1;
+                        cursor += emitted.len();
+                    }
+                }
+            }
+            if !file_ok {
+                continue;
+            }
+            if cursor != start + expected {
+                structural.push(format!(
+                    "{}: consumed {} of the {expected} emitted statements",
+                    dir.display(),
+                    cursor - start
+                ));
+                continue;
+            }
+            files_compared += 1;
+            if abc_of(&arm) != abc_of(&rebuilt) {
+                mismatched.push(dir.display().to_string());
+            }
+        }
+        println!(
+            "AIM-IMPORT fixtures={fixtures} files={files_compared} compared={compared} \
+passthrough={passthrough} empty={empty} default={} named={} renamed={} type-only={} \
+skipped={skipped} structural={structural:?} mismatched={mismatched:?}",
+            tally.default_bindings, tally.named_bindings, tally.renamed_bindings, tally.type_only
+        );
+        assert!(
+            structural.is_empty(),
+            "{} structural: {structural:?}",
+            structural.len()
+        );
+        assert!(
+            mismatched.is_empty(),
+            "{} mismatched: {mismatched:?}",
+            mismatched.len()
+        );
+        assert!(compared >= 30, "only {compared} import statements compared");
+        assert!(
+            tally.default_bindings > 0 && tally.named_bindings > 0 && tally.renamed_bindings > 0,
+            "a construction branch was never reached: {tally:?}",
+            tally = (
+                tally.default_bindings,
+                tally.named_bindings,
+                tally.renamed_bindings
+            )
+        );
+    }
 }

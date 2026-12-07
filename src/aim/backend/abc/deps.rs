@@ -395,6 +395,11 @@ impl Collector {
                 }
             }
             aim::Declaration::Class(class) => self.class(class),
+            // A TypeScript-only declaration has no runnable part: it binds a name
+            // (`binder/scope.cpp:782-793`) and declares no expression, so it contributes no
+            // string, no literal and no scope name map. Registering a scope for it would be a
+            // group with no instructions.
+            aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_) => {}
             aim::Declaration::Using(declaration) => {
                 for declarator in &declaration.declarations {
                     if let Some(init) = &declarator.init {

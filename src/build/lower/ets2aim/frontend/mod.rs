@@ -1048,6 +1048,14 @@ pub(crate) enum DeclarationIn<E, I> {
         is_const: bool,
         span: AimSpan,
     },
+    /// `interface I { … }` -- a TypeScript-only declaration. The payload is the name and the
+    /// range: AIM models no type position (S9), and the runtime contract of the declaration is
+    /// exactly the binding it creates (`ModuleScope::AddBinding`'s `AddTSBinding` arm,
+    /// `binder/scope.cpp:782-793`), which is what [`aim::InterfaceDeclaration`] keeps.
+    Interface { name: String, span: AimSpan },
+    /// `type A = B` -- the same two facts as [`DeclarationIn::Interface`], for the same reason
+    /// (`binder/scope.cpp:785-793` files both through the TS-binding arm).
+    TypeAlias { name: String, span: AimSpan },
     /// `function f<T>(a: T): T;` — a callable declaration, **with or without a body**.
     ///
     /// A function **with** a body was outside the slice on both bases until G34: the
@@ -1405,14 +1413,6 @@ pub(crate) trait AstInput {
     /// `Program.directives` the same way).
     fn items(&self) -> Vec<Self::Item>;
 
-    /// `Some(range)` when AIM has no node for this statement and carries its source verbatim
-    /// (`interface` / `type`, and the `export`-wrapped forms of both — `aim::PendingDeclaration`),
-    /// `None` for every statement the other methods below answer for.
-    ///
-    /// The two bases therefore only have to agree on **which range** the text is; the text
-    /// itself is `source[range]` here, so it cannot differ.
-    fn pending_declaration(&self, item: Self::Item) -> Option<AimSpan>;
-
     /// `Some` when this item is a module declaration the slice builds as its own AIM node —
     /// the `export` family ([`ModuleIn`]) and `import`. `None` for everything else, including
     /// every declaration the other methods answer for: `export const x = 1` is answered by
@@ -1620,9 +1620,6 @@ pub(crate) fn lower_statement<A: AstInput + ?Sized>(
     source: &str,
     item: A::Item,
 ) -> Option<aim::Statement> {
-    if let Some(span) = input.pending_declaration(item.clone()) {
-        return Some(pending_declaration(span, source));
-    }
     // `export <declaration>`: AIM's wrapper slot (`ExportNamed.declaration` /
     // `ExportDefault.declaration`). The bases answer the **inner** declaration, so the wrapper
     // is built once, here, and the declaration goes through exactly the lowering a bare one
@@ -1709,21 +1706,6 @@ fn lower_declarator<A: AstInput + ?Sized>(
         init,
         definite: lowered.definite,
         span: lowered.span,
-    })
-}
-
-/// A statement AIM has no node for, carried as its own source text.
-///
-/// `interface` and `type` are the two: AIM models nothing about them, so the honest carrier is
-/// the slice itself (`aim::PendingDeclaration` — a transitional node with its own deletion
-/// condition). This is also what today's production path does, in
-/// `aim::frontend::statement::lower_statements`: it keeps such a statement verbatim instead of
-/// dropping it, because dropping it loses *generated* output on the way back out.
-#[allow(deprecated)] // `Statement::PendingDeclaration` is that transitional carrier
-fn pending_declaration(span: AimSpan, source: &str) -> aim::Statement {
-    aim::Statement::PendingDeclaration(aim::PendingDeclaration {
-        raw: text(source, span).to_string(),
-        span,
     })
 }
 
@@ -1972,6 +1954,15 @@ fn lower_declaration_value<A: AstInput + ?Sized>(
                 directives,
                 span,
             })
+        }
+        // A TypeScript-only declaration: AIM's node keeps the binding name and the range and
+        // nothing else, because nothing else has a runtime reading (the members and the
+        // aliased type are type positions; S9).
+        DeclarationIn::Interface { name, span } => {
+            aim::Declaration::Interface(aim::InterfaceDeclaration { name, span })
+        }
+        DeclarationIn::TypeAlias { name, span } => {
+            aim::Declaration::TypeAlias(aim::TypeAlias { name, span })
         }
         DeclarationIn::Class(class) => aim::Declaration::Class(lower_class(input, source, class)?),
         DeclarationIn::Namespace {

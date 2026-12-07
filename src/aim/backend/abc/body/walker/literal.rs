@@ -466,3 +466,159 @@ impl<'a> Walker<'a> {
         self.emit("add2", OP_IMM_8_V_8, &[Operand::Imm(0), Operand::Reg(lhs)])
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RECORD: &str = "entry/src/main/ets/pages/Index";
+
+    fn span() -> crate::aim::span::AimSpan {
+        crate::aim::span::AimSpan::new(0, 0)
+    }
+
+    fn ident(name: &str) -> aim::Expression {
+        aim::Expression::Identifier(aim::Identifier {
+            name: name.to_string(),
+            span: span(),
+        })
+    }
+
+    fn string(value: &str) -> aim::Expression {
+        aim::Expression::String(aim::StringLiteral {
+            value: value.to_string(),
+            span: span(),
+        })
+    }
+
+    fn member(object: aim::Expression, property: &str) -> aim::Expression {
+        aim::Expression::StaticMember(aim::StaticMemberExpression {
+            object: Box::new(object),
+            property: property.to_string(),
+            optional: false,
+            span: span(),
+        })
+    }
+
+    fn call(callee: aim::Expression, arguments: Vec<aim::Expression>) -> aim::Statement {
+        aim::Statement::Expression(aim::ExpressionStatement {
+            expression: aim::Expression::Call(aim::CallExpression {
+                callee: Box::new(callee),
+                arguments: arguments
+                    .into_iter()
+                    .map(aim::Argument::Expression)
+                    .collect(),
+                optional: false,
+                span: span(),
+            }),
+            span: span(),
+        })
+    }
+
+    fn block(statements: Vec<aim::Statement>) -> aim::Block {
+        aim::Block {
+            directives: Vec::new(),
+            statements,
+            span: span(),
+        }
+    }
+
+    fn file_with(function: aim::FunctionDeclaration) -> aim::AimFile {
+        aim::AimFile {
+            directives: Vec::new(),
+            statements: vec![aim::Statement::Declaration(aim::Declaration::Function(
+                function,
+            ))],
+            components: Vec::new(),
+            comments: Vec::new(),
+        }
+    }
+
+    fn arrow(value: bool) -> aim::Expression {
+        aim::Expression::Arrow(aim::ArrowFunctionExpression {
+            params: Vec::new(),
+            return_type_facts: aim::TypeFacts::none(),
+            body: aim::ArrowBody::Expression(Box::new(aim::Expression::Boolean(
+                aim::BooleanLiteral {
+                    value,
+                    span: span(),
+                },
+            ))),
+            is_async: false,
+            span: span(),
+        })
+    }
+
+    /// A **hand-built** closure inside an object literal is filed by the same chain the parsed
+    /// nodes use: `record.rs` keys `tables.closures` by the AIM node's **address**, and
+    /// `mangle` names every closure it walks, so a synthesized arrow answers
+    /// `closure_method(node)` like any other.
+    ///
+    /// The stake: the literal's method arm (`literal.rs`) takes `closure_method` and refuses the
+    /// whole object when it answers `None` (`Err("closure-method")`), which degrades the body.
+    /// `method: true` is the flag that selects that arm, so it is what this test sets.
+    #[test]
+    fn a_hand_built_object_method_is_filed_by_node() {
+        let descriptor = aim::Expression::Object(aim::ObjectExpression {
+            properties: vec![aim::ObjectProperty {
+                kind: aim::PropertyKind::Init,
+                key: Some("get".to_string()),
+                computed: false,
+                value: Some(arrow(true)),
+                method: true,
+                shorthand: false,
+                span: span(),
+            }],
+            span: span(),
+        });
+        let define = call(
+            member(ident("Reflect"), "defineProperty"),
+            vec![
+                member(ident("BaseClass"), "prototype"),
+                string("isReusable_"),
+                descriptor,
+            ],
+        );
+        let function = aim::FunctionDeclaration {
+            name: "__ReusableV2_Inner_Decorator__".to_string(),
+            is_declare: false,
+            params: vec![aim::Parameter {
+                binding: aim::BindingPattern::Identifier("BaseClass".to_string()),
+                type_facts: aim::TypeFacts::none(),
+                default: None,
+                rest: false,
+                optional: false,
+                accessibility: None,
+                readonly: false,
+                is_override: false,
+                span: span(),
+            }],
+            return_type_facts: aim::TypeFacts::none(),
+            body: Some(block(vec![define])),
+            is_async: false,
+            is_generator: false,
+            decorators: Vec::new(),
+            directives: aim::DirectiveFlags::default(),
+            span: span(),
+        };
+        let file = file_with(function);
+        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
+        let report = lowering
+            .push(&file, RECORD)
+            .expect("the hand-built file must lower");
+        // A missing name would show up as this refusal, and the body would be a degraded one.
+        assert!(
+            !report.body_degraded.contains_key("closure-method"),
+            "the hand-built closure was not filed: {:?}",
+            report.body_degraded
+        );
+        assert!(
+            !report.body_degraded.contains_key("object-literal-method"),
+            "the literal's method arm refused: {:?}",
+            report.body_degraded
+        );
+        assert_eq!(
+            report.mangle_mismatch, 0,
+            "the mangle walk and the flatten walk must agree"
+        );
+    }
+}

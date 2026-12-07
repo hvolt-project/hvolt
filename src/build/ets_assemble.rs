@@ -1994,7 +1994,7 @@ pub fn assemble_packages(
                 &src,
                 &["Component", "ComponentV2", "Entry", "CustomDialog"],
             );
-            let (lowered, first_aim) = if is_component {
+            let (lowered, first_aim, is_direct) = if is_component {
                 any_page = true;
                 let page = rel.with_extension("").to_string_lossy().replace('\\', "/");
                 let opts = TranspileOptions {
@@ -2020,7 +2020,11 @@ pub fn assemble_packages(
                     // without a second lowering (`D11-6a`). `HVOLT_AIM_CURRENCY=ts` returns the
                     // text already (the rollback path), and then there are no nodes to carry.
                     match transpiled {
-                        crate::build::lower::ets_transpile::Transpiled::Aim { nodes, source } => {
+                        crate::build::lower::ets_transpile::Transpiled::Aim {
+                            nodes,
+                            source,
+                            direct,
+                        } => {
                             // D11-6b: the print's own text transforms come back with the text so
                             // the writer can translate the AIM's spans onto the staged text, and
                             // so a statement they touched is re-read from the rewritten text.
@@ -2029,11 +2033,11 @@ pub fn assemble_packages(
                                     &source, &nodes,
                                 );
                             check_lowered(rel, &src, &lowered);
-                            (lowered, Some((nodes, source, stages)))
+                            (lowered, Some((nodes, source, stages)), direct)
                         }
                         crate::build::lower::ets_transpile::Transpiled::Text(text) => {
                             check_lowered(rel, &src, &text);
-                            (text, None)
+                            (text, None, false)
                         }
                     }
                 }
@@ -2053,11 +2057,11 @@ pub fn assemble_packages(
                                     &source, &nodes,
                                 );
                             check_lowered(rel, &src, &lowered);
-                            (lowered, Some((nodes, source, stages)))
+                            (lowered, Some((nodes, source, stages)), false)
                         }
                         crate::build::lower::ets_plain::PlainFile::Text(text) => {
                             check_lowered(rel, &src, &text);
-                            (text, None)
+                            (text, None, false)
                         }
                     }
                 }
@@ -2390,14 +2394,25 @@ pub fn assemble_packages(
                     for edits in rewrite_stages.iter() {
                         stages.push(edits.clone());
                     }
-                    match patch_touched_statements(
-                        nodes,
-                        source.len(),
-                        &lowered,
-                        &content,
-                        &stages,
-                        print_count,
-                    ) {
+                    // R7C direct construction carries synthetic spans: the nodes are the final
+                    // statements, so the opened-coordinate text patch does not apply. The assembly
+                    // AIM passes below still carry the six rewrites onto the nodes.
+                    let patched = if is_direct {
+                        Some((nodes, None))
+                    } else {
+                        match patch_touched_statements(
+                            nodes,
+                            source.len(),
+                            &lowered,
+                            &content,
+                            &stages,
+                            print_count,
+                        ) {
+                            Some((aim, span_map)) => Some((aim, Some(span_map))),
+                            None => second().map(|aim| (aim, None)),
+                        }
+                    };
+                    match patched {
                         Some((mut aim, span_map)) => {
                             // The six rewrites the plan carries are applied to the nodes the
                             // writer will read, in pipeline order (imports, entry re-root,
@@ -2443,9 +2458,9 @@ pub fn assemble_packages(
                                     &content_of,
                                 );
                             }
-                            Some((aim, Some(span_map)))
+                            Some((aim, span_map))
                         }
-                        None => second().map(|aim| (aim, None)),
+                        None => None,
                     }
                 }
                 None => second().map(|aim| (aim, None)),
@@ -3814,7 +3829,7 @@ fn project_const_enums_from_aim(
                 continue;
             };
             let (nodes, text) = match transpiled {
-                crate::build::lower::ets_transpile::Transpiled::Aim { nodes, source } => {
+                crate::build::lower::ets_transpile::Transpiled::Aim { nodes, source, .. } => {
                     (nodes, source)
                 }
                 // The text currency (the rollback path) or a lowering refusal: the nodes are

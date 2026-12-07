@@ -14,9 +14,12 @@
 //! pass at a time, in the order `ADR-aim.md` §8 lays out.
 
 pub(super) mod build;
+pub(crate) mod frames;
 pub(crate) mod frontend;
 pub(super) mod lifecycle;
 pub(super) mod members;
+pub(crate) mod payload;
+pub(crate) mod span;
 
 #[cfg(test)]
 mod closure_set;
@@ -63,7 +66,7 @@ fn component_of(info: &crate::build::stage::utils::ComponentInfo, source: &str) 
             .collect(),
         methods: Vec::new(),
         lifecycle: lifecycle::lifecycle_of(info, protocol, source),
-        build: build::frame_of(info, source),
+        build: build::build_body(info, source),
         span: span_at(
             anchor(source, info.declaration_offset, &info.name),
             info.name.len(),

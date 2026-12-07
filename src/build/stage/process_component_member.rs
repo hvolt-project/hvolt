@@ -20,6 +20,12 @@
 use crate::build::stage::pre_define;
 use crate::build::stage::utils::{ComponentInfo, FieldInfo};
 
+use crate::aim::node as aim;
+use crate::build::stage::process_component_class::{
+    aim_block, aim_call, aim_expr, aim_ident, aim_member, aim_span, aim_string, aim_this,
+    Expressions,
+};
+
 /// `INNER_COMPONENT_MEMBER_DECORATORS` (`pre_define.js`), spelled the way the reference names a
 /// decorator: the text as written with a trailing `(…)` removed.
 const INNER_MEMBER_DECORATORS: &[&str] = &[
@@ -728,6 +734,475 @@ pub(crate) fn v1_backstore_type(decorator: &str, simple: bool) -> &'static str {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The member shapes, as AIM nodes (R7C member batch / task-295, ruled A).
+//
+// `emit_v1_field_declaration` / `emit_controller_set` spell a member's declaration, its accessors
+// and the `@CustomDialog` controller setter as text; the builders below state the same facts as
+// nodes. Until R7C-4 switches the expansion to `AimFile` they have no production caller and are
+// held to the emitters by the in-situ gate `member_equivalence` (whole expanded file, parsed text
+// arm, in-place replacement, product writer, `debug = false`). The debt is registered in
+// `ROWAN-R7-MEMBER.md` (`AGENTS.md` §5.1).
+//
+// What a member's text carries and this construction does not is the comment layout: a leading
+// block, the next member's block inside a type argument or a call's argument list, and the
+// indentation of both. Comments are trivia, not runtime-critical bytes (the gate compares with
+// `debug = false`), and AIM keeps them on the file's comment list rather than on a declaration.
+// ---------------------------------------------------------------------------
+
+/// The declared type position as the three AIM facts one declaration carries: the descriptor, the
+/// `FieldType` code and the `AddFieldType` operand sequence, all projected from the same bytes the
+/// emitter writes (S9-0, `aim::types`).
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn aim_type_position(
+    text: Option<&str>,
+) -> (aim::TypeFacts, aim::FieldType, Vec<aim::FieldTypeMember>) {
+    match text {
+        Some(text) => (
+            aim::TypeFacts {
+                descriptor: Some(crate::aim::types::descriptor_from_text(text)),
+                references: qualified_type_roots(text),
+            },
+            crate::aim::types::field_type_from_text(text),
+            crate::aim::types::field_type_members_from_text(text),
+        ),
+        None => (aim::TypeFacts::none(), aim::FieldType::none(), Vec::new()),
+    }
+}
+
+/// The dotted type-reference roots of one type spelling, in source order, first occurrence kept.
+///
+/// The typed tree answers this with `Ty::qualified_roots` (`syntax/ast/ty.rs:260`): the binder
+/// takes a lexical reference on a `nested_type_identifier` (a dotted chain) and on a `typeof`
+/// chain, never on a bare identifier. From the spelling the same set is every identifier that a
+/// `.` follows within its chain; a generic argument's own type is part of the same spelling, and
+/// its chains are found the same way.
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn qualified_type_roots(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let ident_start = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$';
+    let ident_byte = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    let mut roots: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if !ident_start(bytes[index]) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && ident_byte(bytes[index]) {
+            index += 1;
+        }
+        let root = &text[start..index];
+        let mut cursor = index;
+        let mut dotted = false;
+        loop {
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if bytes.get(cursor) != Some(&b'.') {
+                break;
+            }
+            let mut next = cursor + 1;
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if !bytes.get(next).copied().is_some_and(ident_start) {
+                break;
+            }
+            dotted = true;
+            cursor = next;
+            while cursor < bytes.len() && ident_byte(bytes[cursor]) {
+                cursor += 1;
+            }
+        }
+        if dotted && !roots.iter().any(|seen| seen == root) {
+            roots.push(root.to_string());
+        }
+        index = index.max(cursor);
+    }
+    roots
+}
+
+/// The accessibility a declaration carries, as AIM's flag: the written word, or nothing when the
+/// source wrote none.
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn aim_accessibility(text: Option<&str>) -> Option<aim::Accessibility> {
+    match text {
+        Some("public") => Some(aim::Accessibility::Public),
+        Some("protected") => Some(aim::Accessibility::Protected),
+        Some("private") => Some(aim::Accessibility::Private),
+        _ => None,
+    }
+}
+
+/// `accessibility_prefix`: the written modifier; a member written without one is `private`,
+/// except a `readonly` member, which is declared with no accessibility keyword at all.
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn backstore_accessibility(f: &FieldInfo) -> Option<aim::Accessibility> {
+    match f.accessibility.as_deref() {
+        written @ Some(_) => aim_accessibility(written),
+        None if f.is_readonly => None,
+        None => Some(aim::Accessibility::Private),
+    }
+}
+
+/// One declaration, as the nodes a class body takes.
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn aim_property(
+    key: &str,
+    type_text: Option<&str>,
+    accessibility: Option<aim::Accessibility>,
+    readonly: bool,
+    optional: bool,
+    init: Option<aim::Expression>,
+    is_static: bool,
+    decorators: Vec<aim::Decorator>,
+) -> aim::ClassElement {
+    let (type_facts, field_type, field_type_members) = aim_type_position(type_text);
+    aim::ClassElement::Property(aim::PropertyDefinition {
+        key: key.to_string(),
+        computed: false,
+        type_facts,
+        field_type,
+        field_type_members,
+        init,
+        is_static,
+        readonly,
+        accessibility,
+        optional,
+        definite: false,
+        is_abstract: false,
+        decorators,
+        span: aim_span(),
+    })
+}
+
+/// A parameter as a written one: the name, its type position and no other modifier.
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn aim_parameter(name: &str, type_text: Option<&str>) -> aim::Parameter {
+    let (type_facts, _, _) = aim_type_position(type_text);
+    aim::Parameter {
+        binding: aim::BindingPattern::Identifier(name.to_string()),
+        type_facts,
+        default: None,
+        rest: false,
+        optional: false,
+        accessibility: None,
+        readonly: false,
+        is_override: false,
+        span: aim_span(),
+    }
+}
+
+/// `get <name>() { return this.__<name>.get(); }`.
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn aim_get_accessor(name: &str) -> aim::ClassElement {
+    let read = aim_call(
+        aim_member(aim_member(aim_this(), &format!("__{name}")), "get"),
+        Vec::new(),
+    );
+    aim::ClassElement::Method(aim::MethodDefinition {
+        kind: aim::MethodKind::Get,
+        key: name.to_string(),
+        computed: false,
+        params: Vec::new(),
+        return_type_facts: aim::TypeFacts::none(),
+        body: Some(aim_block(vec![aim::Statement::Return(
+            aim::ReturnStatement {
+                argument: Some(read),
+                span: aim_span(),
+            },
+        )])),
+        is_static: false,
+        is_abstract: false,
+        is_async: false,
+        is_generator: false,
+        accessibility: None,
+        decorators: Vec::new(),
+        span: aim_span(),
+    })
+}
+
+/// `set <name>(newValue: <T>) { this.__<name>.set(newValue); }`. The parameter type is the
+/// member's declared type (the emitter writes `Object` when the member declares none).
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn aim_set_accessor(name: &str, type_text: &str) -> aim::ClassElement {
+    let write = aim_call(
+        aim_member(aim_member(aim_this(), &format!("__{name}")), "set"),
+        vec![aim_ident("newValue")],
+    );
+    aim::ClassElement::Method(aim::MethodDefinition {
+        kind: aim::MethodKind::Set,
+        key: name.to_string(),
+        computed: false,
+        params: vec![aim_parameter("newValue", Some(type_text))],
+        return_type_facts: aim::TypeFacts::none(),
+        body: Some(aim_block(vec![aim_expr(write)])),
+        is_static: false,
+        is_abstract: false,
+        is_async: false,
+        is_generator: false,
+        accessibility: None,
+        decorators: Vec::new(),
+        span: aim_span(),
+    })
+}
+
+/// One written decorator (`@Provide('k')`, `@Deco.State('k')`) as AIM.
+///
+/// The name is the callee's source spelling (`@ns.Dec(…)` keeps `ns.Dec`), the arguments are the
+/// written expressions, and `is_call` records whether the parentheses were written. An argument
+/// the caller cannot answer refuses the decorator — and with it the member — rather than
+/// building a node with a half-list.
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn aim_decorator(text: &str, expressions: Expressions<'_>) -> Option<aim::Decorator> {
+    let text = text.trim();
+    let spelling = text.strip_prefix('@')?.trim();
+    let open = spelling.find('(');
+    let (name, arguments, is_call) = match open {
+        Some(open) if spelling.ends_with(')') => {
+            let name = spelling[..open].trim();
+            let inner = &spelling[open + 1..spelling.len() - 1];
+            let mut arguments: Vec<aim::Expression> = Vec::new();
+            for argument in split_arguments(inner) {
+                arguments.push(expressions(argument)?);
+            }
+            (name, arguments, true)
+        }
+        Some(_) => return None,
+        None => (spelling, Vec::new(), false),
+    };
+    if name.is_empty() {
+        return None;
+    }
+    Some(aim::Decorator {
+        name: name.to_string(),
+        arguments,
+        is_call,
+        span: aim_span(),
+    })
+}
+
+/// The top-level comma-separated argument texts of one written argument list.
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn split_arguments(inner: &str) -> Vec<&str> {
+    let tokens: Vec<crate::build::lex::Token<'_>> = crate::build::lex::tokenize(inner)
+        .into_iter()
+        .filter(|token| token.kind != crate::build::lex::Kind::Comment)
+        .collect();
+    let mut pieces: Vec<&str> = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for token in &tokens {
+        match token.text {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth -= 1,
+            "," if depth == 0 => {
+                pieces.push(inner[start..token.start].trim());
+                start = token.end;
+            }
+            _ => {}
+        }
+    }
+    let rest = inner[start..].trim();
+    if !rest.is_empty() || !pieces.is_empty() {
+        pieces.push(rest);
+    } else {
+        pieces.clear();
+    }
+    pieces.retain(|piece| !piece.is_empty());
+    pieces
+}
+
+/// Every decorator the source wrote on the member, in source order.
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+fn aim_decorators(f: &FieldInfo, expressions: Expressions<'_>) -> Option<Vec<aim::Decorator>> {
+    let mut decorators: Vec<aim::Decorator> = Vec::with_capacity(f.decorator_texts.len());
+    for text in &f.decorator_texts {
+        decorators.push(aim_decorator(text, expressions)?);
+    }
+    Some(decorators)
+}
+
+/// `createPropertyDeclaration` + `createGetAccessor` / `createSetAccessor` for one V1 field, as
+/// the class body's AIM nodes in the order the emitter writes them.
+///
+/// Every arm is one branch of [`emit_v1_field_declaration`]: the kept source member for a custom
+/// decorator (twice: the synthesized `__<name>` plus the written member), the written declaration
+/// for a `static` member, the bare `__<name>` for a `@BuilderParam`, the plain declaration, and
+/// the backstore + get/set pair. `None` refuses the member when an initializer or a decorator
+/// argument is outside what the caller can answer — a member is never built half-way.
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+pub(crate) fn field_elements_aim(
+    f: &FieldInfo,
+    facts: &crate::build::stage::process_component_class::FileFacts,
+    expressions: Expressions<'_>,
+) -> Option<Vec<aim::ClassElement>> {
+    let name = &f.name;
+    let optional = f.is_optional;
+    if custom_decorator_member(f) {
+        // The synthesized declaration keeps only the modifiers the source wrote (V1's `private`
+        // default applies to the backstore branch only); the written member follows it with its
+        // own decorator run, accessibility, `readonly`, `?`, type and initializer.
+        let mut out = vec![aim_property(
+            &format!("__{name}"),
+            None,
+            backstore_accessibility(f),
+            f.is_readonly,
+            optional,
+            None,
+            false,
+            Vec::new(),
+        )];
+        let init = match f.initial.as_deref() {
+            Some(initial) => Some(expressions(initial)?),
+            None => None,
+        };
+        out.push(aim_property(
+            name,
+            f.type_text.as_deref(),
+            aim_accessibility(f.accessibility.as_deref()),
+            f.is_readonly,
+            optional,
+            init,
+            false,
+            aim_decorators(f, expressions)?,
+        ));
+        return Some(out);
+    }
+    if f.is_static {
+        // `isStaticProperty`: the declaration is pushed through as written, initializer included.
+        let init = expressions(f.initial.as_deref().unwrap_or("undefined"))?;
+        return Some(vec![aim_property(
+            name,
+            f.type_text.as_deref(),
+            aim_accessibility(f.accessibility.as_deref()),
+            f.is_readonly,
+            optional,
+            Some(init),
+            true,
+            Vec::new(),
+        )]);
+    }
+    if f.has("BuilderParam") {
+        // A builder parameter is declared as a bare `__<name>` member with no type and no
+        // initializer; the emitter always writes `private`.
+        return Some(vec![aim_property(
+            &format!("__{name}"),
+            None,
+            Some(aim::Accessibility::Private),
+            false,
+            optional,
+            None,
+            false,
+            Vec::new(),
+        )]);
+    }
+    let Some(decorator) = f.decorator() else {
+        // An ordinary field is declared without an initializer; the constructor sets it.
+        return Some(vec![aim_property(
+            name,
+            f.type_text.as_deref(),
+            backstore_accessibility(f),
+            f.is_readonly,
+            optional,
+            None,
+            false,
+            Vec::new(),
+        )]);
+    };
+    // The backstore: the class `v1_backstore_type` names, parameterised by the member's declared
+    // type (`Object` when the member writes none — the same fallback the emitter uses).
+    let declared_type = f.type_text.as_deref().unwrap_or("Object");
+    let simple = crate::build::stage::process_component_class::is_simple_type_text(
+        f.type_text.as_deref(),
+        facts,
+    );
+    let class = v1_backstore_type(decorator, simple);
+    let backstore_type = format!("{class}<{declared_type}>");
+    // `@LocalStorage*` keeps the factory call and its seed on the declaration itself.
+    let init = if matches!(decorator, "LocalStorageLink" | "LocalStorageProp") {
+        match &f.key_value {
+            Some(key) => {
+                let maker = if decorator == "LocalStorageProp" {
+                    "createLocalStorageProp"
+                } else {
+                    "createLocalStorageLink"
+                };
+                let seed = match f.initial.as_deref() {
+                    Some(initial) => expressions(initial)?,
+                    None => aim_ident("undefined"),
+                };
+                Some(aim_call(
+                    aim_member(aim_this(), maker),
+                    vec![aim_string(key), seed, aim_string(name)],
+                ))
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let mut out = vec![aim_property(
+        &format!("__{name}"),
+        Some(&backstore_type),
+        backstore_accessibility(f),
+        f.is_readonly,
+        optional,
+        init,
+        false,
+        Vec::new(),
+    )];
+    out.push(aim_get_accessor(name));
+    // `immutableDecorators` get no setter.
+    if !f.is_immutable() {
+        out.push(aim_set_accessor(name, declared_type));
+    }
+    Some(out)
+}
+
+/// `createControllerSet` (`process_component_member.js:184`): the setter a `@CustomDialog` is
+/// driven through, as AIM.
+///
+/// The reference keys on two things and nothing else: the enclosing struct is in
+/// `componentCollection.customDialogs`, and the field's declared type is
+/// `CustomDialogController`. A custom-decorator field gets no setter (the regular-property branch
+/// is the only caller), and an ordinary `<name> = controller` member is not a controller field.
+#[allow(dead_code)] // ⑦-U 过渡：R7C-4 接生产前只由 in-situ 等价门禁调用（ROWAN-R7C.md 登记）
+pub(crate) fn controller_set_aim(
+    comp: &ComponentInfo,
+    field: &FieldInfo,
+) -> Option<aim::MethodDefinition> {
+    if !comp.is_dialog || !is_controller_field(field) || custom_decorator_member(field) {
+        return None;
+    }
+    let assign = aim_expr(aim::Expression::Assignment(aim::AssignmentExpression {
+        left: aim::AssignmentTarget::Expression(Box::new(aim_member(aim_this(), &field.name))),
+        operator: "=".to_string(),
+        right: Box::new(aim_ident(pre_define::SET_CONTROLLER_CTR)),
+        span: aim_span(),
+    }));
+    Some(aim::MethodDefinition {
+        kind: aim::MethodKind::Method,
+        key: pre_define::SET_CONTROLLER_METHOD.to_string(),
+        computed: false,
+        params: vec![aim_parameter(
+            pre_define::SET_CONTROLLER_CTR,
+            Some(pre_define::SET_CONTROLLER_CTR_TYPE),
+        )],
+        return_type_facts: aim::TypeFacts::none(),
+        body: Some(aim_block(vec![assign])),
+        is_static: false,
+        is_abstract: false,
+        is_async: false,
+        is_generator: false,
+        accessibility: None,
+        decorators: Vec::new(),
+        span: aim_span(),
+    })
+}
 // ---- member-level diagnostics ------------------------------------------------
 // 成员级校验的两条判据。参考侧都写在流水里，`hvolt` 只保留「判什么 / 报什么」，
 // 由 `ets_checker` 的 `Checker::push` 接到诊断流上（本模块负责发射文本，不持有文件位置）。
@@ -1511,3 +1986,308 @@ pub(crate) mod member_rules {
         }
     }
 } // mod member_rules
+
+#[cfg(test)]
+mod member_equivalence {
+    //! In-situ gate (ruled A): the member shapes this module emits are rebuilt by the direct
+    //! constructors **in place of the parsed members inside the whole expanded file**, and both
+    //! files go through the product writer (`ProgramLowering` + `write_program`, `debug = false`),
+    //! so what is compared is the runtime-critical bytes and nothing else.
+    //!
+    //! In place of the parsed member means: the parsed expansion is the text arm, the rebuilt
+    //! copy is the direct arm, and *only* the members this module's emitters produce are
+    //! replaced — the constructor (its field assignments), `setInitiallyProvidedValue`,
+    //! `updateStateVars` (their bodies are `emit_v1_field_init` / `emit_v1_initial_params` /
+    //! `emit_v1_update_state_vars`), each field's declaration and accessors, and the
+    //! `@CustomDialog` controller setter. Everything else stays as parsed.
+
+    use super::*;
+    use crate::aim::backend::abc::lower::ProgramLowering;
+    use crate::aim::backend::abc::writer::write_program;
+    use crate::build::stage::process_component_class::{
+        constructor_aim, file_facts, initial_params_aim, update_state_vars_aim,
+    };
+
+    const RECORD: &str = "entry/src/main/ets/pages/Index";
+
+    fn abc_of(file: &aim::AimFile) -> Vec<u8> {
+        let mut lowering = ProgramLowering::new();
+        lowering.push(file, RECORD).expect("the AIM must lower");
+        write_program(&lowering.finish().program).expect("the program must write")
+    }
+
+    fn options() -> crate::build::lower::ets_transpile::TranspileOptions<'static> {
+        crate::build::lower::ets_transpile::TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        }
+    }
+
+    /// The user's own expression text as AIM: a fragment parse of the source the field wrote,
+    /// never of the generated text.
+    fn user_expression(text: &str) -> Option<aim::Expression> {
+        let source = format!("const __v = ({text});");
+        let file = crate::build::lower::staged_text::lower(&source)?;
+        let aim::Statement::Declaration(aim::Declaration::Variable(variable)) =
+            file.statements.into_iter().next()?
+        else {
+            return None;
+        };
+        variable.declarations.into_iter().next()?.init
+    }
+
+    /// The identity a class member answers to: its key and the variant (methods also their kind,
+    /// so a field's `get x` / `set x` never collide with a method named `x`).
+    fn member_tag(member: &aim::ClassElement) -> Option<(String, &'static str)> {
+        match member {
+            aim::ClassElement::Property(property) => Some((property.key.clone(), "property")),
+            aim::ClassElement::Method(method) => {
+                let kind = match method.kind {
+                    aim::MethodKind::Constructor => "constructor",
+                    aim::MethodKind::Get => "get",
+                    aim::MethodKind::Set => "set",
+                    aim::MethodKind::Method => "method",
+                };
+                Some((method.key.clone(), kind))
+            }
+            _ => None,
+        }
+    }
+
+    /// The class a component's name answers to (bare, or behind `export`).
+    fn class_of<'a>(
+        statements: &'a mut [aim::Statement],
+        name: &str,
+    ) -> Option<&'a mut aim::ClassDeclaration> {
+        let index = statements.iter().position(|statement| match statement {
+            aim::Statement::Declaration(aim::Declaration::Class(class)) => class.name == name,
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
+                matches!(
+                    export.declaration.as_deref(),
+                    Some(aim::Declaration::Class(class)) if class.name == name
+                )
+            }
+            _ => false,
+        })?;
+        match &mut statements[index] {
+            aim::Statement::Declaration(aim::Declaration::Class(class)) => Some(class),
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
+                match export.declaration.as_deref_mut() {
+                    Some(aim::Declaration::Class(class)) => Some(class),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// One class's member replacements: the parsed members the direct constructors answer to.
+    fn class_replacements(
+        comp: &ComponentInfo,
+        local: &crate::build::stage::process_component_class::FileFacts,
+        expressions: Expressions<'_>,
+        counts: &mut Counts,
+    ) -> Option<std::collections::HashMap<(String, &'static str), aim::ClassElement>> {
+        let mut replacements: std::collections::HashMap<(String, &'static str), aim::ClassElement> =
+            std::collections::HashMap::new();
+        for field in &comp.fields {
+            if custom_decorator_member(field) {
+                counts.custom += 1;
+            }
+            let elements = field_elements_aim(field, local, expressions)?;
+            for element in elements {
+                match member_tag(&element) {
+                    Some((key, kind)) => {
+                        match kind {
+                            "property" => counts.declarations += 1,
+                            _ => counts.accessors += 1,
+                        }
+                        replacements.insert((key, kind), element);
+                    }
+                    None => return None,
+                }
+            }
+            counts.fields += 1;
+            if let Some(setter) = controller_set_aim(comp, field) {
+                counts.setters += 1;
+                let element = aim::ClassElement::Method(setter);
+                replacements.insert(member_tag(&element)?, element);
+            }
+        }
+        let lifecycle = [
+            aim::ClassElement::Method(constructor_aim(comp, local, expressions)),
+            aim::ClassElement::Method(initial_params_aim(comp, expressions)),
+            aim::ClassElement::Method(update_state_vars_aim(comp)),
+        ];
+        for element in lifecycle {
+            counts.lifecycle += 1;
+            replacements.insert(member_tag(&element)?, element);
+        }
+        Some(replacements)
+    }
+
+    #[derive(Default)]
+    struct Counts {
+        fixtures: usize,
+        components: usize,
+        fields: usize,
+        declarations: usize,
+        accessors: usize,
+        setters: usize,
+        lifecycle: usize,
+        custom: usize,
+        skipped: usize,
+    }
+
+    #[test]
+    fn the_member_shapes_match_the_emitter_in_situ() {
+        let mut counts = Counts::default();
+        let mut compared = 0usize;
+        let mut refused: Vec<String> = Vec::new();
+        let mut mismatched: Vec<String> = Vec::new();
+        let mut entries = std::fs::read_dir("fixtures")
+            .expect("the fixtures directory")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for dir in entries {
+            let Ok(source) = std::fs::read_to_string(dir.join("input.ets")) else {
+                continue;
+            };
+            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
+            else {
+                continue;
+            };
+            if file.components.is_empty() {
+                continue;
+            }
+            let Ok(text) =
+                crate::build::lower::ets_component::expand_component_file(&source, &options())
+            else {
+                counts.skipped += 1;
+                continue;
+            };
+            let Some(arm) = crate::build::lower::staged_text::lower(&text) else {
+                counts.skipped += 1;
+                continue;
+            };
+            let local = file_facts(&source);
+            let expressions = |value: &str| user_expression(value);
+            let mut rebuilt = arm.clone();
+            let mut refused_here = false;
+            for comp in &file.components {
+                let protocol = crate::build::stage::utils::protocol_for(
+                    comp,
+                    crate::build::stage::utils::V1_PROTOCOL,
+                );
+                if protocol.v2 || comp.name.is_empty() {
+                    continue;
+                }
+                let Some(replacements) =
+                    class_replacements(comp, &local, &expressions, &mut counts)
+                else {
+                    refused_here = true;
+                    refused.push(format!("{}: {} (member)", dir.display(), comp.name));
+                    continue;
+                };
+                let Some(class) = class_of(&mut rebuilt.statements, &comp.name) else {
+                    refused_here = true;
+                    refused.push(format!("{}: {} (no class)", dir.display(), comp.name));
+                    continue;
+                };
+                let mut replaced = 0usize;
+                let mut replacements = replacements;
+                for member in class.members.iter_mut() {
+                    let Some(tag) = member_tag(member) else {
+                        continue;
+                    };
+                    if let Some(replacement) = replacements.remove(&tag) {
+                        *member = replacement;
+                        replaced += 1;
+                    }
+                }
+                if replaced == 0 {
+                    refused_here = true;
+                    refused.push(format!("{}: {} (no member)", dir.display(), comp.name));
+                    continue;
+                }
+                counts.components += 1;
+            }
+            counts.fixtures += 1;
+            if refused_here {
+                continue;
+            }
+            compared += 1;
+            if abc_of(&arm) != abc_of(&rebuilt) {
+                mismatched.push(dir.display().to_string());
+            }
+        }
+        println!(
+            "AIM-MEMBER fixtures={} components={} compared={} skipped={} fields={} declarations={} accessors={} setters={} lifecycle={} custom={} refused={refused:?} mismatched={mismatched:?}",
+            counts.fixtures,
+            counts.components,
+            compared,
+            counts.skipped,
+            counts.fields,
+            counts.declarations,
+            counts.accessors,
+            counts.setters,
+            counts.lifecycle,
+            counts.custom,
+        );
+        assert!(
+            mismatched.is_empty(),
+            "{} mismatched: {mismatched:?}",
+            mismatched.len()
+        );
+        assert!(refused.is_empty(), "{} refused: {refused:?}", refused.len());
+        assert!(compared >= 500, "only {compared} component files compared");
+        assert!(counts.fields > 0 && counts.declarations > 0 && counts.accessors > 0);
+    }
+
+    /// The branches the corpus may not carry, held to the emitter on their own text: the
+    /// declaration, both accessors and the controller setter come out byte-identical.
+    #[test]
+    fn the_uncommon_member_shapes_match_the_emitter() {
+        let local = file_facts("class A {}\n");
+        let expressions = |value: &str| user_expression(value);
+        let source = "@CustomDialog\n@Component\nstruct D {\n  @State count: number = 0;\n  @BuilderParam extra?: () => void;\n  static total: number = 1;\n  readonly plain: string = 'p';\n  ctrl: CustomDialogController;\n}\n";
+        let mut file = crate::build::lower::ets_component::read_component_file(source, &[])
+            .expect("the source must read");
+        let comp = file.components.remove(0);
+        assert!(comp.is_dialog);
+        let mut text = String::new();
+        crate::build::stage::process_component_class::emit_class(
+            &mut text,
+            &comp,
+            crate::build::stage::utils::V1_PROTOCOL,
+            &local,
+        )
+        .expect("the class must emit");
+        let parsed = crate::build::lower::staged_text::lower(&text).expect("emitter text lowers");
+        let mut rebuilt = parsed.clone();
+        let class = class_of(&mut rebuilt.statements, &comp.name).expect("the class");
+        let mut replacements = std::collections::HashMap::new();
+        let mut counts = Counts::default();
+        replacements.extend(
+            class_replacements(&comp, &local, &expressions, &mut counts).expect("no refusal"),
+        );
+        let mut replaced = 0usize;
+        for member in class.members.iter_mut() {
+            let Some(tag) = member_tag(member) else {
+                continue;
+            };
+            if let Some(replacement) = replacements.remove(&tag) {
+                *member = replacement;
+                replaced += 1;
+            }
+        }
+        assert!(replaced >= 8, "only {replaced} members replaced");
+        assert_eq!(abc_of(&parsed), abc_of(&rebuilt));
+        assert_eq!(counts.setters, 1, "the dialog declares a controller setter");
+        assert_eq!(counts.custom, 0);
+    }
+}

@@ -29,8 +29,10 @@
 //!    reverse mapping as well.
 //! 3. **A statement that declares types only goes.** JavaScript has no `import type` and no
 //!    `interface`/`type` declaration, so the emit elides them (`Eraser::elide_import`,
-//!    `declaration_is_erasable`). AIM carries both: `ImportDeclaration::is_type_only` and the
-//!    raw-source `Statement::PendingDeclaration`. Leaving them in is not harmless — the staged
+//!    `declaration_is_erasable`). AIM carries all three: `ImportDeclaration::is_type_only` and
+//!    the two declaration nodes (`Declaration::Interface` / `Declaration::TypeAlias`; a `struct`
+//!    the ETS front end has not modelled yet still travels as `Statement::PendingDeclaration`).
+//!    Leaving them in is not harmless — the staged
 //!    text is what the back end lowers, and a leftover `export type` moves the abc (`probe`: +12
 //!    bytes, `D11-4-JS-HALF.md` §1.3). Annotation *syntax* is not part of this arm: it has no AIM
 //!    node (S9), so there is nothing to erase, and the staged text keeps it (see the module's
@@ -346,6 +348,26 @@ fn collect_edits(statements: &[Statement], source: &str, edits: &mut Vec<(usize,
                 );
                 edits.push((start, end, String::new()));
             }
+            // `interface I { … }` / `type A = B`: JavaScript has neither, so the emit elides the
+            // declaration whole. AIM models them as real nodes now
+            // (`Declaration::Interface` / `Declaration::TypeAlias`), which is why the arm reads
+            // the node's own range instead of a text carrier.
+            Statement::Declaration(Declaration::Interface(declaration)) => {
+                let (start, end) = erase_statement(
+                    source,
+                    declaration.span.start as usize,
+                    declaration.span.end as usize,
+                );
+                edits.push((start, end, String::new()));
+            }
+            Statement::Declaration(Declaration::TypeAlias(declaration)) => {
+                let (start, end) = erase_statement(
+                    source,
+                    declaration.span.start as usize,
+                    declaration.span.end as usize,
+                );
+                edits.push((start, end, String::new()));
+            }
             Statement::Declaration(Declaration::Enum(declaration)) => {
                 edits.push(declaration_edit(source, declaration, declaration.span));
             }
@@ -363,6 +385,16 @@ fn collect_edits(statements: &[Statement], source: &str, edits: &mut Vec<(usize,
                     }
                     Some(Declaration::Enum(declaration)) => {
                         edits.push(declaration_edit(source, declaration, declaration.span));
+                    }
+                    // `export interface I {}` / `export type A = B`: the wrapper is part of the
+                    // erased statement, so the range is the export's own.
+                    Some(Declaration::Interface(_) | Declaration::TypeAlias(_)) => {
+                        let (start, end) = erase_statement(
+                            source,
+                            export.span.start as usize,
+                            export.span.end as usize,
+                        );
+                        edits.push((start, end, String::new()));
                     }
                     _ => {}
                 }
@@ -752,7 +784,12 @@ fn settled_statement(statement: &Statement) -> Settled<'_> {
         {
             Settled::Dropped
         }
-        // `interface` / `type`: AIM's raw-source carrier, and no JavaScript statement either.
+        // `interface` / `type`: not a JavaScript statement, so the emit elides them whole.
+        Statement::Declaration(Declaration::Interface(_) | Declaration::TypeAlias(_)) => {
+            Settled::Dropped
+        }
+        // The transitional carrier for a statement AIM has no node for: also not a JavaScript
+        // statement the emit keeps.
         #[expect(deprecated)]
         Statement::PendingDeclaration(_) => Settled::Dropped,
         Statement::Declaration(Declaration::Enum(declaration)) => {
@@ -769,6 +806,8 @@ fn settled_statement(statement: &Statement) -> Settled<'_> {
             match export.declaration.as_deref() {
                 Some(Declaration::Enum(declaration)) if declaration.is_const => Settled::Dropped,
                 Some(Declaration::Enum(declaration)) => Settled::Exported(declaration),
+                // The erased declaration would leave `export` with nothing to export.
+                Some(Declaration::Interface(_) | Declaration::TypeAlias(_)) => Settled::Dropped,
                 _ => Settled::Keep,
             }
         }

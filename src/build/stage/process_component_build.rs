@@ -49,6 +49,16 @@ use crate::build::stage::utils::{
 
 use crate::build::ets::{Builder, ExtendFn, StyleFn};
 
+#[allow(dead_code)]
+// 过渡期豁免（用户裁定 A，R7C 债务）：直构只由等价门禁调用，R7C 接生产 + 删旧 emitter 后必须删除本 allow 与旧 emitter。
+pub(crate) mod aim_build;
+
+/// R7C: the class builder reads the direct `initialRender` body here.
+pub(crate) use aim_build::initial_render_body;
+
+/// R7C: the class builder reads the direct `@Builder` / `@LocalBuilder` method body here.
+pub(crate) use aim_build::builder_method_body;
+
 thread_local! {
     /// Whether the body being emitted belongs to a `@LocalBuilder`.
     ///
@@ -84,6 +94,12 @@ pub(crate) fn set_project_bundle(bundle: &str) {
 
 fn project_bundle() -> Option<String> {
     PROJECT_BUNDLE.with(|slot| slot.borrow().clone())
+}
+
+/// The project's bundle name, for a reader that builds a node the text emitter spells with it
+/// (`XComponent.create`'s module argument).
+pub(crate) fn published_project_bundle() -> Option<String> {
+    project_bundle()
 }
 
 thread_local! {
@@ -2668,16 +2684,27 @@ fn double_dollar_property(component: &str, property: &str) -> bool {
 /// `HdsNavDestination` does not. Any other component takes no such argument
 /// (`CREATE_ROUTER_COMPONENT_COLLECT`).
 fn navigation_route(name: &str, caller_owns_stack: bool) -> String {
-    if !pre_define::in_create_router_component_collect(name) {
-        return String::new();
-    }
-    let Some(source) = crate::build::ets_compile::source_page() else {
+    let Some((module_name, page_path, _)) = navigation_route_parts(name, caller_owns_stack) else {
         return String::new();
     };
+    route_object(name, &page_path, &module_name, caller_owns_stack)
+}
+
+/// The route coordinate's parts: `moduleName`, `pagePath` and the optional
+/// `isUserCreateStack` flag. `None` when the component takes no coordinate. Split from
+/// [`navigation_route`] so a node construction can build the object the text form spells.
+pub(super) fn navigation_route_parts(
+    name: &str,
+    caller_owns_stack: bool,
+) -> Option<(String, String, Option<bool>)> {
+    if !pre_define::in_create_router_component_collect(name) {
+        return None;
+    }
+    let source = crate::build::ets_compile::source_page()?;
     let page_path = source.strip_suffix(".ets").unwrap_or(&source);
     let page_module = page_path.split('/').next().unwrap_or("");
     if page_module.is_empty() {
-        return String::new();
+        return None;
     }
     // `moduleName` is `projectConfig.moduleName`: the module this CompileArkTS task assembles,
     // not the module that owns the source file (measured on clashbox, whose `xb_components`
@@ -2691,7 +2718,14 @@ fn navigation_route(name: &str, caller_owns_stack: bool) -> String {
     // produced `differing` 123 → 123 with token 4,654 → 4,664 (worse), and the flag was
     // withdrawn from this path. It stays in the transpile context for a build that does compile
     // a HAR on its own.
-    route_object(name, page_path, module, caller_owns_stack)
+    let is_user_create_stack = (name == pre_define::COMPONENT_NAVIGATION
+        || pre_define::equal_to_hidden_nav(name))
+    .then_some(caller_owns_stack);
+    Some((
+        module.to_string(),
+        page_path.to_string(),
+        is_user_create_stack,
+    ))
 }
 
 /// The route argument itself, with the two module names kept apart.
@@ -4381,7 +4415,7 @@ fn property_chain<'a>(
 /// This stands in for the type checker `isRegularAttrNode` asks. Set once per struct while its
 /// body is rendered; a component emitted without one classifies as if every name were external.
 #[derive(Default)]
-struct ClassifyCtx {
+pub(crate) struct ClassifyCtx {
     enums: std::collections::BTreeSet<String>,
     classes: std::collections::BTreeSet<String>,
     namespaces: std::collections::BTreeSet<String>,
@@ -4403,7 +4437,7 @@ enum DeclKind {
 }
 
 impl ClassifyCtx {
-    fn of(comp: &ComponentInfo, local: &FileFacts) -> Self {
+    pub(crate) fn of(comp: &ComponentInfo, local: &FileFacts) -> Self {
         Self {
             enums: local.enums.clone(),
             classes: local.classes.clone(),
@@ -4459,10 +4493,10 @@ thread_local! {
 }
 
 /// Installs a classification context for one struct; dropping restores the previous one.
-struct ClassifyScope(Option<std::rc::Rc<ClassifyCtx>>);
+pub(crate) struct ClassifyScope(Option<std::rc::Rc<ClassifyCtx>>);
 
 impl ClassifyScope {
-    fn enter(ctx: ClassifyCtx) -> Self {
+    pub(crate) fn enter(ctx: ClassifyCtx) -> Self {
         Self(CLASSIFY.with(|slot| slot.replace(Some(std::rc::Rc::new(ctx)))))
     }
 }
@@ -6070,6 +6104,17 @@ pub(crate) mod typed_ui {
         out
     }
 
+    /// A `@Builder` method's block, read the way a `build()` body is read: with this struct's
+    /// context, so a construction inside it resolves its arguments and its builder references
+    /// exactly as the build body does.
+    pub(crate) fn block_items(
+        block: &crate::syntax::ast::BlockStatement,
+        source: &str,
+        ctx: &ReadCtx,
+    ) -> Vec<UiItem> {
+        read_items(block.items(), source, block.span().1, Some(ctx))
+    }
+
     /// A body of statements read into UI items, the way a `build()` body is read from its file.
     ///
     /// The text is parsed as a program: a `build()` body and a `@Builder` method body are both
@@ -6263,23 +6308,26 @@ pub(crate) mod typed_ui {
 
     /// A call chain, read the way `component_chain` reads the `oxc` one: outward-in from the
     /// last call, each `.name(args)` link an attribute, the innermost callee the component.
-    struct Chain {
-        component: String,
+    pub(super) struct Chain {
+        pub(super) component: String,
         /// The root call's own arguments, in source order.
-        arguments: Vec<Argument>,
+        pub(super) arguments: Vec<Argument>,
         attributes: Vec<UiAttribute>,
+        /// Each attribute link's argument expressions, parallel to `attributes`.
+        pub(super) attribute_arguments: Vec<Vec<Argument>>,
         /// Byte offset of the head — the position the reference reports for the construction.
-        start: usize,
+        pub(super) start: usize,
         /// Byte offset just past the root call's `)`, for the one answer that reports a call's
         /// own text.
         end: usize,
     }
 
-    fn component_chain(expression: &Expr, ctx: Option<&ReadCtx>) -> Option<Chain> {
+    pub(super) fn component_chain(expression: &Expr, ctx: Option<&ReadCtx>) -> Option<Chain> {
         let tails = expression.tails();
         let start = expression.start();
         let head = expression.identifier();
         let mut attributes: Vec<UiAttribute> = Vec::new();
+        let mut attribute_arguments: Vec<Vec<Argument>> = Vec::new();
         let mut index = tails.len();
         loop {
             if index == 0 {
@@ -6301,6 +6349,7 @@ pub(crate) mod typed_ui {
                         component: format!("{}.{}", head?, property),
                         arguments: call.arguments(),
                         attributes,
+                        attribute_arguments,
                         start,
                         end: call_end(call, expression),
                     });
@@ -6309,6 +6358,7 @@ pub(crate) mod typed_ui {
                     name: property,
                     args: arguments_text(call, ctx),
                 });
+                attribute_arguments.push(call.arguments());
                 index -= 2;
                 continue;
             }
@@ -6318,10 +6368,12 @@ pub(crate) mod typed_ui {
                     return None;
                 }
                 attributes.reverse();
+                attribute_arguments.reverse();
                 return Some(Chain {
                     component: head?,
                     arguments: call.arguments(),
                     attributes,
+                    attribute_arguments,
                     start,
                     end: call_end(call, expression),
                 });
@@ -6649,7 +6701,7 @@ pub(crate) mod typed_ui {
 
     /// One-based line and column in the **source**, with no shift to take back: nothing was
     /// inserted before the offset.
-    fn line_column_of(source: &str, offset: usize) -> (usize, usize) {
+    pub(super) fn line_column_of(source: &str, offset: usize) -> (usize, usize) {
         let position = crate::build::compile::ets_source_map::line_column(source, offset);
         (position.line, position.column)
     }

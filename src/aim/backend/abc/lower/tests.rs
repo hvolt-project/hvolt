@@ -235,16 +235,18 @@ fn a_component_becomes_a_class_with_its_state_fields_and_protocol_members() {
             }),
             span: span(),
         }],
-        build: Some(aim::Frame {
+        build: vec![aim::FrameItem::Frame(aim::Frame {
             view_class: String::from("Column"),
             construct_params: Vec::new(),
             page: None,
             line: 0,
             column: 0,
             param_generator: None,
+            attributes: Vec::new(),
+            reuse: None,
             children: Vec::new(),
             span: span(),
-        }),
+        })],
         span: span(),
     };
     let file = aim::AimFile {

@@ -54,30 +54,36 @@
 //! (`ast::tests::every_dot_in_a_builder_statement_belongs_to_an_attribute`).
 
 use crate::syntax::ast::{
-    BuilderStatement, ExprTailKind, ExpressionStatement, StatementShape, SyntaxTree,
+    BuilderStatement, Expr, ExprTailKind, ExpressionStatement, StatementShape, SyntaxTree,
 };
 
 pub(crate) type SpanKey = (usize, usize);
 
 /// One link of an attribute chain: `.reuseId('a')`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// No `PartialEq`/`Eq`: the payload this type now carries is a façade `Expr`, which implements
+// neither (the same reason `BuilderAttribute` lost them). Consumers read fields, not whole views.
+#[derive(Debug, Clone)]
 pub(crate) struct Attribute {
     name: String,
     /// The `ARGUMENTS` node's direct `EXPRESSION` / `SPREAD_ELEMENT` children. `foo()` is 0.
     argument_count: usize,
+    /// The link's argument expressions, in source order (spreads excluded, the facade's own
+    /// `BuilderAttribute::arguments`). A caller that builds AIM from a link
+    /// (`ets2aim::payload`) lowers these; the count above is what rule #30 asks about.
+    arguments: Vec<Expr>,
     /// From the `.` to the end of its `arguments`.
     span: SpanKey,
 }
 
-// The accessors below marked `#[cfg(test)]` are read only by this file's `mod tests`: the
-// production (non-test) compilation unit has no caller, so gating them keeps it dead-code
-// clean while the corpus gate still exercises every accessor.
+// `name` and `has_argument` are read by rule #30; `argument_count` and `span` joined them when
+// `ets2aim::build` started carrying a frame's attribute chain (`aim::FrameAttribute` keeps the
+// count and the range, which are the two facts the facade answers). The accessors still marked
+// `#[cfg(test)]` are the ones only this file's `mod tests` reads.
 impl Attribute {
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
 
-    #[cfg(test)]
     pub(crate) fn argument_count(&self) -> usize {
         self.argument_count
     }
@@ -88,23 +94,24 @@ impl Attribute {
         self.argument_count > 0
     }
 
-    #[cfg(test)]
     pub(crate) fn span(&self) -> SpanKey {
         self.span
+    }
+
+    /// The link's argument expressions, in source order.
+    pub(crate) fn arguments(&self) -> &[Expr] {
+        &self.arguments
     }
 }
 
 /// One declarative construction: the child's name, its chain, and its block.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct View {
     name: String,
     /// The name token's range — the anchor the reference reports a violation at
     /// (`call.start`, the child's own `getStart()`).
     span: SpanKey,
     attributes: Vec<Attribute>,
-    /// The block's direct statements. A count rather than a node list: nothing above this layer
-    /// reads a child, and the count is what says whether the view has a block at all.
-    children: usize,
 }
 
 impl View {
@@ -139,11 +146,6 @@ impl View {
     #[cfg(test)]
     pub(crate) fn has_attribute(&self, name: &str) -> bool {
         self.attribute(name).is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn children(&self) -> usize {
-        self.children
     }
 }
 
@@ -248,18 +250,14 @@ fn view_of(builder: &BuilderStatement) -> Option<View> {
         .map(|link| Attribute {
             name: link.name().to_owned(),
             argument_count: link.argument_count(),
+            arguments: link.arguments(),
             span: link.span(),
         })
         .collect();
-    // A builder statement always opens a block (the grammar requires `builder_block`); the
-    // `Option` is on the payload, not on this reading, so an empty answer stays 0 rather than
-    // panicking.
-    let children = builder.block().map(|block| block.len()).unwrap_or(0);
     Some(View {
         name,
         span: builder.span(),
         attributes,
-        children,
     })
 }
 
@@ -274,16 +272,27 @@ fn view_of(builder: &BuilderStatement) -> Option<View> {
 /// `a[i]()` are method calls, never a child component.
 fn chain_view(statement: &ExpressionStatement) -> Option<View> {
     let expression = statement.first_expression()?;
-    let head = expression.head()?;
-    let name = head.text();
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-    {
-        return None;
-    }
+    // The head is an **identifier** (`Expr::identifier` answers `None` for `this`, `super` and
+    // every literal), which is the same guard the emitter's own chain reader applies: `this.foo()`
+    // is a method call, never a child component.
+    let name = expression.identifier()?;
+    let start = expression.start();
     let tails = expression.tails();
+    // `Names.Card({ … })`: a child reached through a namespace import. The qualified name is the
+    // component and the call is the construction (`fixtures/_namespace-import-child`), and the
+    // chain is exactly `head . property ( … )` -- anything after that call is outside this rule,
+    // the same boundary the emitter's reader has.
+    if tails.len() == 2 && tails[0].kind() == ExprTailKind::Member {
+        let property = tails[0].member_name()?;
+        if tails[1].kind() != ExprTailKind::Call {
+            return None;
+        }
+        return Some(View {
+            name: format!("{name}.{property}"),
+            span: (start, start + name.len()),
+            attributes: Vec::new(),
+        });
+    }
     // The construction itself: `A(…)`.
     if tails.first()?.kind() != ExprTailKind::Call {
         return None;
@@ -311,21 +320,40 @@ fn chain_view(statement: &ExpressionStatement) -> Option<View> {
         attributes.push(Attribute {
             name: property,
             argument_count: call.argument_count(),
+            arguments: call.call_arguments(),
             span: (member.node().start(), call.node().end()),
         });
         index += 2;
     }
+    let span = (start, start + name.len());
     Some(View {
         name,
-        span: (head.start(), head.end()),
+        span,
         attributes,
-        children: 0,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many direct statements the block of the construction written at `anchor` holds, read
+    /// through the façade (the view no longer carries the count: nothing above the query layer
+    /// asked for it).
+    fn block_len(source: &str, anchor: &str) -> Option<usize> {
+        let tree = SyntaxTree::parse(source).unwrap_or_else(|error| panic!("{source:?}: {error}"));
+        let start = source.find(anchor)?;
+        for item in tree.statement_items() {
+            let Some(StatementShape::Builder(builder)) = item.statement_shape() else {
+                continue;
+            };
+            if builder.span().0 != start {
+                continue;
+            }
+            return builder.block().map(|block| block.len());
+        }
+        None
+    }
 
     fn views(source: &str) -> UiViews {
         UiViews::of(
@@ -374,7 +402,11 @@ struct S {
             vec!["width", "justifyContent"],
             "the pre-block chain keeps its source order"
         );
-        assert_eq!(column.children(), 3, "three direct statements in the block");
+        assert_eq!(
+            block_len(source, "Column()"),
+            Some(3),
+            "three direct statements in the block, read through the facade"
+        );
         assert_eq!(column.attribute("width").unwrap().argument_count(), 1);
         assert_eq!(column.start(), source.find("Column()").unwrap());
 
@@ -456,7 +488,7 @@ struct S {
             .named("ReusableChild")
             .next()
             .expect("the block-less child");
-        assert_eq!(child.children(), 0);
+        assert_eq!(block_len(source, "ReusableChild()"), None, "no block");
         assert_eq!(child.attribute_names().collect::<Vec<_>>(), vec!["reuseId"]);
         assert_eq!(child.attribute("reuseId").unwrap().argument_count(), 1);
         assert_eq!(child.start(), source.find("ReusableChild()").unwrap());

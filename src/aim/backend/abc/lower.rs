@@ -451,6 +451,12 @@ impl Lowering {
                 self.skip("namespace");
                 Ok(())
             }
+            // A TypeScript-only declaration is not a record field: it binds a name
+            // (`binder/scope.cpp:782-793`) and the reference emits no class item for it.
+            aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_) => {
+                self.skip("ts-only-declaration");
+                Ok(())
+            }
         }
     }
 
@@ -550,7 +556,7 @@ impl Lowering {
                 self.report.bodies += 1;
             }
         }
-        if component.build.is_some() {
+        if !component.build.is_empty() {
             class.push_method(method(String::from("initialRender"), ACC_PUBLIC, true));
             self.report.methods += 1;
             self.report.bodies += 1;

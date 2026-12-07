@@ -1678,6 +1678,45 @@ pub(crate) mod typed_file {
         child_blocks: Vec<Edit>,
     }
 
+    /// One declaration's text as the expansion writes it: the masking pass' edits over its range,
+    /// the child-block arrows the typed tree spells, and (with `spell_struct`) the `struct` ->
+    /// `class` spelling.
+    ///
+    /// A reader that builds a declaration itself (`aim_expand::plain_declaration_class`) takes its
+    /// payload from here: `lower_slice` alone answers no child-block edit, because those edits are
+    /// measured over the whole file by [`Lowering`], not by the masking pass.
+    pub(crate) fn declaration_text(
+        source: &str,
+        tree: &SyntaxTree,
+        start: usize,
+        end: usize,
+    ) -> Option<String> {
+        let tables = typed_tables::read(source)?;
+        let mut builder_names = tables.builders.clone();
+        for name in children::imported_names(source) {
+            push_unique(&mut builder_names, &name);
+        }
+        for name in children::declared_struct_names(source) {
+            push_unique(&mut builder_names, &name);
+        }
+        for name in crate::build::ets_compile::builtin_component_names() {
+            push_unique(&mut builder_names, name);
+        }
+        let mut takes_children = builder_names;
+        for name in &tables.locals {
+            push_unique(&mut takes_children, name);
+        }
+        for name in struct_method_names(source) {
+            push_unique(&mut takes_children, &name);
+        }
+        for keyword in [
+            "if", "for", "while", "switch", "catch", "with", "function", "return", "else",
+        ] {
+            takes_children.retain(|name| name != keyword);
+        }
+        Some(Lowering::of(source, tree, &takes_children).text(source, start, end, true))
+    }
+
     impl Lowering {
         /// Measure every edit the file's payloads can need, in source coordinates.
         ///
@@ -2935,4 +2974,2553 @@ mod named_route_tests {
         assert!(footer.contains("moduleName: __MODULE_NAME__"), "{footer}");
         assert!(!footer.contains("\"__BUNDLE_NAME__\""), "{footer}");
     }
+}
+
+// ===========================================================================
+
+// ===========================================================================
+// R7C: a component file expanded into AIM statements, without staged text
+// ===========================================================================
+//
+// This is the target route of the cross-file switch: `expand_component_file` above renders the
+// file as the `.ts` text es2abc used to compile; this module builds the same statements as AIM
+// nodes instead, for the writer the build already hands AIM to. The text path stays as the
+// authority the in-situ gate below holds it against until the switch lands.
+//
+// The statement list mirrors `expand_component_file_with` one for one:
+// `[finalizeConstruction 头][contextStack 头][@ReusableV2 reflect][V1 _Params 逆序][imports]`
+// followed by every top-level piece in source order (statements / `@Builder` / `@Extend` /
+// `@AnimatableExtend` / class), then each `@Entry` page's route footer and the navigation-init
+// IIFE.
+#[cfg(feature = "syntax")]
+#[allow(dead_code)] // R7C 过渡：直构只由 in-situ 门禁调用，切换接生产后删除本 allow（ROWAN-R7C.md 登记）
+pub(crate) mod aim_expand {
+    use super::*;
+    use crate::aim::node as aim;
+    use crate::build::lower::ets2aim::frontend::typed_input::TypedInput;
+    use crate::build::lower::ets2aim::frontend::AstInput as _;
+    use crate::build::lower::ets2aim::{frames, payload};
+    use crate::build::lower::ets_transpile::TranspileOptions;
+    use crate::build::stage::process_component_class as class;
+    use crate::build::stage::process_component_class::FileFacts;
+    use crate::build::stage::process_struct_componentV2 as v2;
+    use crate::build::stage::utils::{
+        protocol_for, ComponentFile, ComponentInfo, FieldInfo, Protocol, V1_PROTOCOL, V2_PROTOCOL,
+    };
+    use crate::syntax::ast::{Expr, Item, ItemKind, Member, SyntaxTree};
+    use crate::syntax::query::ui::UiViews;
+
+    /// Expand a component file to the statements the writer takes: the AIM counterpart of
+    /// [`super::expand_component_file_with`].
+    pub(crate) fn expand_component_file_aim(
+        source: &str,
+        opts: &TranspileOptions,
+        protocol: Protocol,
+    ) -> Result<aim::AimFile, String> {
+        // The synthetic spans start over per file: the writer's lexical-scope identity is a
+        // span, and two files compared in one run must not see each other's counter.
+        crate::build::lower::ets2aim::span::reset_synthetic_spans();
+        // `processUISyntax`'s statement rewrites are text edits made before the expansion (a
+        // bare `animateTo(…)` gains its `Context.` receiver, a worker script URL loses `.ts`,
+        // a `MutableBuilder` field read gains its dispatcher). The text route applies them while
+        // it masks; a direct construction that reads the source has to start from the same text.
+        let edits = crate::build::stage::process_ui_syntax::call_site_rewrites(
+            source,
+            &crate::build::lex::tokenize(source),
+        );
+        let edited;
+        let source = if edits.is_empty() {
+            source
+        } else {
+            edited = crate::build::ets::sendable::apply_edits(source, edits);
+            &edited
+        };
+        let file = read_component_file(source, opts.project_builders)?;
+        if file.components.is_empty() {
+            if file.builders.is_empty() && file.extends.is_empty() {
+                return Err("no @Component found".to_string());
+            }
+            return helper_file_aim(&file, source, opts);
+        }
+        let tree = syntax_tree(source)?;
+        let input = TypedInput::new(&tree);
+        let views = UiViews::of(&tree);
+        let declarations = payload::declarative_declarations(source);
+        let mut local = file_facts(source);
+        accumulate_object_members(&file.components, &mut local);
+        #[cfg(feature = "syntax")]
+        let file = attach_typed_bodies(source, file, &local);
+        let components = &file.components;
+        let first = &components[0];
+        if let Some(route) = &opts.route {
+            crate::build::ets_compile::set_source_page(&format!(
+                "{}/src/main/ets/{}.ets",
+                route.module, route.page
+            ));
+            crate::build::ets_compile::set_compile_har(route.compile_har);
+        }
+        let mut statements: Vec<aim::Statement> = Vec::new();
+        // `checkFinalizeConstruction` + `checkContextStack` + `createReusableV2ReflectFunction`.
+        statements.push(class::finalize_construction_header_aim());
+        if local.present {
+            statements.push(class::context_stack_header_aim());
+        }
+        if local.has_reusable_v2 {
+            statements.push(class::reusable_v2_reflect_aim());
+        }
+        // Every `_Params` interface ahead of every class, in reverse declaration order; V2
+        // structs have none.
+        for extra in components
+            .iter()
+            .rev()
+            .filter(|component| !protocol_for(component, protocol).v2)
+        {
+            statements.push(class::params_interface_aim(extra));
+        }
+        // Imports: the `@kit.*` expansion / `.so` rewrite as AIM where the emitter expands one,
+        // the lowered import node otherwise. Both come from the same typed item.
+        let kits = crate::build::stage::process_import::load_kit_configs(opts.kit_config_dirs)
+            .unwrap_or_default();
+        for item in tree.body() {
+            if item.kind() != ItemKind::Import {
+                continue;
+            }
+            let (start, end) = item.span();
+            let line = source.get(start..end).unwrap_or_default();
+            if is_import_equals(line) {
+                continue;
+            }
+            match crate::build::stage::process_import::import_statements_aim(
+                line,
+                &file.value_used,
+                &kits,
+            ) {
+                Some(imported) => statements.extend(imported),
+                None => statements.push(lower_top_level(&input, source, &item)?),
+            }
+        }
+        // The file's directive prologue travels as statements where the expansion puts them
+        // (right before the first piece): the expanded text starts with the polyfills, so a
+        // `"use shared"` written first in the source is an ordinary statement there
+        // (`fixtures/use-shared/actual.ts`: `'use shared';` between the `_Params` interface and
+        // the class).
+        for directive in input.directives() {
+            statements.push(aim::Statement::Expression(aim::ExpressionStatement {
+                expression: aim::Expression::String(aim::StringLiteral {
+                    value: directive.clone(),
+                    span: crate::build::lower::ets2aim::span::synthetic_span(),
+                }),
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }));
+        }
+        // Every piece where its declaration stood, in source order.
+        for item in tree.body() {
+            let kind = item.kind();
+            if kind == ItemKind::Import {
+                continue;
+            }
+            let declaration = item.declaration();
+            let inner = declaration.as_ref().unwrap_or(&item);
+            let decorators: Vec<crate::syntax::ast::Decorator> = item.decorators().collect();
+            let names: Vec<String> = decorators.iter().filter_map(|d| d.name()).collect();
+            let first_decorator = decorators.first().map_or_else(|| item.start(), |d| d.start());
+            let callable = matches!(inner.kind(), ItemKind::Function | ItemKind::ArktsFunction);
+            let last = names.last().map(String::as_str).unwrap_or_default();
+            // A top-level `@Builder function`: the table emits it where it stood.
+            if let Some(builder) = file.builders.iter().find(|b| b.order == inner.start()) {
+                let extends = &file.extends;
+                let styles: Vec<crate::build::ets::StyleFn> = first
+                    .styles
+                    .iter()
+                    .filter(|style| style.comp.is_empty())
+                    .cloned()
+                    .collect();
+                let built = crate::build::stage::process_ui_syntax::builder_aim(
+                    builder,
+                    extends,
+                    &styles,
+                    &declarations,
+                )
+                .ok_or_else(|| format!("{}: @Builder function did not construct", builder.name))?;
+                statements.push(built);
+                continue;
+            }
+            if callable && last == "Styles" {
+                continue;
+            }
+            if callable && last == "Extend" {
+                let Some(extend) = file
+                    .extends
+                    .iter()
+                    .find(|extend| extend.source_order == first_decorator)
+                    .or_else(|| {
+                        file.extends
+                            .iter()
+                            .find(|extend| extend.name == inner.name().unwrap_or_default())
+                    })
+                else {
+                    return Err(format!("@Extend at {first_decorator} has no table entry"));
+                };
+                let built = crate::build::stage::process_ui_syntax::extend_aim(extend, &declarations)
+                    .ok_or_else(|| format!("{}: @Extend did not construct", extend.name))?;
+                statements.push(built);
+                continue;
+            }
+            if callable && last == "AnimatableExtend" {
+                statements.push(animatable_extend_statement(
+                    &file.animatable_extends,
+                    &declarations,
+                    first_decorator,
+                    inner.name().unwrap_or_default(),
+                )?);
+                continue;
+            }
+            // The generated class of a declared component.
+            let component_kind = matches!(
+                inner.kind(),
+                ItemKind::Component | ItemKind::Struct | ItemKind::Class
+            );
+            // The decorator is the judge, not the reader's table: `read_component_file` also
+            // lists a `class Holder` / a plain `struct`, and those are **plain classes** in the
+            // expansion (minimal constructor, members as written), not `ViewPU` skeletons.
+            let is_component = component_kind
+                && names
+                    .iter()
+                    .any(|name| name == "Component" || name == "ComponentV2" || name == "CustomDialog");
+            if is_component {
+                let component = components
+                    .iter()
+                    .find(|component| component.declaration_offset == first_decorator)
+                    .ok_or_else(|| format!("component at {first_decorator} has no reading"))?;
+                statements.push(class_of(
+                    component,
+                    protocol_for(component, protocol),
+                    &local,
+                    source,
+                    &input,
+                    &tree,
+                    &views,
+                    &declarations,
+                    inner,
+                    &decorators,
+                )?);
+                continue;
+            }
+            // A `struct` without a component decorator: the reference turns it into a plain
+            // class whose members are the struct's own (`class Plain { … }` — no `ViewPU`
+            // base, no generated members). The typed lowering of the same members is exactly
+            // that class.
+            if matches!(inner.kind(), ItemKind::Struct | ItemKind::Class) {
+                // A **real** component (declared with the decorator and listed by the reader)
+                // takes the generated skeleton.
+                if is_component {
+                    if let Some(component) = components
+                        .iter()
+                        .find(|component| component.declaration_offset == first_decorator)
+                    {
+                        let class = lowered_class(source, inner, &tree, component)?;
+                        statements
+                            .push(aim::Statement::Declaration(aim::Declaration::Class(class)));
+                        continue;
+                    }
+                }
+                // A declaration the component reader does not list is a **plain class** in the
+                // expansion: its members stay as written and only the two whole-file rewrites
+                // show (the `struct` spelling becomes `class`, a UI container's child block
+                // becomes a trailing arrow —
+                // `fixtures/ui-struct-decorator/actual.ts`:
+                // `class StructWithoutDecorator { build() { Column(() => { Text('x'); }); } }`).
+                // `lower_slice` is the masking pass's own edit list over the declaration's range,
+                // so this is the text the expansion would carry; the typed lowering of that
+                // class is the AIM the text route parses.
+                // Only a `struct`: a `class` item goes through the shared lowering
+                // (`lower_top_level`), which keeps its class-level decorators and `@Sendable`
+                // registration; rebuilding it from the masking slice dropped those (58
+                // fixtures regressed when this branch also took classes).
+                // Only a `struct`: a `class` item goes through the shared lowering
+                // (`lower_top_level`), which keeps its class-level decorators and `@Sendable`
+                // registration; rebuilding it from the lowered slice regressed 23 fixtures.
+                let declaration_class = if inner.kind() == ItemKind::Struct {
+                    plain_declaration_class(source, &item, &tree)
+                } else {
+                    None
+                };
+                if let Some(class) = declaration_class {
+                    statements.push(aim::Statement::Declaration(aim::Declaration::Class(class)));
+                    continue;
+                }
+            }
+            // Everything else the article emitted as a statement. A `class` whose member body
+            // holds UI syntax (a `@Builder` method's `Column() { … }`) is not a statement the
+            // shared lowering reads — it answers an error — so that declaration falls back to the
+            // expansion's own text for it (`fixtures/ui-builder-on-class`:
+            // `class Holder { card() { Column(() => { Text('x'); }); } }`), the same rebuilt
+            // declaration the plain `struct` branch above takes.
+            match lower_top_level(&input, source, &item) {
+                // A declaration the shared lowering could not read comes back as a
+                // `PendingDeclaration` (the text emitter's kept statement); when it is one of the
+                // declarations this file rebuilds, the rebuilt class is what the expansion has.
+                Ok(statement) => {
+                    let pending = matches!(
+                        &statement,
+                        aim::Statement::PendingDeclaration(_)
+                    );
+                    if pending && matches!(inner.kind(), ItemKind::Struct | ItemKind::Class) {
+                        if let Some(class) = plain_declaration_class(source, &item, &tree) {
+                            statements.push(aim::Statement::Declaration(aim::Declaration::Class(
+                                class,
+                            )));
+                            continue;
+                        }
+                    }
+                    statements.push(statement)
+                }
+                Err(reason) => {
+                    let declaration_class = if matches!(
+                        inner.kind(),
+                        ItemKind::Struct | ItemKind::Class
+                    ) {
+                        plain_declaration_class(source, &item, &tree)
+                    } else {
+                        None
+                    };
+                    match declaration_class {
+                        Some(class) => statements
+                            .push(aim::Statement::Declaration(aim::Declaration::Class(class))),
+                        None => return Err(reason),
+                    }
+                }
+            }
+        }
+        // `@Entry` pages: the `registerNamedRoute` footer, in component order.
+        if let Some(route) = &opts.route {
+            let module_name = match crate::build::compile::abc_compile::assemble_module() {
+                Some(module) => module.to_string(),
+                None => route.module.to_string(),
+            };
+            for component in components {
+                if !component.is_entry {
+                    continue;
+                }
+                let candidates = entry_decorator_candidates(source, &tree, component);
+                let lookup = expression_lookup(&input, source, candidates);
+                statements.push(route_footer_aim(
+                    ModulePackageForm::from_build(route.compile_har),
+                    &component.name,
+                    route.bundle,
+                    &module_name,
+                    route.module,
+                    route.page,
+                    &entry_arguments(source, component.declaration_offset, &component.name),
+                    &lookup,
+                )?);
+            }
+        }
+        // `createNavigationInit`: one IIFE after every declaration the file emits.
+        if let Some(page) = page_coordinate(opts) {
+            let declared: Vec<&str> = file.builders.iter().map(|b| b.name.as_str()).collect();
+            if let Some(init) =
+                crate::build::stage::process_ui_syntax::navigation_init_aim(&page, &declared)
+            {
+                statements.push(init);
+            }
+        }
+        Ok(aim::AimFile {
+            directives: Vec::new(),
+            statements,
+            components: Vec::new(),
+            comments: input.comments(),
+        })
+    }
+
+    /// The production entry (R7C): a component file's AIM constructed from `written`, the file
+    /// as the caller has it. `expanded` is the staged text the same file expands to today and is
+    /// read only to pick the protocol — the route marker is a decorator, which neither text
+    /// rewrites.
+    ///
+    /// `None` when the file takes the plain route or the construction refuses; the caller keeps
+    /// the staged-text path either way (the D11 degradation).
+    pub(crate) fn direct_component_file(
+        written: &str,
+        expanded: &str,
+        opts: &TranspileOptions,
+    ) -> Option<aim::AimFile> {
+        let protocol = match crate::build::lower::ui_syntax::route::detect(expanded) {
+            crate::build::lower::ui_syntax::route::Route::None => return None,
+            crate::build::lower::ui_syntax::route::Route::V1 => V1_PROTOCOL,
+            crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
+        };
+        match expand_component_file_aim(written, opts, protocol) {
+            Ok(file) => Some(file),
+            Err(reason) => {
+                eprintln!("AIM: kept the staged text ({reason})");
+                None
+            }
+        }
+    }
+
+    /// A file that declares no struct but declares `@Builder` / `@Extend` helpers.
+    fn helper_file_aim(
+        file: &ComponentFile,
+        source: &str,
+        opts: &TranspileOptions,
+    ) -> Result<aim::AimFile, String> {
+        let tree = syntax_tree(source)?;
+        let input = TypedInput::new(&tree);
+        let declarations = payload::declarative_declarations(source);
+        let kits = crate::build::stage::process_import::load_kit_configs(opts.kit_config_dirs)
+            .unwrap_or_default();
+        let mut statements: Vec<aim::Statement> = Vec::new();
+        for item in tree.body() {
+            if item.kind() != ItemKind::Import {
+                continue;
+            }
+            let (start, end) = item.span();
+            let line = source.get(start..end).unwrap_or_default();
+            if is_import_equals(line) {
+                continue;
+            }
+            match crate::build::stage::process_import::import_statements_aim(
+                line,
+                &file.value_used,
+                &kits,
+            ) {
+                Some(imported) => statements.extend(imported),
+                None => statements.push(lower_top_level(&input, source, &item)?),
+            }
+        }
+        for item in tree.body() {
+            if item.kind() == ItemKind::Import {
+                continue;
+            }
+            let declaration = item.declaration();
+            let inner = declaration.as_ref().unwrap_or(&item);
+            let decorators: Vec<crate::syntax::ast::Decorator> =
+                item.decorators().chain(inner.decorators()).collect();
+            let names: Vec<String> = decorators.iter().filter_map(|d| d.name()).collect();
+            let first_decorator = decorators.first().map_or_else(|| item.start(), |d| d.start());
+            let callable = matches!(inner.kind(), ItemKind::Function | ItemKind::ArktsFunction);
+            let last = names.last().map(String::as_str).unwrap_or_default();
+            if let Some(builder) = file.builders.iter().find(|b| b.order == inner.start()) {
+                let built = crate::build::stage::process_ui_syntax::builder_aim(
+                    builder,
+                    &file.extends,
+                    &[],
+                    &declarations,
+                )
+                .ok_or_else(|| format!("{}: @Builder function did not construct", builder.name))?;
+                statements.push(built);
+                continue;
+            }
+            if callable && last == "Styles" {
+                continue;
+            }
+            if callable && last == "Extend" {
+                let Some(extend) = file
+                    .extends
+                    .iter()
+                    .find(|extend| extend.source_order == first_decorator)
+                    .or_else(|| {
+                        file.extends
+                            .iter()
+                            .find(|extend| extend.name == inner.name().unwrap_or_default())
+                    })
+                else {
+                    return Err(format!("@Extend at {first_decorator} has no table entry"));
+                };
+                let built = crate::build::stage::process_ui_syntax::extend_aim(extend, &declarations)
+                    .ok_or_else(|| format!("{}: @Extend did not construct", extend.name))?;
+                statements.push(built);
+                continue;
+            }
+            if callable && last == "AnimatableExtend" {
+                statements.push(animatable_extend_statement(
+                    &file.animatable_extends,
+                    &declarations,
+                    first_decorator,
+                    inner.name().unwrap_or_default(),
+                )?);
+                continue;
+            }
+            statements.push(lower_top_level(&input, source, &item)?);
+        }
+        if let Some(page) = page_coordinate(opts) {
+            let declared: Vec<&str> = file.builders.iter().map(|b| b.name.as_str()).collect();
+            if let Some(init) =
+                crate::build::stage::process_ui_syntax::navigation_init_aim(&page, &declared)
+            {
+                statements.push(init);
+            }
+        }
+        Ok(aim::AimFile {
+            directives: Vec::new(),
+            statements,
+            components: Vec::new(),
+            comments: input.comments(),
+        })
+    }
+
+    fn syntax_tree(source: &str) -> Result<SyntaxTree, String> {
+        let tree = SyntaxTree::parse(source).map_err(|error| format!("`syntax`: {error}"))?;
+        if let Some(error) = tree.errors().first() {
+            return Err(format!(
+                "`syntax` recovered an error region at {}..{}: {}",
+                u32::from(error.range().start()),
+                u32::from(error.range().end()),
+                error.text()
+            ));
+        }
+        Ok(tree)
+    }
+
+    /// One top-level statement as AIM: the shared lowering, or the bytes it keeps when the
+    /// statement is outside the slice (the same fallback `ets2aim::lower_file` uses).
+    fn lower_top_level(
+        input: &TypedInput<'_>,
+        source: &str,
+        item: &Item,
+    ) -> Result<aim::Statement, String> {
+        if let Some(statement) =
+            crate::build::lower::ets2aim::frontend::lower_statement(input, source, item.clone())
+        {
+            return Ok(statement);
+        }
+        let (start, end) = item.span();
+        Ok(pending_statement(
+            source.get(start..end).unwrap_or_default(),
+            start,
+            end,
+        ))
+    }
+
+    /// The `@AnimatableExtend` helper for the declaration at `start`, as the function the
+    /// reference's `processAnimatableExtend` builds.
+    fn animatable_extend_statement(
+        animatable_extends: &[(String, String)],
+        declarations: &[payload::DeclarativeDeclaration],
+        start: usize,
+        name: String,
+    ) -> Result<aim::Statement, String> {
+        let declaration = declarations
+            .iter()
+            .find(|declaration| {
+                declaration.start == start
+                    && declaration.name == name
+                    && declaration
+                        .decorators
+                        .iter()
+                        .any(|decorator| decorator == "AnimatableExtend")
+            })
+            .or_else(|| {
+                declarations.iter().find(|declaration| {
+                    declaration.name == name
+                        && declaration
+                            .decorators
+                            .iter()
+                            .any(|decorator| decorator == "AnimatableExtend")
+                })
+            })
+            .ok_or_else(|| format!("{name}: @AnimatableExtend has no typed declaration"))?;
+        let comp = animatable_extends
+            .iter()
+            .find(|(_comp, declared)| declared == &name)
+            .map(|(comp, _declared)| comp.clone())
+            .ok_or_else(|| format!("{name}: @AnimatableExtend has no component argument"))?;
+        crate::build::stage::process_ui_syntax::animatable_extend_aim(declaration, &comp)
+            .ok_or_else(|| format!("{name}: @AnimatableExtend did not construct"))
+    }
+
+
+    /// One AIM expression per written expression text, for the constructors that read the
+    /// emitter's carrier texts (`FieldInfo::initial`, decorator argument texts): the same text
+    /// resolved to the typed tree node it is a slice of, then lowered from that node.
+    pub(crate) fn expression_lookup<'a>(
+        input: &'a TypedInput<'a>,
+        source: &'a str,
+        candidates: Vec<(String, Expr)>,
+    ) -> impl Fn(&str) -> Option<aim::Expression> + 'a {
+        move |text: &str| {
+            let wanted = text.trim();
+            if wanted == "undefined" {
+                return Some(aim::Expression::Identifier(aim::Identifier {
+                    name: "undefined".to_string(),
+                    span: crate::build::lower::ets2aim::span::synthetic_span(),
+                }));
+            }
+            candidates
+                .iter()
+                .find(|(candidate, _)| candidate.trim() == wanted)
+                .and_then(|(_, expression)| payload::expression(input, source, expression))
+                .or_else(|| literal_expression(wanted))
+        }
+    }
+
+    /// The expression a **written** text spells, for the carriers the emitters read back as
+    /// text (`FileFacts`' decorator-argument texts: `{ freezeWhenInactive: true }` answers
+    /// `true`, `{ strategy: ReusableMemOptStrategy.DEFAULT }` answers the member chain).
+    ///
+    /// Only spellings that are exactly one literal or one dotted identifier chain of plain
+    /// names: anything else stays `None`, so a refusal is still a refusal.
+    fn literal_expression(text: &str) -> Option<aim::Expression> {
+        let text = text.trim();
+        if text == "true" || text == "false" {
+            return Some(aim::Expression::Boolean(aim::BooleanLiteral {
+                value: text == "true",
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }));
+        }
+        if text == "null" {
+            return Some(aim::Expression::Null(aim::NullLiteral {
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }));
+        }
+        if text == "undefined" {
+            return Some(aim::Expression::Identifier(aim::Identifier {
+                name: "undefined".to_string(),
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }));
+        }
+        if let Some(quoted) = text
+            .strip_prefix('\'')
+            .and_then(|rest| rest.strip_suffix('\''))
+        {
+            return Some(aim::Expression::String(aim::StringLiteral {
+                value: quoted.to_string(),
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }));
+        }
+        if text.parse::<f64>().is_ok() {
+            return Some(aim::Expression::Numeric(aim::NumericLiteral {
+                raw: text.to_string(),
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }));
+        }
+        // `A.B.C`: a member chain of plain names (`ReusableMemOptStrategy.DEFAULT`).
+        let parts: Vec<&str> = text.split('.').collect();
+        if parts.len() >= 2
+            && parts.iter().all(|part| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .next()
+                        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || first == '$')
+                    && part
+                        .chars()
+                        .all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '$')
+            })
+        {
+            let mut expression: Option<aim::Expression> = None;
+            for part in parts {
+                expression = Some(match expression {
+                    None => aim::Expression::Identifier(aim::Identifier {
+                        name: part.to_string(),
+                        span: crate::build::lower::ets2aim::span::synthetic_span(),
+                    }),
+                    Some(object) => aim::Expression::StaticMember(aim::StaticMemberExpression {
+                        object: Box::new(object),
+                        property: part.to_string(),
+                        optional: false,
+                        span: crate::build::lower::ets2aim::span::synthetic_span(),
+                    }),
+                });
+            }
+            return expression;
+        }
+        None
+    }
+
+    /// Every expression a written member carries, as `(source text, node)` pairs: its
+    /// initializer and every decorator argument.
+    fn member_expression_candidates(member: &Member, source: &str) -> Vec<(String, Expr)> {
+        let mut out: Vec<(String, Expr)> = Vec::new();
+        let mut push = |expression: Expr| {
+            let (start, end) = expression.span();
+            if let Some(text) = source.get(start..end) {
+                out.push((text.to_string(), expression));
+            }
+        };
+        if let Some(initializer) = member.initializer() {
+            push(initializer);
+        }
+        for decorator in member.decorators() {
+            for argument in decorator.arguments() {
+                push(argument);
+            }
+        }
+        out
+    }
+
+    /// The same for one struct's own decorators (`@Component({ freezeWhenInactive: … })`).
+    fn declaration_expression_candidates(
+        decorators: &[crate::syntax::ast::Decorator],
+        source: &str,
+    ) -> Vec<(String, Expr)> {
+        let mut out: Vec<(String, Expr)> = Vec::new();
+        for decorator in decorators {
+            for argument in decorator.arguments() {
+                let (start, end) = argument.span();
+                if let Some(text) = source.get(start..end) {
+                    out.push((text.to_string(), argument));
+                }
+            }
+        }
+        out
+    }
+
+    fn entry_decorator_candidates(
+        source: &str,
+        tree: &SyntaxTree,
+        component: &ComponentInfo,
+    ) -> Vec<(String, Expr)> {
+        let Some(item) = component_item(tree, component) else {
+            return Vec::new();
+        };
+        let decorators: Vec<crate::syntax::ast::Decorator> = item.decorators().collect();
+        declaration_expression_candidates(&decorators, source)
+    }
+
+    /// The typed item of one component, by the declaration offset the reader reports.
+    fn component_item(tree: &SyntaxTree, component: &ComponentInfo) -> Option<Item> {
+        for item in tree.body() {
+            let inner = item.declaration().unwrap_or_else(|| item.clone());
+            if !matches!(
+                inner.kind(),
+                ItemKind::Component | ItemKind::Struct | ItemKind::Class
+            ) {
+                continue;
+            }
+            let first = item
+                .decorators()
+                .next()
+                .map_or_else(|| item.start(), |decorator| decorator.start());
+            if first == component.declaration_offset {
+                return Some(inner);
+            }
+        }
+        None
+    }
+
+/// One component's class, as the statements the writer takes.
+    #[allow(clippy::too_many_arguments)] // the tables a class is built from, all distinct
+    fn class_of(
+        component: &ComponentInfo,
+        protocol: Protocol,
+        local: &FileFacts,
+        source: &str,
+        input: &TypedInput<'_>,
+        tree: &SyntaxTree,
+        views: &UiViews,
+        declarations: &[payload::DeclarativeDeclaration],
+        item: &Item,
+        decorators: &[crate::syntax::ast::Decorator],
+    ) -> Result<aim::Statement, String> {
+        let class = if protocol.v2 {
+            v2_class_of(
+                component,
+                local,
+                source,
+                input,
+                tree,
+                views,
+                declarations,
+                item,
+                decorators,
+            )?
+        } else {
+            v1_class_of(
+                component,
+                local,
+                source,
+                input,
+                tree,
+                views,
+                declarations,
+                item,
+                decorators,
+            )?
+        };
+        Ok(if component.is_exported {
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(
+                aim::ExportNamedDeclaration {
+                    declaration: Some(Box::new(aim::Declaration::Class(class))),
+                    specifiers: Vec::new(),
+                    source: None,
+                    type_only: false,
+                    span: crate::build::lower::ets2aim::span::synthetic_span(),
+                },
+            ))
+        } else {
+            aim::Statement::Declaration(aim::Declaration::Class(class))
+        })
+    }
+
+    /// The V1 class: `emit_v1_class`'s member order, every member from this file's
+    /// constructions.
+    #[allow(clippy::too_many_arguments)] // the tables a class is built from, all distinct
+    fn v1_class_of(
+        component: &ComponentInfo,
+        local: &FileFacts,
+        source: &str,
+        input: &TypedInput<'_>,
+        tree: &SyntaxTree,
+        views: &UiViews,
+        declarations: &[payload::DeclarativeDeclaration],
+        item: &Item,
+        decorators: &[crate::syntax::ast::Decorator],
+    ) -> Result<aim::ClassDeclaration, String> {
+        // A child's constructor arguments read this struct's backstores, so the names are
+        // published before any call site inside `build()` is built.
+        let backstores: Vec<String> = component
+            .fields
+            .iter()
+            .filter(|field| field.decorator().is_some())
+            .map(|field| field.name.clone())
+            .collect();
+        crate::build::ets_compile::set_v1_fields(&backstores);
+        crate::build::ets_compile::set_reusable_component(component.is_reusable);
+        let combined = combined_expression_candidates(item, decorators, source);
+        let lookup = expression_lookup(input, source, combined);
+        let expressions = |text: &str| lookup(text);
+        let lowered = lowered_class(source, item, tree, component)?;
+        let mut members: Vec<aim::ClassElement> = Vec::new();
+        members.push(aim::ClassElement::Method(class::constructor_aim(
+            component,
+            local,
+            &expressions,
+        )));
+        members.push(aim::ClassElement::Method(class::initial_params_aim(
+            component,
+            &expressions,
+        )));
+        members.push(aim::ClassElement::Method(class::update_state_vars_aim(component)));
+        members.push(aim::ClassElement::Method(class::purge_aim(component)));
+        members.push(aim::ClassElement::Method(class::about_to_be_deleted_aim(
+            component,
+        )));
+        if let Some(method) = class::update_recycle_elmt_id_aim(component) {
+            members.push(aim::ClassElement::Method(method));
+        }
+        // The member slots, in the order the struct wrote them.
+        for slot in class::member_slots(component) {
+            let (offset, key) = slot;
+            match key {
+                "method" => {
+                    let Some(element) = lowered_member(&lowered, offset) else {
+                        return Err(format!(
+                            "{}: no lowered member at offset {offset}",
+                            component.name
+                        ));
+                    };
+                    // A V1 struct's `get`/`set` accessors do not reach the class.
+                    if let aim::ClassElement::Method(method) = &element {
+                        if matches!(method.kind, aim::MethodKind::Get | aim::MethodKind::Set) {
+                            continue;
+                        }
+                    }
+                    members.push(element);
+                }
+                "builder" => {
+                    members.push(struct_builder_method_aim(
+                        component,
+                        local,
+                        source,
+                        input,
+                        tree,
+                        views,
+                        declarations,
+                        item,
+                        &lowered,
+                        offset,
+                    )?);
+                }
+                "field" => {
+                    let field = component
+                        .fields
+                        .iter()
+                        .find(|field| field.offset == offset)
+                        .ok_or_else(|| format!("{}: no field at {offset}", component.name))?;
+                    members.extend(field_members_aim(field, local, source, input, item)?);
+                    if let Some(setter) = crate::build::stage::process_component_member::controller_set_aim(
+                        component, field,
+                    ) {
+                        members.push(aim::ClassElement::Method(setter));
+                    }
+                }
+                "render" => {
+                    // The span order is the scoping order: the method and its body block are
+                    // allocated before the body's own nodes (see `render_method`).
+                    let method_span = crate::build::lower::ets2aim::span::synthetic_span();
+                    let block_span = crate::build::lower::ets2aim::span::synthetic_span();
+                    let statements = crate::build::stage::process_component_build::initial_render_body(
+                        component, local, source,
+                    )?;
+                    members.push(aim::ClassElement::Method(render_method(
+                        statements,
+                        method_span,
+                        block_span,
+                    )));
+                }
+                other => return Err(format!("{}: unknown member slot {other}", component.name)),
+            }
+        }
+        members.push(aim::ClassElement::Method(class::rerender_aim(local)));
+        if crate::build::ets::api_available::uses_recycle_render_stack() {
+            members.push(aim::ClassElement::Method(class::reset_state_vars_aim(
+                component,
+                &expressions,
+            )));
+        }
+        if let Some(method) = class::entry_name_aim(component) {
+            members.push(aim::ClassElement::Method(method));
+        }
+        Ok(aim::ClassDeclaration {
+            name: component.name.clone(),
+            extends: Some(class::aim_ident("ViewPU")),
+            type_facts: aim::TypeFacts::none(),
+            members,
+            decorators: Vec::new(),
+            is_abstract: false,
+            is_declare: false,
+            directives: aim::DirectiveFlags::default(),
+            span: crate::build::lower::ets2aim::span::synthetic_span(),
+        })
+    }
+
+    /// The V2 class: `emit_v2_class`'s member order.
+    #[allow(clippy::too_many_arguments)] // the tables a class is built from, all distinct
+    fn v2_class_of(
+        component: &ComponentInfo,
+        local: &FileFacts,
+        source: &str,
+        input: &TypedInput<'_>,
+        tree: &SyntaxTree,
+        views: &UiViews,
+        declarations: &[payload::DeclarativeDeclaration],
+        item: &Item,
+        decorators: &[crate::syntax::ast::Decorator],
+    ) -> Result<aim::ClassDeclaration, String> {
+        crate::build::ets_compile::set_reusable_component(component.is_reusable);
+        let combined = combined_expression_candidates(item, decorators, source);
+        let lookup = expression_lookup(input, source, combined);
+        let expressions = |text: &str| lookup(text);
+        let lowered = lowered_class(source, item, tree, component)?;
+        let mut class = v2::v2_class_aim(component);
+        let mut members: Vec<aim::ClassElement> = Vec::new();
+        members.push(aim::ClassElement::Method(v2::v2_constructor_aim(
+            component,
+            &expressions,
+        )));
+        members.push(aim::ClassElement::Method(v2::v2_reset_state_vars_aim(
+            component,
+            &expressions,
+        )));
+        for slot in class::member_slots(component) {
+            let (offset, key) = slot;
+            match key {
+                "method" => {
+                    let Some(element) = lowered_member(&lowered, offset) else {
+                        return Err(format!(
+                            "{}: no lowered member at offset {offset}",
+                            component.name
+                        ));
+                    };
+                    members.push(element);
+                }
+                "builder" => {
+                    members.push(struct_builder_method_aim(
+                        component,
+                        local,
+                        source,
+                        input,
+                        tree,
+                        views,
+                        declarations,
+                        item,
+                        &lowered,
+                        offset,
+                    )?);
+                }
+                "field" => {
+                    let field = component
+                        .fields
+                        .iter()
+                        .find(|field| field.offset == offset)
+                        .ok_or_else(|| format!("{}: no field at {offset}", component.name))?;
+                    let candidates = field_expression_candidates(source, item, field);
+                    let field_lookup = expression_lookup(input, source, candidates);
+                    let field_expressions = |text: &str| field_lookup(text);
+                    members.push(v2::v2_field_declaration_aim(field, &field_expressions));
+                }
+                "render" => {
+                    // The span order is the scoping order: the method and its body block are
+                    // allocated before the body's own nodes (see `render_method`).
+                    let method_span = crate::build::lower::ets2aim::span::synthetic_span();
+                    let block_span = crate::build::lower::ets2aim::span::synthetic_span();
+                    let statements = crate::build::stage::process_component_build::initial_render_body(
+                        component, local, source,
+                    )?;
+                    members.push(aim::ClassElement::Method(render_method(
+                        statements,
+                        method_span,
+                        block_span,
+                    )));
+                }
+                other => return Err(format!("{}: unknown member slot {other}", component.name)),
+            }
+        }
+        if let Some(method) = v2::v2_update_state_vars_aim(component) {
+            members.push(aim::ClassElement::Method(method));
+        }
+        members.push(aim::ClassElement::Method(class::rerender_aim(local)));
+        if let Some(method) = class::entry_name_aim(component) {
+            members.push(aim::ClassElement::Method(method));
+        }
+        class.members = members;
+        Ok(class)
+    }
+
+    /// The class members the shared lowering hands out, with the UI-DSL bodies taken out of
+    /// its sight first.
+    ///
+    /// `build()` and the `@Builder` / `@LocalBuilder` / `@Styles` members are ArkUI, not
+    /// TypeScript: their bodies are built here (from [`frames`] and the article's own message
+    /// calls), never from a generic statement lowering, so the shared lowering must not be
+    /// asked to read them. Emptying those bodies in a same-length copy of the source leaves
+    /// every offset where the original parse put it, and the skeleton it returns is the member
+    /// head — name, parameters, decorators, accessibility — this module fills the bodies of.
+    fn lowered_class(
+        source: &str,
+        item: &Item,
+        tree: &SyntaxTree,
+        component: &ComponentInfo,
+    ) -> Result<aim::ClassDeclaration, String> {
+        let Some(sanitized) = sanitized_source(item, source) else {
+            return TypedInput::new(tree)
+                .component_class(source, item)
+                .ok_or_else(|| format!("{}: the class members did not lower", component.name));
+        };
+        let sanitized_tree = syntax_tree(&sanitized)?;
+        let sanitized_item = component_item(&sanitized_tree, component)
+            .ok_or_else(|| format!("{}: the emptied source lost the struct", component.name))?;
+        TypedInput::new(&sanitized_tree)
+            .component_class(&sanitized, &sanitized_item)
+            .ok_or_else(|| format!("{}: the class members did not lower", component.name))
+    }
+
+    /// `source` with the bodies of the members that write ArkUI emptied (`{}` padded with
+    /// spaces): the same length, so every offset still names the same byte.
+    fn sanitized_source(item: &Item, source: &str) -> Option<String> {
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for member in item.members() {
+            let decorated = member.decorators().any(|decorator| {
+                matches!(
+                    decorator.name().as_deref(),
+                    Some("Builder" | "LocalBuilder" | "Styles")
+                )
+            });
+            let builds = matches!(
+                member.class_element_kind(),
+                crate::syntax::ast::ClassElementKind::Method
+            ) && member.name().as_deref() == Some("build");
+            if !(decorated || builds) {
+                continue;
+            }
+            if let Some(block) = member.block_body() {
+                let (start, end) = block.span();
+                if end > start + 1 {
+                    ranges.push((start, end));
+                }
+            }
+        }
+        if ranges.is_empty() {
+            return None;
+        }
+        let mut bytes = source.as_bytes().to_vec();
+        for (start, end) in ranges {
+            bytes[start] = b'{';
+            for byte in bytes.iter_mut().take(end).skip(start + 1) {
+                *byte = b' ';
+            }
+            bytes[end - 1] = b'}';
+        }
+        String::from_utf8(bytes).ok()
+    }
+
+    /// The plain class a non-component declaration becomes in the expansion.
+    ///
+    /// `lower_slice` applies the masking pass's whole-file decisions to this declaration's range
+    /// (the `struct` -> `class` spelling and the child-block arrow); the result is ordinary
+    /// TypeScript, so the typed lowering builds the class from it.
+    fn plain_declaration_class(
+        source: &str,
+        item: &Item,
+        tree: &SyntaxTree,
+    ) -> Option<aim::ClassDeclaration> {
+        let start = item
+            .decorators()
+            .next()
+            .map_or_else(|| item.start(), |decorator| decorator.start());
+        let (_, end) = item.span();
+        if end <= start {
+            return None;
+        }
+        let text = typed_file::declaration_text(source, tree, start, end)?;
+        let probe = std::env::var("PROBE_PLAIN").is_ok();
+        if probe {
+            eprintln!("PLAIN slice: {text:?}");
+        }
+        let tree = match SyntaxTree::parse(&text) {
+            Ok(tree) => tree,
+            Err(error) => {
+                if probe {
+                    eprintln!("PLAIN parse error: {error:?}");
+                }
+                return None;
+            }
+        };
+        if !tree.errors().is_empty() {
+            if probe {
+                eprintln!("PLAIN tree errors: {:?}", tree.errors());
+            }
+            return None;
+        }
+        let parsed = tree.body().next()?;
+        let inner = parsed.declaration().unwrap_or_else(|| parsed.clone());
+        if !matches!(inner.kind(), ItemKind::Struct | ItemKind::Class) {
+            if probe {
+                eprintln!("PLAIN kind = {:?}", inner.kind());
+            }
+            return None;
+        }
+        let class = TypedInput::new(&tree).component_class(&text, &inner);
+        if probe {
+            eprintln!("PLAIN class: {}", class.is_some());
+        }
+        class
+    }
+
+    /// `initialRender`, with the body's block carrying a synthetic span: the writer keys a
+    /// function's lexical environment on the block site, and `class::aim_method` writes `(0,0)`
+    /// there (it is the text arm's shared helper as well).
+    fn render_method(
+        statements: Vec<aim::Statement>,
+        method_span: aim::AimSpan,
+        block_span: aim::AimSpan,
+    ) -> aim::MethodDefinition {
+        aim::MethodDefinition {
+            kind: aim::MethodKind::Method,
+            key: "initialRender".to_string(),
+            computed: false,
+            params: Vec::new(),
+            return_type_facts: aim::TypeFacts::none(),
+            body: Some(aim::Block {
+                directives: Vec::new(),
+                statements,
+                span: block_span,
+            }),
+            is_static: false,
+            is_abstract: false,
+            is_async: false,
+            is_generator: false,
+            accessibility: None,
+            decorators: Vec::new(),
+            span: method_span,
+        }
+    }
+
+    /// `initialRender`'s member slot
+    /// The lowered class member at one source offset: `comp.method_offsets` and
+    /// `comp.struct_builder_methods` carry `span_with_decorators().0`.
+    fn lowered_member(
+        lowered: &aim::ClassDeclaration,
+        offset: usize,
+    ) -> Option<aim::ClassElement> {
+        lowered.members.iter().find(|member| match member {
+            aim::ClassElement::Method(method) => method.span.start as usize == offset,
+            aim::ClassElement::Property(property) => property.span.start as usize == offset,
+            _ => false,
+        }).cloned()
+    }
+
+    /// One field's class members (`emit_v1_field_declaration`'s answer): the property run and
+    /// its get/set accessors, with this field's own expressions.
+    fn field_members_aim(
+        field: &FieldInfo,
+        local: &FileFacts,
+        source: &str,
+        input: &TypedInput<'_>,
+        item: &Item,
+    ) -> Result<Vec<aim::ClassElement>, String> {
+        let candidates = field_expression_candidates(source, item, field);
+        let lookup = expression_lookup(input, source, candidates);
+        let expressions = |text: &str| lookup(text);
+        crate::build::stage::process_component_member::field_elements_aim(
+            field,
+            local,
+            &expressions,
+        )
+        .ok_or_else(|| {
+            format!(
+                "{}: the field did not construct (initial={:?} type={:?} decorators={:?})",
+                field.name,
+                field.initial,
+                field.type_text,
+                field.decorator().map(str::to_string)
+            )
+        })
+    }
+
+    /// The typed member of one field: [`FieldInfo::offset`] is the **name**'s offset
+    /// (`field_of`: `offset: name_start`), not the member's first byte.
+    fn field_member(item: &Item, field: &FieldInfo) -> Option<Member> {
+        item.members()
+            .find(|member| member.name_span().map(|span| span.0) == Some(field.offset))
+    }
+
+    fn field_expression_candidates(
+        source: &str,
+        item: &Item,
+        field: &FieldInfo,
+    ) -> Vec<(String, Expr)> {
+        field_member(item, field)
+            .map(|member| member_expression_candidates(&member, source))
+            .unwrap_or_default()
+    }
+
+    fn combined_expression_candidates(
+        item: &Item,
+        decorators: &[crate::syntax::ast::Decorator],
+        source: &str,
+    ) -> Vec<(String, Expr)> {
+        let mut candidates = declaration_expression_candidates(decorators, source);
+        for member in item.members() {
+            candidates.extend(member_expression_candidates(&member, source));
+        }
+        candidates
+    }
+
+    /// One struct-level `@Builder` / `@LocalBuilder` method as the member `emit_struct_builder_method`
+    /// writes: a method with the trailing `parent = null` parameter, or — for a `@LocalBuilder`
+    /// — a property whose arrow reads the parent from the context stack.
+    #[allow(clippy::too_many_arguments)] // the tables a member is built from, all distinct
+    fn struct_builder_method_aim(
+        component: &ComponentInfo,
+        local: &FileFacts,
+        source: &str,
+        input: &TypedInput<'_>,
+        _tree: &SyntaxTree,
+        _views: &UiViews,
+        _declarations: &[payload::DeclarativeDeclaration],
+        item: &Item,
+        lowered: &aim::ClassDeclaration,
+        offset: usize,
+    ) -> Result<aim::ClassElement, String> {
+        let method = component
+            .struct_builder_methods
+            .iter()
+            .find(|method| method.offset == offset)
+            .ok_or_else(|| format!("{}: no struct builder at {offset}", component.name))?;
+        let member = item
+            .members()
+            .find(|member| member.span_with_decorators().0 == method.offset)
+            .ok_or_else(|| format!("{}: no typed member for a builder", component.name))?;
+        let block = member
+            .block_body()
+            .ok_or_else(|| format!("{}: the builder wrote no block", component.name))?;
+        // The body is the component route's own construction (`aim_build::builder_method_body`):
+        // the same payload walk as `build()`, so every attribute write carries
+        // `rewrite_attribute_values` (`$$` / `!!` / `{builder:…}` / object properties), the
+        // `@Extend` / `@AnimatableExtend` calls, the `.animation` context and the statement-level
+        // `this.X(…)` → `this.X.bind(this)(…)` binding. The generic frame walker
+        // (`ets2aim::frames::body`) answered the head of this shape but not those rewrites.
+        let builder_name = struct_builder_name(&method.signature);
+        let body = crate::build::stage::process_component_build::builder_method_body(
+            component,
+            local,
+            source,
+            input,
+            &block,
+            &builder_name,
+        )?;
+        let Some(aim::ClassElement::Method(skeleton)) = lowered_member(lowered, offset) else {
+            return Err(format!(
+                "{}: the builder has no lowered skeleton",
+                component.name
+            ));
+        };
+        let is_local = local.names.contains(&builder_name);
+        if is_local {
+            let arrow = aim::Expression::Arrow(aim::ArrowFunctionExpression {
+                params: skeleton.params,
+                return_type_facts: aim::TypeFacts::none(),
+                body: aim::ArrowBody::Block(aim::Block {
+                    directives: Vec::new(),
+                    statements: std::iter::once(builder_parent_statement())
+                        .chain(body)
+                        .collect(),
+                    span: crate::build::lower::ets2aim::span::synthetic_span(),
+                }),
+                is_async: false,
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            });
+            return Ok(aim::ClassElement::Property(aim::PropertyDefinition {
+                key: skeleton.key,
+                computed: false,
+                type_facts: aim::TypeFacts::none(),
+                field_type: aim::FieldType::none(),
+                field_type_members: Vec::new(),
+                init: Some(arrow),
+                is_static: false,
+                readonly: false,
+                accessibility: None,
+                optional: false,
+                definite: false,
+                is_abstract: false,
+                decorators: Vec::new(),
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }));
+        }
+        let mut params = skeleton.params;
+        params.push(parent_parameter());
+        Ok(aim::ClassElement::Method(aim::MethodDefinition {
+            kind: aim::MethodKind::Method,
+            key: skeleton.key,
+            computed: false,
+            params,
+            return_type_facts: skeleton.return_type_facts,
+            body: Some(aim::Block {
+                directives: Vec::new(),
+                statements: body,
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }),
+            is_static: skeleton.is_static,
+            is_abstract: false,
+            is_async: skeleton.is_async,
+            is_generator: false,
+            accessibility: skeleton.accessibility,
+            decorators: Vec::new(),
+            span: crate::build::lower::ets2aim::span::synthetic_span(),
+        }))
+    }
+
+    /// The declared name of a struct builder method (`private badge(text)` → `badge`).
+    fn struct_builder_name(signature: &str) -> String {
+        signature
+            .split('(')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .last()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// The trailing `parent = null` parameter a struct `@Builder` method takes
+    /// (`with_parent_param`).
+    fn parent_parameter() -> aim::Parameter {
+        aim::Parameter {
+            binding: aim::BindingPattern::Identifier(
+                crate::build::stage::pre_define::COMPONENT_CONSTRUCTOR_PARENT.to_string(),
+            ),
+            type_facts: aim::TypeFacts::none(),
+            default: Some(aim::Expression::Null(aim::NullLiteral {
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            })),
+            rest: false,
+            optional: false,
+            accessibility: None,
+            readonly: false,
+            is_override: false,
+            span: crate::build::lower::ets2aim::span::synthetic_span(),
+        }
+    }
+
+    /// `const parent = PUV2ViewBase.contextStack && PUV2ViewBase.contextStack.length ?
+    /// PUV2ViewBase.contextStack[PUV2ViewBase.contextStack.length - 1] : null;`
+    fn builder_parent_statement() -> aim::Statement {
+        let stack = || class::aim_member(class::aim_ident("PUV2ViewBase"), "contextStack");
+        let length = || class::aim_member(stack(), "length");
+        let test = class::aim_logical(stack(), "&&", length());
+        let consequent = aim::Expression::ComputedMember(aim::ComputedMemberExpression {
+            object: Box::new(stack()),
+            expression: Box::new(aim::Expression::Binary(aim::BinaryExpression {
+                left: Box::new(length()),
+                operator: "-".to_string(),
+                right: Box::new(aim::Expression::Numeric(aim::NumericLiteral {
+                    raw: "1".to_string(),
+                    span: crate::build::lower::ets2aim::span::synthetic_span(),
+                })),
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            })),
+            optional: false,
+            span: crate::build::lower::ets2aim::span::synthetic_span(),
+        });
+        let conditional = aim::Expression::Conditional(aim::ConditionalExpression {
+            test: Box::new(test),
+            consequent: Box::new(consequent),
+            alternate: Box::new(aim::Expression::Null(aim::NullLiteral {
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            })),
+            span: crate::build::lower::ets2aim::span::synthetic_span(),
+        });
+        aim::Statement::Declaration(aim::Declaration::Variable(aim::VariableDeclaration {
+            kind: aim::VariableKind::Const,
+            declarations: vec![aim::VariableDeclarator {
+                binding: aim::BindingPattern::Identifier(
+                    crate::build::stage::pre_define::COMPONENT_CONSTRUCTOR_PARENT.to_string(),
+                ),
+                type_facts: aim::TypeFacts::none(),
+                init: Some(conditional),
+                definite: false,
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }],
+            is_declare: false,
+            span: crate::build::lower::ets2aim::span::synthetic_span(),
+        }))
+    }
+
+    /// The `registerNamedRoute` footer of one `@Entry` page, as AIM.
+    #[allow(clippy::too_many_arguments)] // the footer's own facts, all distinct
+    fn route_footer_aim(
+        form: ModulePackageForm,
+        component: &str,
+        bundle: &str,
+        module_name: &str,
+        page_module: &str,
+        page: &str,
+        entry: &EntryArguments,
+        lookup: &dyn Fn(&str) -> Option<aim::Expression>,
+    ) -> Result<aim::Statement, String> {
+        let page_full_path = format!("{page_module}/src/main/ets/{page}");
+        let page_path = form.page_path(page, &page_full_path);
+        let page_full_path = form.page_full_path(&page_full_path);
+        let object = aim::Expression::Object(aim::ObjectExpression {
+            properties: vec![
+                aim_object_property("bundleName", footer_value_aim(&form.bundle(bundle))),
+                aim_object_property("moduleName", footer_value_aim(&form.module(module_name))),
+                aim_object_property("pagePath", class::aim_string(&page_path)),
+                aim_object_property("pageFullPath", class::aim_string(&page_full_path)),
+                aim_object_property("integratedHsp", class::aim_string(form.integrated_hsp())),
+                aim_object_property("moduleType", class::aim_string(form.module_type())),
+            ],
+            span: crate::build::lower::ets2aim::span::synthetic_span(),
+        });
+        let storage = if let Some(storage) = &entry.storage {
+            Some(
+                lookup(storage).ok_or_else(|| {
+                    format!("{component}: the @Entry storage expression did not lower")
+                })?,
+            )
+        } else if entry.use_shared_storage {
+            Some(aim::Expression::Conditional(aim::ConditionalExpression {
+                test: Box::new(aim::Expression::Boolean(aim::BooleanLiteral {
+                    value: true,
+                    span: crate::build::lower::ets2aim::span::synthetic_span(),
+                })),
+                consequent: Box::new(class::aim_call(
+                    class::aim_member(class::aim_ident("LocalStorage"), "getShared"),
+                    Vec::new(),
+                )),
+                alternate: Box::new(class::aim_undefined()),
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }))
+        } else {
+            None
+        };
+        let construct = |route: aim::Expression| -> aim::Expression {
+            let mut arguments: Vec<aim::Expression> = vec![
+                class::aim_undefined(),
+                aim::Expression::Object(aim::ObjectExpression {
+                    properties: Vec::new(),
+                    span: crate::build::lower::ets2aim::span::synthetic_span(),
+                }),
+            ];
+            if let Some(storage) = &storage {
+                arguments.push(storage.clone());
+            }
+            let call = class::aim_call(
+                class::aim_ident("registerNamedRoute"),
+                vec![
+                    aim::Expression::Arrow(aim::ArrowFunctionExpression {
+                        params: Vec::new(),
+                        return_type_facts: aim::TypeFacts::none(),
+                        body: aim::ArrowBody::Expression(Box::new(aim::Expression::New(
+                            aim::NewExpression {
+                                callee: Box::new(class::aim_ident(component)),
+                                arguments,
+                                span: crate::build::lower::ets2aim::span::synthetic_span(),
+                            },
+                        ))),
+                        is_async: false,
+                        span: crate::build::lower::ets2aim::span::synthetic_span(),
+                    }),
+                    route,
+                    object.clone(),
+                ],
+            );
+            call
+        };
+        let empty = || class::aim_string("");
+        if !entry.object {
+            return Ok(class::aim_expr(construct(empty())));
+        }
+        let Some(route_name) = &entry.route_name else {
+            return Ok(aim::Statement::Block(aim::Block {
+                directives: Vec::new(),
+                statements: vec![class::aim_expr(construct(empty()))],
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }));
+        };
+        let route_name = lookup(route_name)
+            .ok_or_else(|| format!("{component}: the @Entry route name did not lower"))?;
+        let named = class::aim_expr(construct(class::aim_ident("routeNameNode")));
+        let mut statements = vec![let_route_name(route_name)];
+        if entry.storage.is_none() && !entry.use_shared_storage {
+            statements.push(named);
+        } else {
+            statements.push(aim::Statement::If(aim::IfStatement {
+                test: aim::Expression::Binary(aim::BinaryExpression {
+                    left: Box::new(class::aim_ident("routeNameNode")),
+                    operator: "!=".to_string(),
+                    right: Box::new(class::aim_undefined()),
+                    span: crate::build::lower::ets2aim::span::synthetic_span(),
+                }),
+                consequent: Box::new(aim::Statement::Block(aim::Block {
+                    directives: Vec::new(),
+                    statements: vec![named],
+                    span: crate::build::lower::ets2aim::span::synthetic_span(),
+                })),
+                alternate: Some(Box::new(aim::Statement::Block(aim::Block {
+                    directives: Vec::new(),
+                    statements: vec![class::aim_expr(construct(empty()))],
+                    span: crate::build::lower::ets2aim::span::synthetic_span(),
+                }))),
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }));
+        }
+        Ok(aim::Statement::Block(aim::Block {
+            directives: Vec::new(),
+            statements,
+            span: crate::build::lower::ets2aim::span::synthetic_span(),
+        }))
+    }
+
+    /// `let routeNameNode = <expression>;`
+    fn let_route_name(expression: aim::Expression) -> aim::Statement {
+        aim::Statement::Declaration(aim::Declaration::Variable(aim::VariableDeclaration {
+            kind: aim::VariableKind::Let,
+            declarations: vec![aim::VariableDeclarator {
+                binding: aim::BindingPattern::Identifier("routeNameNode".to_string()),
+                type_facts: aim::TypeFacts::none(),
+                init: Some(expression),
+                definite: false,
+                span: crate::build::lower::ets2aim::span::synthetic_span(),
+            }],
+            is_declare: false,
+            span: crate::build::lower::ets2aim::span::synthetic_span(),
+        }))
+    }
+
+    fn aim_object_property(key: &str, value: aim::Expression) -> aim::ObjectProperty {
+        aim::ObjectProperty {
+            kind: aim::PropertyKind::Init,
+            key: Some(key.to_string()),
+            computed: false,
+            value: Some(value),
+            method: false,
+            shorthand: false,
+            span: crate::build::lower::ets2aim::span::synthetic_span(),
+        }
+    }
+
+    fn footer_value_aim(value: &FooterValue) -> aim::Expression {
+        match value {
+            FooterValue::Literal(text) => class::aim_string(text),
+            FooterValue::Identifier(name) => class::aim_ident(name),
+        }
+    }
+
+    /// One statement AIM has no node for, kept as its own bytes (the transitional carrier the
+    /// shared lowering's refusal already falls back to).
+    fn pending_statement(raw: &str, start: usize, end: usize) -> aim::Statement {
+        #[expect(deprecated)]
+        {
+            aim::Statement::PendingDeclaration(aim::PendingDeclaration {
+                raw: raw.to_string(),
+                span: aim::AimSpan::new(start as u32, end as u32),
+            })
+        }
+    }
+
+    fn is_import_equals(line: &str) -> bool {
+        let text = line.trim_start();
+        let Some(rest) = text.strip_prefix("import ") else {
+            return false;
+        };
+        rest.contains("= require(")
+    }
+
+// ===========================================================================
+// R7C in-situ gate: the direct expansion vs the expanded text, through the writer
+// ===========================================================================
+
+#[cfg(test)]
+mod aim_expand_gate {
+    use super::*;
+    use crate::aim::backend::abc::lower::ProgramLowering;
+    use crate::aim::backend::abc::writer::write_program;
+
+    const RECORD: &str = "entry/src/main/ets/pages/Index";
+
+    fn abc(file: &aim::AimFile) -> Vec<u8> {
+        let mut lowering = ProgramLowering::new();
+        lowering.push(file, RECORD).expect("the AIM must lower");
+        write_program(&lowering.finish().program).expect("the program must write")
+    }
+
+    /// This fixture's component table, dropped before the next fixture installs its own.
+    fn install_fixture_index(directory: &std::path::Path, source: &str) {
+        const FIXTURE_SOURCE: &str = "input";
+        crate::build::compile::component_index::clear_gate_index();
+        crate::build::compile::component_index::restore_source(None);
+        let owner = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("fixture")
+            .to_string();
+        let declarations = crate::build::compile::component_index::scan_declarations(
+            &owner,
+            FIXTURE_SOURCE,
+            source,
+        );
+        if declarations.is_empty() {
+            return;
+        }
+        let mut table = Default::default();
+        crate::build::compile::component_index::record(
+            &mut table,
+            &owner,
+            FIXTURE_SOURCE,
+            declarations,
+        );
+        crate::build::compile::component_index::set_gate_index(table);
+        crate::build::compile::component_index::set_current_source(&owner, FIXTURE_SOURCE);
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_change_events() {
+        let name = std::env::var("PROBE_CLASS_FIXTURE").expect("PROBE_CLASS_FIXTURE");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join(&name);
+        let source = std::fs::read_to_string(fixture.join("input.ets")).expect("input");
+        let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
+        let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
+        let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
+        let (source, _) = crate::build::ets_compile::mask_concurrent(&masked);
+        let opts = TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        };
+        install_fixture_index(&fixture, &source);
+        let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
+            crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
+            _ => V1_PROTOCOL,
+        };
+        let text = super::expand_component_file_with(&source, &opts, protocol).expect("text");
+        let text_aim = crate::build::lower::staged_text::lower(&text).expect("text aim");
+        let direct = super::aim_expand::expand_component_file_aim(&source, &opts, protocol)
+            .expect("direct");
+        for (label, file) in [("text", &text_aim), ("direct", &direct)] {
+            // The whole file first: a `create` argument or a top-level statement can carry the
+            // binding too, and the class-method walk below would miss those.
+            let mut file_total = 0usize;
+            let mut file_sites: Vec<String> = Vec::new();
+            for statement in &file.statements {
+                file_total += count_change_event_sites(statement, "", &mut file_sites);
+            }
+            println!("{label} file changeEvent total={file_total} {file_sites:?}");
+            let mut total = 0usize;
+            let mut per_member: Vec<String> = Vec::new();
+            for statement in &file.statements {
+                let class = match statement {
+                    aim::Statement::Declaration(aim::Declaration::Class(class)) => Some(class),
+                    aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
+                        match export.declaration.as_deref() {
+                            Some(aim::Declaration::Class(class)) => Some(class),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let Some(class) = class else { continue };
+                for member in &class.members {
+                    let (key, statements) = match member {
+                        aim::ClassElement::Method(method) => {
+                            let body = method
+                                .body
+                                .as_ref()
+                                .map(|body| body.statements.as_slice())
+                                .unwrap_or(&[]);
+                            (method.key.clone(), body)
+                        }
+                        aim::ClassElement::Property(property) => {
+                            let mut count = 0usize;
+                            let mut sites: Vec<String> = Vec::new();
+                            if let Some(init) = property.init.as_ref() {
+                                count += count_change_event_sites_expression(init, "", &mut sites);
+                            }
+                            if count > 0 {
+                                per_member.push(format!(
+                                    "{}.{}(field)={count} {sites:?}",
+                                    class.name, property.key
+                                ));
+                            }
+                            total += count;
+                            continue;
+                        }
+                        aim::ClassElement::StaticBlock(block) => {
+                            let mut count = 0usize;
+                            let mut sites: Vec<String> = Vec::new();
+                            for inner in &block.body {
+                                count += count_change_event_sites(inner, "", &mut sites);
+                            }
+                            if count > 0 {
+                                per_member.push(format!("{}.<static>={count} {sites:?}", class.name));
+                            }
+                            total += count;
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    let mut count = 0usize;
+                    let mut sites: Vec<String> = Vec::new();
+                    for inner in statements {
+                        count += count_change_event_sites(inner, "", &mut sites);
+                    }
+                    if count > 0 {
+                        per_member.push(format!("{}.{}={count} {:?}", class.name, key, sites));
+                    }
+                    total += count;
+                }
+            }
+            println!("{label} changeEvent total={total} {:?}", per_member);
+        }
+    }
+
+    /// Objects with a `changeEvent` member, with the nearest call callee as context.
+    fn count_change_event_sites(statement: &aim::Statement, context: &str, out: &mut Vec<String>) -> usize {
+        match statement {
+            aim::Statement::Expression(expression) => {
+                count_change_event_sites_expression(&expression.expression, context, out)
+            }
+            aim::Statement::Block(block) => block
+                .statements
+                .iter()
+                .map(|inner| count_change_event_sites(inner, context, out))
+                .sum(),
+            aim::Statement::If(node) => {
+                count_change_event_sites(&node.consequent, context, out)
+                    + node
+                        .alternate
+                        .as_ref()
+                        .map(|alternate| count_change_event_sites(alternate, context, out))
+                        .unwrap_or(0)
+            }
+            aim::Statement::Return(node) => node
+                .argument
+                .as_ref()
+                .map(|argument| count_change_event_sites_expression(argument, context, out))
+                .unwrap_or(0),
+            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => variable
+                .declarations
+                .iter()
+                .filter_map(|declarator| declarator.init.as_ref())
+                .map(|init| count_change_event_sites_expression(init, context, out))
+                .sum(),
+            aim::Statement::For(node) => {
+                count_change_event_sites(&node.body, context, out)
+                    + node
+                        .update
+                        .as_ref()
+                        .map(|update| count_change_event_sites_expression(update, context, out))
+                        .unwrap_or(0)
+            }
+            aim::Statement::ForOf(node) => count_change_event_sites(&node.body, context, out),
+            aim::Statement::While(node) => {
+                count_change_event_sites(&node.body, context, out)
+                    + count_change_event_sites_expression(&node.test, context, out)
+            }
+            aim::Statement::DoWhile(node) => {
+                count_change_event_sites(&node.body, context, out)
+                    + count_change_event_sites_expression(&node.test, context, out)
+            }
+            aim::Statement::Switch(node) => {
+                let mut sum = count_change_event_sites_expression(&node.discriminant, context, out);
+                for case in &node.cases {
+                    if let Some(test) = &case.test {
+                        sum += count_change_event_sites_expression(test, context, out);
+                    }
+                    for inner in &case.statements {
+                        sum += count_change_event_sites(inner, context, out);
+                    }
+                }
+                sum
+            }
+            aim::Statement::Try(node) => {
+                let mut sum = count_change_event_sites(
+                    &aim::Statement::Block(node.block.clone()),
+                    context,
+                    out,
+                );
+                if let Some(handler) = &node.handler {
+                    sum += count_change_event_sites(
+                        &aim::Statement::Block(handler.body.clone()),
+                        context,
+                        out,
+                    );
+                }
+                if let Some(finalizer) = &node.finalizer {
+                    sum += count_change_event_sites(
+                        &aim::Statement::Block(finalizer.clone()),
+                        context,
+                        out,
+                    );
+                }
+                sum
+            }
+            aim::Statement::Labeled(node) => count_change_event_sites(&node.body, context, out),
+            _ => 0,
+        }
+    }
+
+    fn count_change_event_sites_expression(
+        expression: &aim::Expression,
+        context: &str,
+        out: &mut Vec<String>,
+    ) -> usize {
+        use aim::Expression as E;
+        match expression {
+            E::Object(object) => {
+                let own = if object
+                    .properties
+                    .iter()
+                    .any(|property| property.key.as_deref() == Some("changeEvent"))
+                {
+                    out.push(format!("[{context}]"));
+                    1
+                } else {
+                    0
+                };
+                own + object
+                    .properties
+                    .iter()
+                    .filter_map(|property| property.value.as_ref())
+                    .map(|value| count_change_event_sites_expression(value, context, out))
+                    .sum::<usize>()
+            }
+            E::Call(call) => {
+                let callee = match call.callee.as_ref() {
+                    E::StaticMember(member) => format!("{}.{}", expression_detail(&member.object), member.property),
+                    E::Identifier(identifier) => identifier.name.clone(),
+                    _ => String::new(),
+                };
+                let context = if callee.is_empty() {
+                    context.to_string()
+                } else {
+                    callee
+                };
+                count_change_event_sites_expression(&call.callee, context.as_str(), out)
+                    + call
+                        .arguments
+                        .iter()
+                        .map(|argument| match argument {
+                            aim::Argument::Expression(expression) => {
+                                count_change_event_sites_expression(expression, context.as_str(), out)
+                            }
+                            aim::Argument::Spread(spread) => {
+                                count_change_event_sites_expression(&spread.argument, context.as_str(), out)
+                            }
+                        })
+                        .sum::<usize>()
+            }
+            E::Arrow(arrow) => match &arrow.body {
+                aim::ArrowBody::Block(block) => block
+                    .statements
+                    .iter()
+                    .map(|inner| count_change_event_sites(inner, context, out))
+                    .sum(),
+                aim::ArrowBody::Expression(expression) => {
+                    count_change_event_sites_expression(expression, context, out)
+                }
+            },
+            E::Parenthesized(paren) => count_change_event_sites_expression(&paren.expression, context, out),
+            E::StaticMember(member) => count_change_event_sites_expression(&member.object, context, out),
+            E::ComputedMember(member) => {
+                count_change_event_sites_expression(&member.object, context, out)
+                    + count_change_event_sites_expression(&member.expression, context, out)
+            }
+            E::Conditional(conditional) => {
+                count_change_event_sites_expression(&conditional.test, context, out)
+                    + count_change_event_sites_expression(&conditional.consequent, context, out)
+                    + count_change_event_sites_expression(&conditional.alternate, context, out)
+            }
+            E::Assignment(assignment) => count_change_event_sites_expression(&assignment.right, context, out),
+            E::Binary(binary) => {
+                count_change_event_sites_expression(&binary.left, context, out)
+                    + count_change_event_sites_expression(&binary.right, context, out)
+            }
+            E::Array(array) => array
+                .elements
+                .iter()
+                .map(|element| match element {
+                    aim::ArrayElement::Expression(expression) => {
+                        count_change_event_sites_expression(expression, context, out)
+                    }
+                    _ => 0,
+                })
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    /// Objects with a `changeEvent` member, counted recursively.
+    fn count_change_event_statement(statement: &aim::Statement) -> usize {
+        match statement {
+            aim::Statement::Expression(expression) => count_change_event_expression(&expression.expression),
+            aim::Statement::Block(block) => block
+                .statements
+                .iter()
+                .map(count_change_event_statement)
+                .sum(),
+            aim::Statement::If(node) => {
+                count_change_event_statement(&node.consequent)
+                    + node
+                        .alternate
+                        .as_ref()
+                        .map(|alternate| count_change_event_statement(alternate))
+                        .unwrap_or(0)
+            }
+            aim::Statement::Return(node) => node
+                .argument
+                .as_ref()
+                .map(count_change_event_expression)
+                .unwrap_or(0),
+            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => variable
+                .declarations
+                .iter()
+                .filter_map(|declarator| declarator.init.as_ref())
+                .map(count_change_event_expression)
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    fn count_change_event_expression(expression: &aim::Expression) -> usize {
+        use aim::Expression as E;
+        match expression {
+            E::Object(object) => {
+                let own = usize::from(
+                    object
+                        .properties
+                        .iter()
+                        .any(|property| property.key.as_deref() == Some("changeEvent")),
+                );
+                own + object
+                    .properties
+                    .iter()
+                    .filter_map(|property| property.value.as_ref())
+                    .map(count_change_event_expression)
+                    .sum::<usize>()
+            }
+            E::Call(call) => {
+                count_change_event_expression(&call.callee)
+                    + call
+                        .arguments
+                        .iter()
+                        .map(|argument| match argument {
+                            aim::Argument::Expression(expression) => count_change_event_expression(expression),
+                            aim::Argument::Spread(spread) => count_change_event_expression(&spread.argument),
+                        })
+                        .sum::<usize>()
+            }
+            E::Arrow(arrow) => match &arrow.body {
+                aim::ArrowBody::Block(block) => block
+                    .statements
+                    .iter()
+                    .map(count_change_event_statement)
+                    .sum(),
+                aim::ArrowBody::Expression(expression) => count_change_event_expression(expression),
+            },
+            E::Parenthesized(paren) => count_change_event_expression(&paren.expression),
+            E::StaticMember(member) => count_change_event_expression(&member.object),
+            E::ComputedMember(member) => {
+                count_change_event_expression(&member.object) + count_change_event_expression(&member.expression)
+            }
+            E::Conditional(conditional) => {
+                count_change_event_expression(&conditional.test)
+                    + count_change_event_expression(&conditional.consequent)
+                    + count_change_event_expression(&conditional.alternate)
+            }
+            E::Assignment(assignment) => count_change_event_expression(&assignment.right),
+            E::Binary(binary) => {
+                count_change_event_expression(&binary.left) + count_change_event_expression(&binary.right)
+            }
+            E::Array(array) => array
+                .elements
+                .iter()
+                .map(|element| match element {
+                    aim::ArrayElement::Expression(expression) => count_change_event_expression(expression),
+                    _ => 0,
+                })
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_class_members() {
+        let name = std::env::var("PROBE_CLASS_FIXTURE").expect("PROBE_CLASS_FIXTURE");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join(&name);
+        let source = std::fs::read_to_string(fixture.join("input.ets")).expect("input");
+        let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
+        let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
+        let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
+        let (source, _) = crate::build::ets_compile::mask_concurrent(&masked);
+        let opts = TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        };
+        install_fixture_index(&fixture, &source);
+        let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
+            crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
+            _ => V1_PROTOCOL,
+        };
+        eprintln!(
+            "PROBE_FLAG pre-text={}",
+            crate::build::ets::api_available::uses_recycle_render_stack()
+        );
+        let text = super::expand_component_file_with(&source, &opts, protocol).expect("text");
+        eprintln!(
+            "PROBE_FLAG post-text={}",
+            crate::build::ets::api_available::uses_recycle_render_stack()
+        );
+        let text_aim = crate::build::lower::staged_text::lower(&text).expect("text aim");
+        let direct = super::aim_expand::expand_component_file_aim(&source, &opts, protocol)
+            .expect("direct");
+        for (label, file) in [("text", &text_aim), ("direct", &direct)] {
+            for (index, statement) in file.statements.iter().enumerate() {
+                println!("{label} top[{index}] {}", top_kind(statement));
+                let class = match statement {
+                    aim::Statement::Declaration(aim::Declaration::Class(class)) => Some(class),
+                    aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
+                        match export.declaration.as_deref() {
+                            Some(aim::Declaration::Class(class)) => Some(class),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let Some(class) = class else { continue };
+                println!(
+                    "{label} class {} decorators={:?}",
+                    class.name,
+                    class
+                        .decorators
+                        .iter()
+                        .map(|decorator| decorator.name.clone())
+                        .collect::<Vec<_>>()
+                );
+                for member in &class.members {
+                    match member {
+                        aim::ClassElement::Method(method) => {
+                            let body = method
+                                .body
+                                .as_ref()
+                                .map(|body| body.statements.len())
+                                .unwrap_or(0);
+                            println!(
+                                "{label}   method {} params={} stmts={body}",
+                                method.key,
+                                method.params.len()
+                            );
+                            if let Some(body) = &method.body {
+                                for (index, inner) in body.statements.iter().enumerate() {
+                                    println!(
+                                        "{label}     [{index}] {} {}",
+                                        statement_kind(inner),
+                                        statement_detail(inner)
+                                    );
+                                }
+                            }
+                        }
+                        aim::ClassElement::Property(property) => {
+                            println!(
+                                "{label}   property {} decorators={:?}",
+                                property.key,
+                                property.decorators.iter().map(|d| d.name.clone()).collect::<Vec<_>>()
+                            )
+                        }
+                        aim::ClassElement::StaticBlock(block) => {
+                            println!("{label}   static block {}", block.body.len())
+                        }
+                        aim::ClassElement::Accessor(_) => println!("{label}   accessor"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// A one-line detail for a statement: the call's callee name and its argument kinds.
+    fn statement_detail(statement: &aim::Statement) -> String {
+        match statement {
+            aim::Statement::Expression(expression) => expression_detail(&expression.expression),
+            aim::Statement::If(node) => {
+                let mut names = Vec::new();
+                collect_sequence(&node.consequent, &mut names);
+                format!("if{{{}}}", names.join(","))
+            }
+            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => format!(
+                "const {}",
+                variable
+                    .declarations
+                    .iter()
+                    .map(|declarator| {
+                        let name = match &declarator.binding {
+                            aim::BindingPattern::Identifier(name) => name.clone(),
+                            _ => "?".to_string(),
+                        };
+                        let init = declarator
+                            .init
+                            .as_ref()
+                            .map(|init| format!("={}", expression_detail(init)))
+                            .unwrap_or_default();
+                        format!("{name}{init}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            aim::Statement::Declaration(_) => "declaration".to_string(),
+            aim::Statement::Return(node) => format!(
+                "return {}",
+                node.argument
+                    .as_ref()
+                    .map(expression_detail)
+                    .unwrap_or_default()
+            ),
+            aim::Statement::For(node) => {
+                let mut out = Vec::new();
+                collect_sequence(&node.body, &mut out);
+                format!("for{{{}}}", out.join("; "))
+            }
+            aim::Statement::ForOf(node) => {
+                let mut out = Vec::new();
+                collect_sequence(&node.body, &mut out);
+                format!("forof{{{}}}", out.join("; "))
+            }
+            aim::Statement::While(node) => {
+                let mut out = Vec::new();
+                collect_sequence(&node.body, &mut out);
+                format!("while{{{}}}", out.join("; "))
+            }
+            aim::Statement::Try(node) => {
+                let mut out = Vec::new();
+                collect_sequence(&aim::Statement::Block(node.block.clone()), &mut out);
+                format!("try{{{}}}", out.join("; "))
+            }
+            aim::Statement::Switch(node) => {
+                let mut out = Vec::new();
+                for case in &node.cases {
+                    for inner in &case.statements {
+                        out.push(statement_detail(inner));
+                    }
+                }
+                format!("switch{{{}}}", out.join("; "))
+            }
+            aim::Statement::Block(block) => format!(
+                "{{{{{}}}}}",
+                block
+                    .statements
+                    .iter()
+                    .map(statement_detail)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            _ => String::new(),
+        }
+    }
+
+    fn expression_detail(expression: &aim::Expression) -> String {
+        use aim::Expression as E;
+        match expression {
+            E::Call(call) => {
+                let arguments = call
+                    .arguments
+                    .iter()
+                    .map(|argument| match argument {
+                        aim::Argument::Expression(expression) => argument_kind(expression),
+                        aim::Argument::Spread(_) => "spread".to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("call {}({arguments})", expression_detail(&call.callee))
+            }
+            E::StaticMember(member) => {
+                format!("{}.{}", expression_detail(&member.object), member.property)
+            }
+            E::Identifier(identifier) => identifier.name.clone(),
+            E::This(_) => "this".to_string(),
+            E::Arrow(arrow) => {
+                let body = match &arrow.body {
+                    aim::ArrowBody::Block(block) => format!(
+                        "{{{}}}",
+                        block
+                            .statements
+                            .iter()
+                            .map(statement_detail)
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ),
+                    aim::ArrowBody::Expression(expression) => expression_detail(expression),
+                };
+                format!("arrow({body})")
+            }
+            E::Object(object) => {
+                let properties = object
+                    .properties
+                    .iter()
+                    .map(|property| property.key.clone().unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("object{{{properties}}}")
+            }
+            E::Conditional(node) => format!(
+                "({}?{}:{})",
+                expression_detail(&node.test),
+                expression_detail(&node.consequent),
+                expression_detail(&node.alternate)
+            ),
+            E::Assignment(node) => format!(
+                "{}=>{}",
+                expression_detail(&node.right),
+                "assigned"
+            ),
+            E::Binary(node) => format!(
+                "{}{}{}",
+                expression_detail(&node.left),
+                node.operator,
+                expression_detail(&node.right)
+            ),
+            E::New(node) => format!(
+                "new {}({})",
+                expression_detail(&node.callee),
+                node.arguments
+                    .iter()
+                    .map(argument_kind)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            E::Array(node) => format!("[{}]", node.elements.len()),
+            E::Template(node) => format!("template({})", node.expressions.len()),
+            _ => "?".to_string(),
+        }
+    }
+
+    fn argument_kind(expression: &aim::Expression) -> String {
+        use aim::Expression as E;
+        match expression {
+            E::Object(object) => format!(
+                "object{{{}}}",
+                object
+                    .properties
+                    .iter()
+                    .map(|property| format!(
+                        "{}={}",
+                        property.key.clone().unwrap_or_default(),
+                        property
+                            .value
+                            .as_ref()
+                            .map(argument_kind)
+                            .unwrap_or_default()
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            E::Arrow(_) => expression_detail(expression),
+            E::Call(_) => format!("call:{}", expression_detail(expression)),
+            E::StaticMember(_) => format!("member:{}", expression_detail(expression)),
+            E::Identifier(identifier) => format!("id:{}", identifier.name),
+            E::String(literal) => format!("str:{:?}", literal.value),
+            E::Numeric(literal) => format!("num:{}", literal.raw),
+            E::Conditional(_) => "conditional".to_string(),
+            _ => "?".to_string(),
+        }
+    }
+
+    /// One top-level statement's AIM variant name, for the class probe.
+    fn top_kind(statement: &aim::Statement) -> String {
+        match statement {
+            aim::Statement::Declaration(aim::Declaration::Class(class)) => {
+                format!("class {}", class.name)
+            }
+            aim::Statement::Declaration(aim::Declaration::Function(function)) => {
+                format!("function {}", function.name)
+            }
+            aim::Statement::Declaration(aim::Declaration::Interface(interface)) => {
+                format!("interface {}", interface.name)
+            }
+            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => {
+                format!("variable {} declarators", variable.declarations.len())
+            }
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::Import(import)) => {
+                format!(
+                    "import [{}] from {}",
+                    import
+                        .specifiers
+                        .iter()
+                        .map(|specifier| match specifier {
+                            aim::ImportSpecifier::Named { local, .. } => local.clone(),
+                            aim::ImportSpecifier::Default { local, .. } => local.clone(),
+                            aim::ImportSpecifier::Namespace { local, .. } => local.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    import.source
+                )
+            }
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(export)) => {
+                match export.declaration.as_deref() {
+                    Some(aim::Declaration::Class(class)) => format!("export class {}", class.name),
+                    Some(_) => "export declaration".to_string(),
+                    None => "export named".to_string(),
+                }
+            }
+            aim::Statement::Expression(_) => "expression".to_string(),
+            aim::Statement::If(_) => "if".to_string(),
+            _ => "other".to_string(),
+        }
+    }
+
+    /// The construction sequence a statement block runs: declarations, call callees and
+    /// assignments, so two arms' `if` bodies can be compared statement by statement.
+    fn collect_sequence(statement: &aim::Statement, out: &mut Vec<String>) {
+        match statement {
+            aim::Statement::Block(block) => {
+                for inner in &block.statements {
+                    collect_sequence(inner, out);
+                }
+            }
+            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => {
+                for declarator in &variable.declarations {
+                    let name = match &declarator.binding {
+                        aim::BindingPattern::Identifier(name) => name.clone(),
+                        _ => "?".to_string(),
+                    };
+                    let init = declarator
+                        .init
+                        .as_ref()
+                        .map(|init| format!("={}", expression_detail(init)))
+                        .unwrap_or_default();
+                    out.push(format!("const {name}{init}"));
+                }
+            }
+            aim::Statement::Expression(expression) => {
+                out.push(expression_detail(&expression.expression));
+            }
+            other => out.push(statement_kind(other).to_string()),
+        }
+    }
+
+    /// The names a statement declares, recursed through blocks and if-statements.
+    fn collect_decl_names(statement: &aim::Statement, out: &mut Vec<String>) {
+        match statement {
+            aim::Statement::Block(block) => {
+                for inner in &block.statements {
+                    collect_decl_names(inner, out);
+                }
+            }
+            aim::Statement::Declaration(aim::Declaration::Variable(variable)) => {
+                for declarator in &variable.declarations {
+                    if let aim::BindingPattern::Identifier(name) = &declarator.binding {
+                        out.push(name.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// One statement's AIM variant name, for the class probe.
+    fn statement_kind(statement: &aim::Statement) -> &'static str {
+        use aim::Statement as S;
+        match statement {
+            S::Block(_) => "Block",
+            S::Expression(_) => "Expression",
+            S::Declaration(_) => "Declaration",
+            S::ModuleDeclaration(_) => "ModuleDeclaration",
+            S::If(_) => "If",
+            S::Return(_) => "Return",
+            S::For(_) => "For",
+            S::While(_) => "While",
+            S::Throw(_) => "Throw",
+            S::Try(_) => "Try",
+            S::Switch(_) => "Switch",
+            _ => "other",
+        }
+    }
+
+    #[test]
+    fn the_direct_expansion_matches_the_expanded_text() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(&root)
+            .expect("fixtures")
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        entries.sort();
+        let opts = TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        };
+        let mut compared = 0usize;
+        let mut mismatched: Vec<String> = Vec::new();
+        let mut refused: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for directory in entries {
+            let input = directory.join("input.ets");
+            if !input.is_file() {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(&input) else {
+                continue;
+            };
+            // The same pre-expansion chain `ets_transpile::prepare` runs: the component route
+            // reads the rewritten/masked source in production, so the comparison reads it too.
+            let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
+            let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
+            let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
+            let (masked, _) = crate::build::ets_compile::mask_concurrent(&masked);
+            let source = masked;
+            // This fixture's own structs are the components its call sites can name: a
+            // `Child({…})` only takes the child path (`child_params` / `link_replacement` /
+            // `rewrite_dollar_reads`) when the index knows the declaration. Without the table
+            // both arms fell into the built-in `create()` path and the comparison judged a
+            // construction production never runs.
+            install_fixture_index(&directory, &source);
+            let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
+                crate::build::lower::ui_syntax::route::Route::None => {
+                    *refused.entry("no component route".to_string()).or_default() += 1;
+                    continue;
+                }
+                crate::build::lower::ui_syntax::route::Route::V1 => V1_PROTOCOL,
+                crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
+            };
+            let flag_before_text = crate::build::ets::api_available::uses_recycle_render_stack();
+            let text = match super::expand_component_file_with(&source, &opts, protocol) {
+                Ok(text) => text,
+                Err(reason) => {
+                    *refused.entry(format!("text: {reason}")).or_default() += 1;
+                    continue;
+                }
+            };
+            let Some(text_aim) = crate::build::lower::staged_text::lower(&text) else {
+                *refused
+                    .entry("the expanded text does not lower".to_string())
+                    .or_default() += 1;
+                continue;
+            };
+            let flag_before_direct = crate::build::ets::api_available::uses_recycle_render_stack();
+            if std::env::var("PROBE_FLAG").is_ok() {
+                eprintln!(
+                    "FLAG {} text={flag_before_text} direct={flag_before_direct}",
+                    directory
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                );
+            }
+            let direct = match super::aim_expand::expand_component_file_aim(&source, &opts, protocol)
+            {
+                Ok(direct) => direct,
+                Err(reason) => {
+                    *refused.entry(reason).or_default() += 1;
+                    continue;
+                }
+            };
+            compared += 1;
+            let expected = abc(&text_aim);
+            let actual = abc(&direct);
+            if expected != actual {
+                let name = directory
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                mismatched.push(name.clone());
+            }
+        }
+        // Text-emitter deviations registered against the reference: the **direct** arm matches
+        // `golden.ts` for each of these, and the old text emitter does not. They are not direct
+        // construction defects, so the gate reports them separately instead of failing on them.
+        // Evidence per fixture is in `work/migrate-align/STATE.md` §9.2 (golden line numbers and
+        // both arms' shapes). Adding an entry needs a golden citation; removing one means the
+        // text emitter caught up.
+        const TEXT_ARM_DEVIATIONS: [&str; 5] = [
+            // golden.ts:90/100/112/122 — `builder: { builder: () => { … } }` (two levels);
+            // the text arm emits `builder: popupContent('hello')` (one level). The extra
+            // anonymous sources (flattened_sources 33 vs 29) are the four inner `#builder`
+            // arrows, i.e. exactly the four `.bindPopup` sites.
+            "bind-popup-global-builder",
+            // golden.ts:207/:216 — a nested conditional wraps each branch
+            // (`cond ? { builder: () => { MyMenu.call(this) } } : …`); the text arm keeps the
+            // whole nested conditional under one `{ builder: … }`.
+            "conditional-builder",
+            // golden.ts:1646-1651 — `builder: { builder: () => { PopupBuilder.call(this, …) } }`
+            // plus the `Gesture.create(GesturePriority.Low) … pop()` expansion; the text arm
+            // emits the single-level `builder: PopupBuilder(…)`.
+            "configuration-page",
+            // golden — `PopupBuilder.call(this, this, PopTips[2], …)`: the text arm forwards the
+            // call without the `call(this, this, …)` re-spelling.
+            "proxy-group-item",
+            // The text arm's frame reads one `wide`+`jmp` pair differently (first diff `ins@77`);
+            // the direct arm matches the reference's segment.
+            "reusable-guard-boundary",
+        ];
+        println!(
+            "AIM-EXPAND compared={compared} mismatched={} registered={} refused={refused:?}",
+            mismatched.len(),
+            TEXT_ARM_DEVIATIONS.len()
+        );
+        for name in mismatched.iter().take(60) {
+            println!("  MISMATCH {name}");
+        }
+        let unregistered: Vec<&String> = mismatched
+            .iter()
+            .filter(|name| !TEXT_ARM_DEVIATIONS.contains(&name.as_str()))
+            .collect();
+        // A registered deviation that no longer differs means the text emitter caught up: drop
+        // the entry rather than let a stale allowance hide a future regression.
+        let healed: Vec<&str> = TEXT_ARM_DEVIATIONS
+            .iter()
+            .copied()
+            .filter(|name| !mismatched.iter().any(|mismatch| mismatch == name))
+            .collect();
+        println!(
+            "AIM-EXPAND unregistered={} healed={healed:?}",
+            unregistered.len()
+        );
+        assert!(compared > 0, "no fixture file was compared");
+        assert!(
+            unregistered.is_empty(),
+            "{} unregistered mismatches: {unregistered:?}",
+            unregistered.len()
+        );
+    }
+}
 }

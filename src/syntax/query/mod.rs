@@ -23,6 +23,7 @@
 //! second entry beside it.
 
 pub(crate) mod assembly;
+pub(crate) mod build;
 pub(crate) mod decl;
 pub(crate) mod decorators;
 pub(crate) mod facts;

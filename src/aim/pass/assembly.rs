@@ -418,8 +418,53 @@ pub(crate) fn walk_file_expressions(
                 walk_expressions_mut(&mut body.statements, visit);
             }
         }
-        if let Some(frame) = &mut component.build {
-            walk_frame(frame, visit);
+        for item in &mut component.build {
+            walk_frame_item(item, visit);
+        }
+    }
+}
+
+/// Visit the expressions one build-body item holds. Attribute arguments are not modelled (see
+/// `ets2aim::build`'s docs), so the chain contributes nothing here.
+fn walk_frame_item(item: &mut aim::FrameItem, visit: &mut impl FnMut(&mut aim::Expression)) {
+    match item {
+        aim::FrameItem::Frame(frame) => walk_frame(frame, visit),
+        aim::FrameItem::If(branching) => {
+            for branch in &mut branching.branches {
+                if let Some(condition) = &mut branch.condition {
+                    walk_expression(condition, visit);
+                }
+                for item in &mut branch.body {
+                    walk_frame_item(item, visit);
+                }
+            }
+        }
+        aim::FrameItem::Loop(looped) => {
+            walk_expression(&mut looped.source, visit);
+            if let Some(key) = &mut looped.key {
+                walk_expression(key, visit);
+            }
+            for item in &mut looped.body {
+                walk_frame_item(item, visit);
+            }
+        }
+        aim::FrameItem::Repeat(repeat) => {
+            for argument in &mut repeat.source {
+                walk_expression(argument, visit);
+            }
+            for link in &mut repeat.links {
+                for argument in &mut link.arguments {
+                    walk_expression(argument, visit);
+                }
+                if let Some(body) = &mut link.body {
+                    for item in body {
+                        walk_frame_item(item, visit);
+                    }
+                }
+            }
+        }
+        aim::FrameItem::Statement(statement) => {
+            walk_expressions_mut(std::slice::from_mut(statement), visit);
         }
     }
 }
@@ -434,7 +479,7 @@ fn walk_frame(frame: &mut aim::Frame, visit: &mut impl FnMut(&mut aim::Expressio
         }
     }
     for child in &mut frame.children {
-        walk_frame(child, visit);
+        walk_frame_item(child, visit);
     }
 }
 
@@ -591,6 +636,9 @@ fn walk_declaration(
             }
         }
         D::Namespace(declaration) => walk_expressions_mut(&mut declaration.body, visit),
+        // A TypeScript-only declaration holds no expression: its payload is the binding name
+        // and the range (`aim::InterfaceDeclaration`), and AIM models no type position (S9).
+        D::Interface(_) | D::TypeAlias(_) => {}
     }
 }
 
@@ -725,8 +773,9 @@ pub(crate) fn walk_expression(
 /// to `ets_transform::has_runtime_code`, asked on the settled tree instead of on the text.
 ///
 /// The families that erase are the reference's: an `interface` / `type` alias (AIM's
-/// `PendingDeclaration`), an `import type`, an `export type` or an empty export, an empty
-/// statement, and a directive prologue. Everything else keeps the module. The text half answers
+/// `Declaration::Interface` / `Declaration::TypeAlias`, bare or behind an `export`), an
+/// `import type`, an `export type` or an empty export, an empty statement, and a directive
+/// prologue. Everything else keeps the module. The text half answers
 /// `None` when the text does not parse and the caller then keeps the module; there is no such
 /// state here, because the tree exists only for a file that lowered.
 #[expect(deprecated)]
@@ -737,11 +786,22 @@ pub(crate) fn has_runtime_code(file: &aim::AimFile) -> bool {
             // no node for, and the reference emits nothing for either.
             aim::Statement::PendingDeclaration(_) => true,
             aim::Statement::Empty(_) => true,
+            // `interface` / `type`: a declaration a running program cannot observe, so it keeps
+            // the module only if something else does.
+            aim::Statement::Declaration(
+                aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_),
+            ) => true,
             aim::Statement::ModuleDeclaration(declaration) => match declaration {
                 // A side-effect import runs code elsewhere, so it keeps the module.
                 aim::ModuleDeclaration::Import(import) => import.is_type_only,
                 aim::ModuleDeclaration::ExportNamed(export) => {
                     export.type_only
+                        // `export interface I {}` / `export type A = B`: the wrapper exports a
+                        // declaration the reference emits nothing for.
+                        || matches!(
+                            export.declaration.as_deref(),
+                            Some(aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_))
+                        )
                         || (export.declaration.is_none()
                             && export.source.is_none()
                             && export.specifiers.is_empty())

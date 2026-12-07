@@ -35,7 +35,7 @@ pub(crate) mod optional_members;
 use crate::aim::node::{
     AimFile, Argument, ArrowBody, AssignmentTarget, BindingPattern, ClassDeclaration, ClassElement,
     Component, Declaration, ExportDefaultDeclarationKind, Expression, ForInit, ForTarget, Frame,
-    FunctionDeclaration, MethodDefinition, ModuleDeclaration, Parameter, Statement,
+    FrameItem, FunctionDeclaration, MethodDefinition, ModuleDeclaration, Parameter, Statement,
     VariableDeclarator,
 };
 use std::collections::HashSet;
@@ -305,6 +305,9 @@ pub(crate) fn visit_declarations(
 ///
 /// Two things are deliberately not expressions here:
 ///
+/// * `Statement::Declaration(Declaration::Interface | Declaration::TypeAlias)` — the node is
+///   the binding and the range, and AIM models no type position (S9), so there is no expression
+///   inside it to visit;
 /// * `Statement::PendingDeclaration` — its body is source text, not nodes (the deprecated
 ///   temporary carrier), so there is nothing to visit.
 /// * A computed key's source spelling — `MethodDefinition::key`, `PropertyDefinition::key`,
@@ -452,6 +455,8 @@ fn walk_declaration_expressions(
         Declaration::Namespace(namespace) => {
             walk_statement_list_expressions(&mut namespace.body, visit)
         }
+        // A TypeScript-only declaration holds no expression (see `aim::InterfaceDeclaration`).
+        Declaration::Interface(_) | Declaration::TypeAlias(_) => {}
     }
 }
 
@@ -596,8 +601,53 @@ fn walk_component_expressions(component: &mut Component, visit: &mut impl FnMut(
             walk_statement_list_expressions(&mut body.statements, visit);
         }
     }
-    if let Some(build) = &mut component.build {
-        walk_frame_expressions(build, visit);
+    for item in &mut component.build {
+        walk_frame_item_expressions(item, visit);
+    }
+}
+
+/// The expressions one build-body item holds. Attribute arguments are not modelled (see
+/// `ets2aim::build`'s docs), so the chain contributes nothing here.
+fn walk_frame_item_expressions(item: &mut FrameItem, visit: &mut impl FnMut(&mut Expression)) {
+    match item {
+        FrameItem::Frame(frame) => walk_frame_expressions(frame, visit),
+        FrameItem::If(branching) => {
+            for branch in &mut branching.branches {
+                if let Some(condition) = &mut branch.condition {
+                    walk_expression(condition, visit);
+                }
+                for item in &mut branch.body {
+                    walk_frame_item_expressions(item, visit);
+                }
+            }
+        }
+        FrameItem::Loop(looped) => {
+            walk_expression(&mut looped.source, visit);
+            if let Some(key) = &mut looped.key {
+                walk_expression(key, visit);
+            }
+            for item in &mut looped.body {
+                walk_frame_item_expressions(item, visit);
+            }
+        }
+        FrameItem::Repeat(repeat) => {
+            for argument in &mut repeat.source {
+                walk_expression(argument, visit);
+            }
+            for link in &mut repeat.links {
+                for argument in &mut link.arguments {
+                    walk_expression(argument, visit);
+                }
+                if let Some(body) = &mut link.body {
+                    for item in body {
+                        walk_frame_item_expressions(item, visit);
+                    }
+                }
+            }
+        }
+        FrameItem::Statement(statement) => {
+            walk_statement_list_expressions(std::slice::from_mut(statement), visit);
+        }
     }
 }
 
@@ -612,7 +662,7 @@ fn walk_frame_expressions(frame: &mut Frame, visit: &mut impl FnMut(&mut Express
         }
     }
     for child in &mut frame.children {
-        walk_frame_expressions(child, visit);
+        walk_frame_item_expressions(child, visit);
     }
 }
 

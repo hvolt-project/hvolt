@@ -639,6 +639,19 @@ impl Walker {
                     self.bind_at(class.name.clone(), true, class.span);
                 }
             }
+            // A TypeScript-only declaration is an ordinary binding of its scope:
+            // `FunctionScope::AddBinding`'s `DeclType::INTERFACE` arm files it through
+            // `AddTSBinding<LocalVariable>(…, currentVariable, …, INTERFACE)`
+            // (`binder/scope.cpp:582-585`), which is `bindings_.insert` in
+            // `binder/scope.h:1304-1310` -- the same map a `let` lands in, one entry and one
+            // register, under the `#`-prefixed spelling `Scope::FindLocal` looks up
+            // (`binder/scope.cpp:52-60`). It is never read, so no hole check.
+            aim::Declaration::Interface(interface) => {
+                self.bind_at(interface.name.clone(), false, interface.span);
+            }
+            aim::Declaration::TypeAlias(alias) => {
+                self.bind_at(alias.name.clone(), false, alias.span);
+            }
             aim::Declaration::Using(using) => {
                 for declarator in &using.declarations {
                     self.bind_at(binding_name(&declarator.binding)?, false, declarator.span);
@@ -1106,6 +1119,10 @@ impl Walker {
                     }
                 }
             }
+            // A TypeScript-only declaration writes no expression and opens no scope: the only
+            // thing a reference walk could read from it is a type name, and AIM models no type
+            // position (S9). Its binding is accounted for by `declare_declaration`.
+            aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_) => {}
             aim::Declaration::Enum(enumeration) => {
                 // `CreateCallExpressionForTsEnum` puts the member statements in a function of
                 // their own (`parser/transformer/transformer.cpp:2125-2180`), so a name an

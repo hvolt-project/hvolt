@@ -450,6 +450,26 @@ fn declaration_into(out: &mut String, depth: usize, declaration: &aim::Declarati
         aim::Declaration::Function(function) => function_into(out, depth, function),
         aim::Declaration::Class(class) => class_into(out, depth, class),
         aim::Declaration::Namespace(namespace) => namespace_into(out, depth, namespace),
+        // A TypeScript-only declaration: the fingerprint carries the two fields the node has,
+        // so a gate can tell the two spellings apart and the name is compared, not assumed.
+        aim::Declaration::Interface(interface) => {
+            pad(out, depth);
+            let _ = writeln!(
+                out,
+                "InterfaceDeclaration name={:?} span={}",
+                interface.name,
+                span(interface.span)
+            );
+        }
+        aim::Declaration::TypeAlias(alias) => {
+            pad(out, depth);
+            let _ = writeln!(
+                out,
+                "TypeAliasDeclaration name={:?} span={}",
+                alias.name,
+                span(alias.span)
+            );
+        }
     }
 }
 
@@ -1338,6 +1358,8 @@ fn declaration_name(declaration: &aim::Declaration) -> &'static str {
         aim::Declaration::Using(_) => "Using",
         aim::Declaration::Enum(_) => "Enum",
         aim::Declaration::Namespace(_) => "Namespace",
+        aim::Declaration::Interface(_) => "Interface",
+        aim::Declaration::TypeAlias(_) => "TypeAlias",
     }
 }
 
@@ -1363,10 +1385,9 @@ fn statement_name(statement: &aim::Statement) -> &'static str {
         aim::Statement::Empty(_) => "Empty",
         aim::Statement::Debugger(_) => "Debugger",
         aim::Statement::With(_) => "With",
-        // The variant is deprecated with a written deletion condition (AIM builds no
-        // `interface` / `type` node yet). The name table has to answer it for the printer's
-        // fingerprint, and dropping the arm would break exhaustiveness, so the door is opened
-        // here alone.
+        // The transitional variant (a statement AIM has no node for: an ETS `struct`
+        // declaration, or an item the shared lowering refuses). The name table has to answer it,
+        // so the door is opened here alone.
         #[allow(deprecated)]
         aim::Statement::PendingDeclaration(_) => "PendingDeclaration",
     }

@@ -469,6 +469,12 @@ impl<'a> Walker<'a> {
             // A namespace body is its own transform; it is outside this batch.
             aim::Declaration::Namespace(_) => Err("namespace"),
             aim::Declaration::Using(_) => Err("using"),
+            // `TSInterfaceDeclaration::Compile` and `TSTypeAliasDeclaration::Compile` are empty
+            // (`ir/ts/tsInterfaceDeclaration.cpp`, `ir/ts/tsTypeAliasDeclaration.cpp`): the
+            // binding is a TypeScript-only `LocalVariable` filed by the binder
+            // (`binder/scope.cpp:782-793`) and no instruction names it, so exporting one adds
+            // nothing beyond the wrapper this walk has already consumed.
+            aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_) => Ok(()),
         }
     }
 
