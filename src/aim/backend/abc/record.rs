@@ -3511,11 +3511,14 @@ fn push_implicit_constructor<'a>(
         header,
         synthesised: true,
         degraded: Some("implicit-constructor"),
-        // `SetFunctionKind` (`compiler/core/pandagen.cpp:52-105`): the parser's implicit
-        // constructor (`ParserImpl::CreateImplicitMethod`) is a synthesised class *method*, so
-        // `GetMethodKind` returns NONE for it (non-async, non-generator) — the access flags carry
-        // no function-kind byte, exactly as the reference constructor item does.
-        function_kind: KIND_NONE,
+        // `SetFunctionKind` (`compiler/core/pandagen.cpp:52-105`): a `@Sendable` class's
+        // implicit constructor is a sendable *method* (`IsMethod` -> `GetMethodKind` -> NONE),
+        // while a regular class's implicit constructor is a constructor function (FUNCTION).
+        function_kind: if class.map(|c| c.directives.sendable).unwrap_or(false) {
+            KIND_NONE
+        } else {
+            KIND_FUNCTION
+        },
         expected_property_count: 0,
         module_statements: None,
         closure: None,
@@ -3774,10 +3777,13 @@ fn class_methods<'a>(
                 methods,
                 report,
             );
-            // `GetExpectedPropertyCount` (`compiler/core/pandagen.cpp:117-138`): the implicit
-            // constructor is a synthesised method (`IsMethod` branch -> zero), so it carries no
-            // `_ESExpectedPropertyCountAnnotation`; only an explicit constructor takes the class
-            // count.
+            // `GetExpectedPropertyCount` (`compiler/core/pandagen.cpp:117-138`): a regular
+            // constructor carries its class count; a `@Sendable` class's implicit constructor is
+            // a method (`IsMethod` branch -> zero), so it takes no
+            // `_ESExpectedPropertyCountAnnotation`.
+            if methods.len() > before && !class.directives.sendable {
+                methods[before].expected_property_count = class_expected_property_count(class);
+            }
             body::EnclosingFrame {
                 params: None,
                 body: None,
