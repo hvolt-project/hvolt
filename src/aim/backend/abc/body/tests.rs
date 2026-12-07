@@ -1107,7 +1107,7 @@ fn a_base_implicit_constructor_returns_this_after_its_fields() {
         })
         .collect();
     let mut report = LowerReport::default();
-    let method = implicit_constructor_body("ctor", false, &fields, &mut report, None);
+    let method = implicit_constructor_body("ctor", false, &fields, false, &mut report, None);
     let code = method.code.expect("the constructor is generated");
     let m = body_mnemonics(&code);
     assert!(
@@ -2724,7 +2724,7 @@ fn a_constructor_frame_takes_the_this_slot_its_moved_initializer_captures() {
         })
         .collect();
     let mut report = LowerReport::default();
-    let method = implicit_constructor_body("ctor", false, &fields, &mut report, None);
+    let method = implicit_constructor_body("ctor", false, &fields, false, &mut report, None);
     let code = method.code.expect("the constructor body is generated");
     let m = body_mnemonics(&code);
     assert_eq!(
