@@ -1648,6 +1648,9 @@ pub(crate) fn closure_body_at(
                 .with_outcome("closure")
         }
         Err((reason, prelude)) => {
+            if std::env::var("HVOLT_TRACE_CLOSURE").is_ok() {
+                eprintln!("[CLOSURE] {name} degraded reason={reason}");
+            }
             *report.body_degraded.entry(reason).or_default() += 1;
             SkeletonMethod::new(name, ACC_PUBLIC | ACC_STATIC)
                 .with_code(placeholder_body(header.params, prelude, &stores))

@@ -395,7 +395,13 @@ impl fmt::Display for EncodeError {
 impl std::error::Error for EncodeError {}
 
 fn write_field(out: &mut [u8], spec: &OperandSpec, value: u64) -> Result<(), EncodeError> {
-    let fits = spec.bits >= 64 || value < (1u64 << spec.bits);
+    // An immediate field is signed: `ldai -1` arrives as the two's-complement u64
+    // (`0xFFFF_FFFF_FFFF_FFFF`) and must fit the field's signed range, not its unsigned one
+    // (`isa.yaml` `imm` operands; the reference writes the low `bits` bits verbatim).
+    let signed = value as i64;
+    let fits = spec.bits >= 64
+        || value < (1u64 << spec.bits)
+        || (signed < 0 && signed >= -(1i64 << (spec.bits - 1)));
     if !fits {
         return Err(EncodeError::OperandWidth {
             name: spec.name,

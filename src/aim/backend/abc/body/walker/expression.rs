@@ -374,6 +374,20 @@ impl<'a> Walker<'a> {
             return self.emit("ldinfinity", OP_NONE, &[]);
         }
         match integer_of(value) {
+            // The parser spells a negative integer literal as a unary negation of its
+            // magnitude (`UnaryExpression` `-` over the positive literal), so the reference
+            // emits `ldai <abs>; neg` rather than a signed `ldai` immediate
+            // (`fixtures/const-enum-inline` `ConstNeg.N = -1`).
+            Some(number) if number < 0 => {
+                self.emit("ldai", OP_IMM_32, &[Operand::Imm(i64::from(-number))])?;
+                let base = self.enter();
+                let operand = self.alloc()?;
+                self.emit("sta", OP_V_8, &[Operand::Reg(operand)])?;
+                self.emit("lda", OP_V_8, &[Operand::Reg(operand)])?;
+                self.emit("neg", OP_IMM_8, &[Operand::Imm(0)])?;
+                self.exit(base);
+                Ok(())
+            }
             Some(number) => self.emit("ldai", OP_IMM_32, &[Operand::Imm(i64::from(number))]),
             // `Operand::Imm` is written as a little-endian `u64`, which is how the emitter
             // stores a `double` immediate, so the bit pattern is carried through unchanged.

@@ -113,7 +113,12 @@ pub(in crate::aim::backend::abc::body) fn encode_insn(
         .iter()
         .position(|spec| spec.mnemonic == mnemonic && spec.format == format)
         .ok_or("missing-opcode")? as u16;
-    isa::encode(index, values).map_err(|_| "encode")
+    isa::encode(index, values).map_err(|e| {
+        if std::env::var("HVOLT_TRACE_ENCODE").is_ok() {
+            eprintln!("[ENCODE] {mnemonic} {format} values={values:?} err={e}");
+        }
+        "encode"
+    })
 }
 
 /// Where a jump's immediate sits: `(bits, byte offset)`.
