@@ -4193,21 +4193,14 @@ fn bind_branch_object(
     builders: &[crate::build::ets::Builder],
     locals: &std::collections::BTreeSet<String>,
 ) -> aim::Expression {
-    // A **nested** conditional (`cond ? MyMenu() : OtherMenu()`) is wrapped arm by arm as well:
-    // wrapping the inner conditional as a whole would put a `{builder: …}` object around a
-    // conditional the reference keeps plain, adding one single-key `{builder}` literal
-    // (`fixtures/conditional-builder`: text 34 literals ↔ direct 35 before this fix).
-    if let aim::Expression::Conditional(conditional) = value {
-        return aim::Expression::Conditional(aim::ConditionalExpression {
-            test: conditional.test,
-            consequent: Box::new(bind_branch_object(
-                *conditional.consequent,
-                builders,
-                locals,
-            )),
-            alternate: Box::new(bind_branch_object(*conditional.alternate, builders, locals)),
-            span: conditional.span,
-        });
+    // A **nested** conditional arm stays plain: the reference emits its builder calls inline
+    // (`ldlexvar` + `callarg0`), not wrapped in `{ builder: arrow }`. Only the *top-level*
+    // conditional's arms take the `{ builder: … }` wrapper (handled by the caller); recursing
+    // here added a second `builder^1` arrow the reference does not have
+    // (`fixtures/conditional-builder` nested `bindMenu(cond ? MyMenu() : cond ? OtherMenu() : null)`:
+    // ref `^8` inner consequent is a bare `OtherMenu` call, no `builder^1`).
+    if matches!(value, aim::Expression::Conditional(_)) {
+        return value;
     }
     let original = value.clone();
     match builder_node(&original, builders, locals) {
