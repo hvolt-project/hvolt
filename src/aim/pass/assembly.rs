@@ -118,6 +118,7 @@ impl ImportPlan {
 }
 
 /// The identity of one module declaration in the tree, in the same fields as [`ImportPlan`].
+#[derive(PartialEq, Eq)]
 struct ModuleIdentity {
     is_export: bool,
     request: String,
@@ -275,8 +276,30 @@ pub(crate) fn settle_imports(file: &mut aim::AimFile, plans: &[ImportPlan]) -> u
     let mut first_class: Option<usize> = None;
     let mut edits = 0usize;
     for statement in file.statements.drain(..) {
+        let stmt_identity = identity(&statement);
         let matched = next < plans.len()
-            && identity(&statement).is_some_and(|identity| plans[next].matches(&identity));
+            && stmt_identity
+                .as_ref()
+                .is_some_and(|identity| plans[next].matches(identity));
+        // The direct AIM construction may already carry the plan's single expanded clause
+        // (the kit import lowered to its underlying module before this pass runs). The cursor
+        // still advances past that plan — the statement is the plan's own output, so it stays
+        // as written and the following plans (the kit re-export expansions) keep their turn.
+        if !matched
+            && next < plans.len()
+            && plans[next].entries.len() == 1
+            && stmt_identity.as_ref().is_some_and(|sid| {
+                identity(&statement_of(&plans[next].entries[0], AimSpan::new(0, 0)))
+                    .is_some_and(|pid| pid == *sid)
+            })
+        {
+            next += 1;
+            if first_class.is_none() && is_class(&statement) {
+                first_class = Some(rebuild.len());
+            }
+            rebuild.push(statement);
+            continue;
+        }
         if matched {
             let span = match &statement {
                 aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::Import(import)) => {
