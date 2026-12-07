@@ -440,7 +440,7 @@ mod retire_verify {
     /// AnnotationElement / Value). 32-bit element values are inline; every other type resolves
     /// the Value item it names. A type this gauge has not implemented fails the projection
     /// honestly rather than silently exempting content.
-    fn proj_annotation(file: &AbcFile<'_>, off: u32, depth: u32) -> Result<Vec<u8>, String> {
+    fn proj_annotation(file: &AbcFile<'_>, off: u32, depth: u32, normalize_slot: bool) -> Result<Vec<u8>, String> {
         if depth > 16 {
             return Err(format!("annotation nesting too deep @{off}"));
         }
@@ -466,7 +466,8 @@ mod retire_verify {
             types.push(t);
         }
         let mut out = Vec::new();
-        put_str(&mut out, &type_idx_name(file, class_idx)?);
+        let ann_class = type_idx_name(file, class_idx)?;
+        put_str(&mut out, &ann_class);
         put_u16(&mut out, count);
         for (i, (name_off, value)) in elements.iter().enumerate() {
             let name = file
@@ -477,7 +478,13 @@ mod retire_verify {
             put_u8(&mut out, t);
             let vo = *value as usize;
             match t {
-                b'6' | b'7' | b'A' => put_u32(&mut out, *value),
+                b'6' | b'7' | b'A' => {
+                    if normalize_slot && ann_class == "L_ESSlotNumberAnnotation;" && name == "SlotNumber" {
+                        put_u32(&mut out, 0);
+                    } else {
+                        put_u32(&mut out, *value);
+                    }
+                }
                 b'1' | b'2' | b'3' => {
                     let b = *buf.get(vo).ok_or_else(|| format!("truncated byte value @{vo}"))?;
                     put_u8(&mut out, b);
@@ -521,7 +528,7 @@ mod retire_verify {
                 }
                 b'G' => {
                     let ao = p_u32_at(buf, vo)?;
-                    let n = proj_annotation(file, ao, depth + 1)?;
+                    let n = proj_annotation(file, ao, depth + 1, false)?;
                     put_bytes(&mut out, &n);
                 }
                 b'K'..=b'Z' => {
@@ -554,7 +561,7 @@ mod retire_verify {
             for _ in 0..n {
                 let o = p_u32_at(buf, pos)?;
                 pos += 4;
-                let a = proj_annotation(file, o, 0)?;
+                let a = proj_annotation(file, o, 0, false)?;
                 put_bytes(&mut out, &a);
             }
         }
@@ -801,7 +808,7 @@ mod retire_verify {
                     0x03 | 0x04 | 0x05 | 0x06 => {
                         let o = p_u32_at(buf, pos)?;
                         pos += 4;
-                        let a = proj_annotation(file, o, 0)?;
+                        let a = proj_annotation(file, o, 0, false)?;
                         put_u8(&mut lay, tag);
                         put_bytes(&mut lay, &a);
                     }
@@ -909,7 +916,11 @@ mod retire_verify {
                         0x03 | 0x06 | 0x08 | 0x09 => {
                             let o = p_u32_at(buf, pos)?;
                             pos += 4;
-                            let a = proj_annotation(file, o, 0)?;
+                            // The generated constructor's SlotNumber carries the api-dependent
+                            // super-call form (supercallforwardallargs vs SuperCallSpread,
+                            // callExpression.cpp:62-87); the code projection canonicalizes that
+                            // choice, so the slot count it reserves is normalized here too.
+                            let a = proj_annotation(file, o, 0, mname.starts_with("#~@0="))?;
                             put_u8(&mut mt, tag);
                             put_bytes(&mut mt, &a);
                         }
