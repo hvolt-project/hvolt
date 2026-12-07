@@ -631,11 +631,6 @@ impl ItemContainer {
                 layout_items.push(stamp);
             }
         };
-        for item in &self.items {
-            if item.kind.is_foreign() && !inline_names.contains(&item.global_index) {
-                push(item.global_index, &mut layout_items, &mut seen);
-            }
-        }
         for event in &self.reference_layout.items {
             match event {
                 LayoutItem::Class(class_index) => {
@@ -673,6 +668,14 @@ impl ItemContainer {
                         push(*stamp, &mut layout_items, &mut seen);
                     }
                 }
+            }
+        }
+        // Foreign items take their index after every regular item: the reference's
+        // `RebuildIndexSection` ranks the foreign module classes (`@ohos.*`, `@system.*`) last,
+        // after the records and their methods, not before them.
+        for item in &self.items {
+            if item.kind.is_foreign() && !inline_names.contains(&item.global_index) {
+                push(item.global_index, &mut layout_items, &mut seen);
             }
         }
         self.layout_items = layout_items;
