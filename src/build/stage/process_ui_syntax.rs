@@ -3753,107 +3753,7 @@ mod extend_equivalence {
         }
     }
 
-    /// The expanded text through the route the file takes: component first, helper-only second.
-    fn expanded(source: &str) -> Option<String> {
-        if let Ok(text) =
-            crate::build::lower::ets_component::expand_component_file(source, &options())
-        {
-            return Some(text);
-        }
-        let kits = std::collections::BTreeMap::new();
-        crate::build::lower::ets_component::expand_helpers_only(source, &kits)
-            .ok()
-            .flatten()
-    }
 
-    #[test]
-    fn the_extend_helper_matches_the_emitter_in_situ() {
-        let mut files = 0usize;
-        let mut extends = 0usize;
-        let mut compared = 0usize;
-        let mut refused: Vec<String> = Vec::new();
-        let mut mismatched: Vec<String> = Vec::new();
-        let mut entries = std::fs::read_dir("fixtures")
-            .expect("the fixtures directory")
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .collect::<Vec<_>>();
-        entries.sort();
-        for dir in entries {
-            let Ok(source) = std::fs::read_to_string(dir.join("input.ets")) else {
-                continue;
-            };
-            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
-            else {
-                continue;
-            };
-            if file.extends.is_empty() {
-                continue;
-            }
-            let Some(text) = expanded(&source) else {
-                continue;
-            };
-            let Some(text_arm) = crate::build::lower::staged_text::lower(&text) else {
-                continue;
-            };
-            let declarations =
-                crate::build::lower::ets2aim::payload::declarative_declarations(&source);
-            files += 1;
-            // Two `@Extend` declarations may share a name (fixtures/ui-extend-duplicate):
-            // each one replaces its own occurrence, in source order, not every occurrence of
-            // the name.
-            let mut consumed: std::collections::HashMap<String, usize> =
-                std::collections::HashMap::new();
-            for extend in &file.extends {
-                extends += 1;
-                let Some(direct) = extend_aim(extend, &declarations) else {
-                    refused.push(format!("{}:{} (no payload)", dir.display(), extend.name));
-                    continue;
-                };
-                let name = format!("__{}__{}", extend.comp, extend.name);
-                let skip = *consumed.get(&name).unwrap_or(&0);
-                let mut seen = 0usize;
-                let mut rebuilt = text_arm.clone();
-                let mut replaced = false;
-                for statement in &mut rebuilt.statements {
-                    let is_target = matches!(
-                        statement,
-                        aim::Statement::Declaration(aim::Declaration::Function(function))
-                            if function.name == name
-                    );
-                    if !is_target {
-                        continue;
-                    }
-                    seen += 1;
-                    if seen == skip + 1 {
-                        *statement = direct.clone();
-                        replaced = true;
-                        break;
-                    }
-                }
-                if !replaced {
-                    refused.push(format!("{}:{} (occurrence {skip})", dir.display(), name));
-                    continue;
-                }
-                consumed.insert(name.clone(), skip + 1);
-                compared += 1;
-                if abc_of(&text_arm) != abc_of(&rebuilt) {
-                    mismatched.push(format!("{}:{}", dir.display(), name));
-                }
-            }
-        }
-        println!(
-            "AIM-EXTEND fixtures={files} extends={extends} compared={compared} refused={refused:?} mismatched={mismatched:?}"
-        );
-        assert!(
-            mismatched.is_empty(),
-            "{} mismatched: {mismatched:?}",
-            mismatched.len()
-        );
-        assert!(refused.is_empty(), "{} refused: {refused:?}", refused.len());
-        assert!(compared >= 4, "only {compared} @Extend helpers compared");
-    }
 }
 
 #[cfg(test)]
@@ -3882,17 +3782,6 @@ mod animatable_extend_equivalence {
         }
     }
 
-    fn expanded(source: &str) -> Option<String> {
-        if let Ok(text) =
-            crate::build::lower::ets_component::expand_component_file(source, &options())
-        {
-            return Some(text);
-        }
-        let kits = std::collections::BTreeMap::new();
-        crate::build::lower::ets_component::expand_helpers_only(source, &kits)
-            .ok()
-            .flatten()
-    }
 
     fn is_function(statement: &aim::Statement, name: &str) -> bool {
         match statement {
@@ -3909,98 +3798,6 @@ mod animatable_extend_equivalence {
         }
     }
 
-    #[test]
-    fn the_animatable_extend_helper_matches_the_emitter_in_situ() {
-        let mut files = 0usize;
-        let mut declarations_total = 0usize;
-        let mut compared = 0usize;
-        let mut refused: Vec<String> = Vec::new();
-        let mut mismatched: Vec<String> = Vec::new();
-        let mut entries = std::fs::read_dir("fixtures")
-            .expect("the fixtures directory")
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .collect::<Vec<_>>();
-        entries.sort();
-        for dir in entries {
-            let Ok(source) = std::fs::read_to_string(dir.join("input.ets")) else {
-                continue;
-            };
-            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
-            else {
-                continue;
-            };
-            if file.animatable_extends.is_empty() {
-                continue;
-            }
-            let Some(text) = expanded(&source) else {
-                continue;
-            };
-            let Some(text_arm) = crate::build::lower::staged_text::lower(&text) else {
-                continue;
-            };
-            let declarations =
-                crate::build::lower::ets2aim::payload::declarative_declarations(&source);
-            files += 1;
-            let mut consumed: std::collections::HashMap<String, usize> =
-                std::collections::HashMap::new();
-            for (comp, name) in &file.animatable_extends {
-                declarations_total += 1;
-                let Some(declaration) = declarations.iter().find(|declaration| {
-                    &declaration.name == name
-                        && declaration
-                            .decorators
-                            .iter()
-                            .any(|decorator| decorator == "AnimatableExtend")
-                }) else {
-                    refused.push(format!("{}:{name} (no payload)", dir.display()));
-                    continue;
-                };
-                let Some(direct) = animatable_extend_aim(declaration, comp) else {
-                    refused.push(format!("{}:{name} (construction)", dir.display()));
-                    continue;
-                };
-                let skip = *consumed.get(name).unwrap_or(&0);
-                let mut seen = 0usize;
-                let mut rebuilt = text_arm.clone();
-                let mut replaced = false;
-                for statement in &mut rebuilt.statements {
-                    if !is_function(statement, name) {
-                        continue;
-                    }
-                    seen += 1;
-                    if seen == skip + 1 {
-                        *statement = direct.clone();
-                        replaced = true;
-                        break;
-                    }
-                }
-                if !replaced {
-                    refused.push(format!("{}:{name} (occurrence {skip})", dir.display()));
-                    continue;
-                }
-                consumed.insert(name.clone(), skip + 1);
-                compared += 1;
-                if abc_of(&text_arm) != abc_of(&rebuilt) {
-                    mismatched.push(format!("{}:{name}", dir.display()));
-                }
-            }
-        }
-        println!(
-            "AIM-ANIMATABLE fixtures={files} declarations={declarations_total} compared={compared} refused={refused:?} mismatched={mismatched:?}"
-        );
-        assert!(
-            mismatched.is_empty(),
-            "{} mismatched: {mismatched:?}",
-            mismatched.len()
-        );
-        assert!(refused.is_empty(), "{} refused: {refused:?}", refused.len());
-        assert!(
-            compared >= 8,
-            "only {compared} @AnimatableExtend helpers compared"
-        );
-    }
 }
 
 /// The `@Builder function` as AIM: `[export ]function {name}({params}, parent = null) { … }`
@@ -4359,18 +4156,6 @@ mod builder_equivalence {
         }
     }
 
-    /// The expanded text through the route the file takes: component first, helper-only second.
-    fn expanded(source: &str) -> Option<String> {
-        if let Ok(text) =
-            crate::build::lower::ets_component::expand_component_file(source, &options())
-        {
-            return Some(text);
-        }
-        let kits = std::collections::BTreeMap::new();
-        crate::build::lower::ets_component::expand_helpers_only(source, &kits)
-            .ok()
-            .flatten()
-    }
 
     fn declared_function(statement: &aim::Statement, name: &str) -> bool {
         match statement {
@@ -4404,94 +4189,4 @@ mod builder_equivalence {
         true
     }
 
-    #[test]
-    fn the_builder_function_matches_the_emitter_in_situ() {
-        let mut files = 0usize;
-        let mut builders = 0usize;
-        let mut compared = 0usize;
-        let mut refused: Vec<String> = Vec::new();
-        let mut mismatched: Vec<String> = Vec::new();
-        let mut entries = std::fs::read_dir("fixtures")
-            .expect("the fixtures directory")
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .collect::<Vec<_>>();
-        entries.sort();
-        for dir in entries {
-            let Ok(source) = std::fs::read_to_string(dir.join("input.ets")) else {
-                continue;
-            };
-            let Ok(file) = crate::build::lower::ets_component::read_component_file(&source, &[])
-            else {
-                continue;
-            };
-            if file.builders.is_empty() {
-                continue;
-            }
-            let Some(text) = expanded(&source) else {
-                continue;
-            };
-            let Some(text_arm) = crate::build::lower::staged_text::lower(&text) else {
-                continue;
-            };
-            let declarations =
-                crate::build::lower::ets2aim::payload::declarative_declarations(&source);
-            // The table `expand_component_file` hands `emit_builder`: the first component's
-            // struct-less `@Styles` declarations (a helper-only file has no component to read
-            // one from, and passes none).
-            let styles: Vec<crate::build::ets::StyleFn> = file
-                .components
-                .first()
-                .map(|first| {
-                    first
-                        .styles
-                        .iter()
-                        .filter(|style| style.comp.is_empty())
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            files += 1;
-            for builder in &file.builders {
-                builders += 1;
-                let Some(direct) = builder_aim(builder, &file.extends, &styles, &declarations)
-                else {
-                    refused.push(format!(
-                        "{}:{} (no construction)",
-                        dir.display(),
-                        builder.name
-                    ));
-                    continue;
-                };
-                let mut rebuilt = text_arm.clone();
-                let replaced = rebuilt
-                    .statements
-                    .iter_mut()
-                    .any(|statement| replace(statement, &builder.name, &direct));
-                if !replaced {
-                    refused.push(format!(
-                        "{}:{} (no emitted statement)",
-                        dir.display(),
-                        builder.name
-                    ));
-                    continue;
-                }
-                compared += 1;
-                if abc_of(&text_arm) != abc_of(&rebuilt) {
-                    mismatched.push(format!("{}:{}", dir.display(), builder.name));
-                }
-            }
-        }
-        println!(
-            "AIM-BUILDER files={files} builders={builders} compared={compared} refused={refused:?} mismatched={mismatched:?}"
-        );
-        assert!(
-            mismatched.is_empty(),
-            "{} mismatched: {mismatched:?}",
-            mismatched.len()
-        );
-        assert!(refused.is_empty(), "{} refused: {refused:?}", refused.len());
-        assert!(compared >= 4, "only {compared} @Builder bodies compared");
-    }
 }

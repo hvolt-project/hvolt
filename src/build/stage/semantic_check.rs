@@ -852,9 +852,15 @@ fn lower_source(
         .map(|transpiled| transpiled.text())
         .map_err(|e| format!("{file}: {e}"))
     } else {
-        crate::build::lower::ets_plain::lower_to_aim(source, kits)
-            .map(|lowered| lowered.text())
-            .map_err(|e| format!("{file}: {e}"))
+        // R7C: a helper-only file is direct AIM; the typed checker reads the source as
+        // written (it parses ArkTS natively), not a printed expansion.
+        match crate::build::lower::ets_plain::lower_to_aim(source, kits) {
+            Ok(crate::build::lower::ets_plain::PlainFile::Aim { direct: true, .. }) => {
+                Ok(source.to_string())
+            }
+            Ok(lowered) => Ok(lowered.text()),
+            Err(e) => Err(format!("{file}: {e}")),
+        }
     }
 }
 

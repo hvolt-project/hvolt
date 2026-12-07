@@ -41,8 +41,13 @@ pub(crate) fn lower(
 /// pre-P6.2 pipeline produced.
 pub(crate) enum PlainFile {
     /// The file became AIM. `source` is the text the nodes were lowered from: the printer's
-    /// input, and the fallback if printing would lose a comment.
-    Aim { nodes: AimFile, source: String },
+    /// input, and the fallback if printing would lose a comment. `direct` marks the R7C
+    /// direct construction (synthetic spans): the writer takes the nodes, no text patch.
+    Aim {
+        nodes: AimFile,
+        source: String,
+        direct: bool,
+    },
     /// The lowered text: the AIM stage is off, the currency is `ts`, or the file is outside the
     /// lowering's slice.
     Text(String),
@@ -52,7 +57,7 @@ impl PlainFile {
     /// The TypeScript `es2abc` consumes.
     pub(crate) fn text(self) -> String {
         match self {
-            PlainFile::Aim { nodes, source } => {
+            PlainFile::Aim { nodes, source, .. } => {
                 crate::build::lower::aim_stage::print_aim(&source, &nodes)
             }
             PlainFile::Text(text) => text,
@@ -71,6 +76,22 @@ pub(crate) fn lower_to_aim(
     src: &str,
     kits: &BTreeMap<String, BTreeMap<String, KitEntry>>,
 ) -> Result<PlainFile, String> {
+    // R7C: a helper-only file (top-level `@Builder`/`@Extend`, no struct) is constructed
+    // straight from its typed tree; the text exit is gone. The per-file js-half fact the
+    // old exit published is published here too.
+    if let Some(nodes) = crate::build::lower::ets_component::helpers_only_aim(src, kits)? {
+        crate::build::lower::aim_stage::note_js_half(crate::build::ets_transform::emits_js(src));
+        let nodes = crate::build::lower::aim_stage::aim_file_from_nodes(
+            nodes,
+            src,
+            &SendableFacts::default(),
+        )?;
+        return Ok(PlainFile::Aim {
+            nodes,
+            source: src.to_string(),
+            direct: true,
+        });
+    }
     let (opened, facts) = prepare(src, kits)?;
     // The AIM currency is entered for **every** plain module, with or without a directive
     // prologue to rebuild. That used to be gated on `facts.is_empty()` because printing a file
@@ -85,6 +106,7 @@ pub(crate) fn lower_to_aim(
             Ok(nodes) => PlainFile::Aim {
                 nodes,
                 source: opened,
+                direct: false,
             },
             // The text is always good enough to compile, and the reason is named on stderr. The
             // AIM print would have written the prologue, so this path keeps the text writer.
@@ -107,20 +129,6 @@ fn prepare(
     // Keep the file as written: `settle_system_imports` later needs the original to see what
     // the lowering erased (a decorator's import, for one).
     let written = src;
-    // A file that declares a top-level `@Builder function` carries view code the plain printing
-    // would copy out untouched: the body is a component block, and the reference expands it into
-    // the view stack whether or not the file also declares a struct (`PipManager.ets`,
-    // `Popup.ets`, `Xb_Menu.ets`). The marker is the declaration itself, never the file name.
-    if let Some(expanded) = crate::build::lower::ets_component::expand_helpers_only(src, kits)? {
-        // This exit is text: it skips the AIM chain at the end of this function, so the enum
-        // passes (P3/P4/P5) cannot run on it. All this exit owes the chain is the per-file fact
-        // the next lowering reads, and it has to be published even when the answer is `false`,
-        // because the flag is a thread-local shared by every file this thread lowers.
-        crate::build::lower::aim_stage::note_js_half(crate::build::ets_transform::emits_js(
-            written,
-        ));
-        return Ok((expanded, SendableFacts::default()));
-    }
     // The two rewrites that do not depend on the route: the API-level comparison and the bare
     // `animateTo(…)` receiver. Both change the source's own text, and the shared lowering reads
     // the result, so they run before the tree is built.

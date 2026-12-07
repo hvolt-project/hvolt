@@ -499,248 +499,6 @@ pub(crate) mod typed_tables {
     }
 }
 
-/// Lay out one expansion's statements into the staged text: each statement trimmed at its end,
-/// an empty one dropped, one newline after every statement kept.
-///
-/// The statements are the pieces the lowerings wrote -- a source slice kept whole, an import
-/// clause, a class expansion, a route footer -- so nothing here re-prints them: the text is the
-/// spelling its producer gave it. The printer this replaces rewrote every statement through a
-/// code generator, which is the second implementation of syntax D11-7b deletes with `oxc`.
-fn statements_text(items: &[String]) -> String {
-    let mut out = String::new();
-    for item in items {
-        let trimmed = item.trim_end();
-        if trimmed.is_empty() {
-            continue;
-        }
-        out.push_str(trimmed);
-        out.push('\n');
-    }
-    out
-}
-
-/// Expand a component file to the .ts text es2abc compiles.
-/// Which component protocol an expansion targets.
-///
-/// The two generations share the file-level scaffolding (`initialRender`, `rerender`,
-/// `paramsLambda`, the route footer) but not the class body: V1 builds `__` backstores with
-/// get/set accessors and lifecycle stubs, V2 keeps the decorated members and lets `ViewV2`
-/// observe them (process_component_class.js vs process_struct_componentV2.js; measured:
-/// state-field and component-v2 goldens, 2026-11-05). The flag picks the body emitter.
-pub fn expand_component_file(
-    source: &str,
-    opts: &crate::build::lower::ets_transpile::TranspileOptions,
-) -> Result<String, String> {
-    expand_component_file_with(source, opts, V1_PROTOCOL)
-}
-
-pub fn expand_component_file_with(
-    source: &str,
-    opts: &crate::build::lower::ets_transpile::TranspileOptions,
-    protocol: Protocol,
-) -> Result<String, String> {
-    // One read of the file: the masking pass blanks the `@Styles`/`@Extend` bodies (attribute
-    // chains no parser accepts) at identical offsets, `struct` becomes `class`, child blocks are
-    // rewritten, and the imports and components below all come from that single parse.
-    let file = read_component_file(source, opts.project_builders)?;
-    // A file with no struct but with helpers still has to be expanded: the reference expands
-    // every top-level `@Builder function` wherever it stands, and a `PipManager.ets` has no
-    // view class to hang them on. When there is nothing to expand the caller keeps its plain
-    // path, which is the only other route.
-    if file.components.is_empty() {
-        if file.builders.is_empty() && file.extends.is_empty() {
-            return Err("no @Component found".to_string());
-        }
-        let kits = crate::build::stage::process_import::load_kit_configs(opts.kit_config_dirs)
-            .unwrap_or_default();
-        return expand_helper_file(&file, source, &kits, page_coordinate(opts).as_deref());
-    }
-    let mut local = file_facts(source);
-    accumulate_object_members(&file.components, &mut local);
-    #[cfg(feature = "syntax")]
-    let file = attach_typed_bodies(source, file, &local);
-    let components = &file.components;
-    let comp = &components[0];
-
-    if let Some(route) = &opts.route {
-        // The coordinate names the file the way the reference does: module root, source root,
-        // then the page path with its extension.
-        crate::build::ets_compile::set_source_page(&format!(
-            "{}/src/main/ets/{}.ets",
-            route.module, route.page
-        ));
-        crate::build::ets_compile::set_compile_har(route.compile_har);
-    }
-    // The file is a list of statements in the order the reference emits them. Nothing here
-    // decides how a statement is spelled: `statements_text` lays every one of them out as
-    // written, one per line.
-    let mut items: Vec<String> = Vec::new();
-    // Header polyfill. Always `ViewPU`: the reference's `checkFinalizeConstruction` names that
-    // class even for a file whose structs all lower to `ViewV2`.
-    items.push(
-        "if (!(\"finalizeConstruction\" in ViewPU.prototype)) {\n    Reflect.set(ViewPU.prototype, \"finalizeConstruction\", () => { });\n}"
-            .to_string(),
-    );
-    // The `@LocalBuilder` facts of the whole file, read once: `validate_ui_syntax.js`
-    // `setLocalBuilderInFile` sets `hasLocalBuilderInFile` from the file's decorators, and
-    // `process_ui_syntax.js` `processUISyntax` then unshifts `checkContextStack()` ahead of the
-    // `_Params` interfaces, i.e. right after `checkFinalizeConstruction()`.
-    if local.present {
-        items.push(context_stack_header().to_string());
-    }
-    // `hasReusableV2`: `process_ui_syntax.js` unshifts the reflect helper the file's
-    // `@ReusableV2` class is decorated with, once per file, between `checkContextStack()` and
-    // the `_Params` interfaces (`l.hasReusableV2 && a.unshift(createReusableV2ReflectFunction())`).
-    if local.has_reusable_v2 {
-        items.push(reusable_v2_reflect_function().to_string());
-    }
-    // Every `_Params` interface sits ahead of every class, and the reference lists them in
-    // reverse declaration order (the last struct's interface comes first). V2 structs have
-    // none: their constructor reads the raw `params` object.
-    for extra in components
-        .iter()
-        .rev()
-        .filter(|c| !protocol_for(c, protocol).v2)
-    {
-        let mut params = String::new();
-        emit_params(&mut params, extra);
-        items.push(params);
-    }
-    // Imports, each emitted statement kept whole: a statement spread over several lines is
-    // emitted as written, so a comment inside its binding list survives.
-    let kits: std::collections::BTreeMap<
-        String,
-        std::collections::BTreeMap<String, crate::build::stage::process_import::KitEntry>,
-    > = crate::build::stage::process_import::load_kit_configs(opts.kit_config_dirs)
-        .unwrap_or_default();
-    // One emitted statement per import node. A clause spread over several lines, or carrying a
-    // comment, comes out whole because the text is the node's own span.
-    for import in &file.imports {
-        items.extend(crate::build::stage::process_import::emit_import(
-            import,
-            &file.value_used,
-            &kits,
-        ));
-    }
-    // Every piece is emitted where its declaration stood: the reference keeps source order
-    // across plain statements, `@Builder`/`@Extend` helpers, `export { … }` / `export default`
-    // and the classes alike (`fixtures/barrel-comment`: an `export { X } from '…'` written
-    // first comes out first; `fixtures/import-forms`: `export { Area };`,
-    // `export { Area as AreaAlias } from …` and `export default class Widget` come out in the
-    // order they were written, after the struct). Nothing is deferral: a statement written
-    // after the code that uses it stays there, which is what the reference does with
-    // `export default class Widget` and its earlier `Widget.tag` read.
-    // across plain statements, `@Builder`/`@Extend` helpers and the classes alike
-    // (measured: `Xb_SettingItem.ts`, whose class order is `ColorPickerV1`, `Xb_SettingsItem`,
-    // `makeSettingItems`, `RightAction`, `__Text__menuText`, … — exactly the `.ets` order).
-    // The `@Styles function`s no struct owns: a top-level `@Builder function` has no owning
-    // struct either, so the file-level declarations are the only style table its body can call
-    // (`GLOBAL_STYLE_FUNCTION` is filled per file in `process_component_build.js`). The list is
-    // read off a component because that is where `read_component_file` hangs the file's tables;
-    // every component carries the same file-global entries.
-    let global_styles: Vec<crate::build::ets::StyleFn> = components
-        .first()
-        .map(|first| {
-            first
-                .styles
-                .iter()
-                .filter(|style| style.comp.is_empty())
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    let pieces = ordered_pieces(&file, components);
-    for (_order, piece) in pieces {
-        match piece {
-            Piece::Statement(text) => {
-                // The blanked remains of an `@Extend` declaration: its comment is printed above
-                // the generated helper, so emitting the leftover would duplicate it.
-                if is_extend_leftover(text) {
-                    continue;
-                }
-                // Every top-level statement keeps its written position here as well — the
-                // helper-only route merges statements, `@Builder` and `@Extend` by source
-                // offset and nothing is moved afterwards.
-                items.push(text.to_string());
-            }
-            Piece::Builder(builder) => items.push(
-                crate::build::stage::process_ui_syntax::emit_builder(
-                    builder,
-                    &file.builders,
-                    &file.extends,
-                    &global_styles,
-                )
-                .map_err(|e| format!("{}: builder 展开失败: {e}", comp.name))?,
-            ),
-            Piece::Extend(extend) => {
-                // The comment written above the `@Extend` declaration goes above the helper the
-                // reference generates for it (measured: `fixtures/comment-leading`, marker
-                // `EXTEND_TOP`, whose `// EXTEND_TOP` sits directly above
-                // `function __Text__loudExtend`; `fixtures/proxy-node-item` keeps a single
-                // `//Item中type（节点类型）公用样式` there).
-                items.push(with_extend_comment(source, extend))
-            }
-            Piece::Component(component) => {
-                let mut text = String::new();
-                emit_class(
-                    &mut text,
-                    component,
-                    protocol_for(component, protocol),
-                    &local,
-                )?;
-                items.push(text);
-            }
-        }
-    }
-    // @Entry pages get the reference's route-registration footer (needs project
-    // metadata, which the CLI supplies through `opts.route`).
-    // Every entry page in the file gets its route: a file may declare several components and
-    // the entry is not necessarily the first one, so the check belongs to each component.
-    if let Some(route) = &opts.route {
-        // `moduleName` is `projectConfig.moduleName` — the module this CompileArkTS task
-        // assembles — not the module that owns the source file: a sibling module's `@Entry`
-        // page registers under the HAP's module (measured on clashbox: `xb_components` pages
-        // register under `entry`). A single-file CLI lowering publishes no assembled module
-        // and keeps the page's own.
-        let module_name = match crate::build::compile::abc_compile::assemble_module() {
-            Some(module) => module,
-            None => route.module,
-        };
-        for component in components {
-            if component.is_entry {
-                // The decorator's own object (`@Entry({ routeName, storage })`) is read from
-                // the source text of this component's declaration, not from the file as a
-                // whole: a file may declare several entries and each carries its own.
-                // The module's own build form: `compileHar` is `[module] type = "har"`
-                // (`ets::context::COMPILE_HAR`); the other switches of
-                // `process_module_package.js` have no hvolt counterpart (see
-                // `ModulePackageForm`).
-                items.push(named_route_footer(
-                    ModulePackageForm::from_build(route.compile_har),
-                    &component.name,
-                    route.bundle,
-                    module_name,
-                    route.module,
-                    route.page,
-                    &entry_arguments(source, component.declaration_offset, &component.name),
-                ));
-            }
-        }
-    }
-    // `createNavigationInit` (`process_ui_syntax.js`): a file the project's `routerMap` names
-    // registers each of its global `@Builder` functions under the map's own `name`, in one
-    // IIFE after every declaration the file emits.
-    if let Some(page) = page_coordinate(opts) {
-        let declared: Vec<&str> = file.builders.iter().map(|b| b.name.as_str()).collect();
-        if let Some(init) =
-            crate::build::stage::process_ui_syntax::navigation_init(&page, &declared)
-        {
-            items.push(init);
-        }
-    }
-    Ok(statements_text(&items))
-}
-
 /// The `projectConfig` switches `process_module_package.js` reads when it writes the `@Entry`
 /// footer.
 ///
@@ -1174,20 +932,23 @@ fn page_coordinate(opts: &crate::build::lower::ets_transpile::TranspileOptions) 
 /// `None` when the file declares no helper to expand — the caller then keeps its own printing.
 /// A source this reader cannot parse also returns `None` rather than an error: the plain route
 /// has its own parser, and a file it accepts must not be failed here.
-pub(crate) fn expand_helpers_only(
+/// The helper-only file as AIM (R7C): the same shape `expand_helpers_only` judged,
+/// constructed straight from the typed tree. `None` when the file declares a component
+/// or declares no helper at all -- the plain route keeps it.
+pub(crate) fn helpers_only_aim(
     source: &str,
     kits: &std::collections::BTreeMap<
         String,
         std::collections::BTreeMap<String, crate::build::stage::process_import::KitEntry>,
     >,
-) -> Result<Option<String>, String> {
+) -> Result<Option<crate::aim::node::AimFile>, String> {
     let Ok(file) = read_component_file(source, &[]) else {
         return Ok(None);
     };
     if !file.components.is_empty() || (file.builders.is_empty() && file.extends.is_empty()) {
         return Ok(None);
     }
-    expand_helper_file(&file, source, kits, None).map(Some)
+    aim_expand::helper_file_aim(&file, source, kits, None).map(Some)
 }
 
 /// The generated `@Extend` helper, with the comment block the declaration carried above it.
@@ -1274,85 +1035,6 @@ fn ordered_pieces<'a>(
     pieces
 }
 
-/// A file that declares no struct but declares `@Builder` / `@Extend` helpers.
-///
-/// The reference emits each helper where its declaration stood, so the statements and the two
-/// tables are merged by source offset — the same order `emit_helpers` gives a component file,
-/// only here there is no class to sit between them.
-fn expand_helper_file(
-    file: &ComponentFile,
-    source: &str,
-    kits: &std::collections::BTreeMap<
-        String,
-        std::collections::BTreeMap<String, crate::build::stage::process_import::KitEntry>,
-    >,
-    page: Option<&str>,
-) -> Result<String, String> {
-    let mut items: Vec<String> = Vec::new();
-    for import in &file.imports {
-        items.extend(crate::build::stage::process_import::emit_import(
-            import,
-            &file.value_used,
-            kits,
-        ));
-    }
-    // `@Styles` has no emitted function: every call site is inlined, so the table only marks a
-    // declaration that must not be copied through.
-    let pieces = ordered_pieces(file, &[]);
-    for (_order, piece) in pieces {
-        match piece {
-            Piece::Statement(text) => {
-                // The blanked remains of an `@Extend` declaration: its comment is printed above
-                // the generated helper, so emitting the leftover would duplicate it.
-                if is_extend_leftover(text) {
-                    continue;
-                }
-                // `export default Home;` is an ExportAssignment and stays where the source
-                // wrote it, between the classes it follows (measured: clashbox
-                // `entry/src/main/ets/pages/HomePage.ts:1450`, between `class Home` and
-                // `class HomeCard`; `fixtures/proxy-group-item` golden). `export { … }` and
-                // `export default class Foo {}` still move to the end: the reference keeps
-                // those two in source order behind every declaration (measured:
-                // `fixtures/import-forms`, whose golden is `export { Area };` /
-                // `export { Area as AreaAlias } from …` / `export default class Widget {}`).
-                items.push(text.to_string());
-            }
-            Piece::Builder(builder) => items.push(
-                // A file that declares no struct still sees its own `@Builder` table and its
-                // `@Extend` helpers. Its `@Styles function`s are out of reach on this path: the
-                // file's styles are collected per component (`ComponentFile` carries none), and
-                // there is no component to read them from. Known gap, not an oversight — a
-                // `.styleFn(…)` call inside a helper-only file's builder body stays a plain
-                // attribute write.
-                crate::build::stage::process_ui_syntax::emit_builder(
-                    builder,
-                    &file.builders,
-                    &file.extends,
-                    &[],
-                )?,
-            ),
-            Piece::Extend(extend) => {
-                // The comment written above the `@Extend` declaration goes above the helper the
-                // reference generates for it (measured: `fixtures/comment-leading`, marker
-                // `EXTEND_TOP`, whose `// EXTEND_TOP` sits directly above
-                // `function __Text__loudExtend`; `fixtures/proxy-node-item` keeps a single
-                // `//Item中type（节点类型）公用样式` there).
-                items.push(with_extend_comment(source, extend))
-            }
-            // This path is only taken when the file declares no struct at all.
-            Piece::Component(_) => {}
-        }
-    }
-    if let Some(page) = page {
-        let declared: Vec<&str> = file.builders.iter().map(|b| b.name.as_str()).collect();
-        if let Some(init) = crate::build::stage::process_ui_syntax::navigation_init(page, &declared)
-        {
-            items.push(init);
-        }
-    }
-    Ok(statements_text(&items))
-}
-
 /// The name a top-level `function name(...)` statement declares, if it is one.
 fn function_name_of(stmt: &str) -> Option<String> {
     let text = stmt.trim_start();
@@ -1369,24 +1051,6 @@ fn function_name_of(stmt: &str) -> Option<String> {
     }
 }
 
-/// A file that declares no struct still gets its `@Builder function` expanded: the reference
-/// expands every one of them wherever it stands (`PipManager.ets`, `Xb_Menu.ets`).
-#[test]
-fn a_file_without_a_struct_expands_its_builder() {
-    let src = "@Builder\nfunction badge(t: string) {\n  Text(t)\n}\n";
-    let opts = crate::build::lower::ets_transpile::TranspileOptions {
-        kit_config_dirs: &[],
-        project_builders: &[],
-        route: None,
-    };
-    let out = expand_component_file(src, &opts).expect("expand");
-    assert!(
-        out.contains("function badge(t: string, parent = null)"),
-        "{out}"
-    );
-    assert!(out.contains("const __t__ = t;"), "{out}");
-    assert!(!out.contains("@Builder"), "{out}");
-}
 
 /// The route decision has to send a struct-less helper file down this path: the marker is the
 /// `@Builder` decorator, not the presence of a struct.
@@ -2400,355 +2064,30 @@ mod tests {
     use super::*;
     use crate::build::stage::utils::V2_PROTOCOL;
 
-    fn expand(source: &str, protocol: Protocol) -> String {
-        let opts = crate::build::lower::ets_transpile::TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        };
-        expand_component_file_with(source, &opts, protocol).expect("expand")
-    }
 
-    /// A V2 struct keeps its decorated members for `ViewV2` to observe: no `_Params`
-    /// interface, no `__` backstore, no accessors.
-    #[test]
-    fn v2_struct_keeps_its_decorated_members() {
-        let out = expand(
-            "@ComponentV2\nstruct Card {\n  @Param title: string = ''\n  @Local n: number = 0\n  build() {\n    Text(this.title)\n  }\n}\n",
-            V2_PROTOCOL,
-        );
-        assert!(out.contains("class Card extends ViewV2"), "{out}");
-        assert!(!out.contains("interface Card_Params"), "{out}");
-        assert!(!out.contains("__title"), "{out}");
-        assert!(out.contains("@Param readonly title: string;"), "{out}");
-        // The lowering writes the constructor itself, so the expectation is its own spelling.
-        assert!(
-            crate::build::lex::flattened(&out).contains(
-                "this.initParam('title', (params && 'title' in params) ? params.title : '')"
-            ),
-            "{out}"
-        );
-        assert!(
-            out.contains("public resetStateVarsOnReuse(params: Object): void"),
-            "{out}"
-        );
-        assert!(
-            crate::build::lex::flattened(&out).contains("this.resetParam('title',"),
-            "{out}"
-        );
-        assert!(!out.contains("setInitiallyProvidedValue"), "{out}");
-    }
 
-    /// A `@Reusable` V1 struct rebinds its backstores to a new element id and has no reuse
-    /// reset at the project's API level.
-    #[test]
-    fn reusable_v1_struct_rebinds_element_ids() {
-        let out = expand(
-            "@Reusable\n@Component\nstruct Card {\n  @State n: number = 0\n  build() {\n    Text(`${this.n}`)\n  }\n}\n",
-            V1_PROTOCOL,
-        );
-        assert!(out.contains("class Card extends ViewPU"), "{out}");
-        assert!(
-            out.contains("updateRecycleElmtId(oldElmtId, newElmtId)"),
-            "{out}"
-        );
-        assert!(
-            out.contains("this.__n.updateElmtId(oldElmtId, newElmtId);"),
-            "{out}"
-        );
-        assert!(!out.contains("resetStateVarsOnReuse"), "{out}");
-    }
 
-    /// A decorated member is re-declared as its backstore with the modifier list the source
-    /// wrote, and `private` is added only when the source wrote none.
-    ///
-    /// `createPropertyDeclaration` (`process_component_class.js`) re-modifies the declaration
-    /// with `concatenateDecoratorsAndModifiers(void 0, getModifiers(source) || [private])`, so a
-    /// `public` member stays `public` on the `__` member (measured on clashbox:
-    /// `entry/components/Common/Common.ts:3364` writes `public __providerListData` for
-    /// `@State public providerListData: Array<Provider>`).
-    #[test]
-    fn a_decorated_member_keeps_the_accessibility_the_source_wrote() {
-        let out = expand(
-            "@Component\nstruct Card {\n  @State public providerListData: Array<string> = []\n  @State hidden: number = 0\n  build() {\n    Text('x')\n  }\n}\n",
-            V1_PROTOCOL,
-        );
-        assert!(
-            out.contains("public __providerListData: ObservedPropertyObjectPU<Array<string>>;"),
-            "{out}"
-        );
-        // A member written without a modifier keeps the reference's `private` default.
-        assert!(
-            out.contains("private __hidden: ObservedPropertySimplePU<number>;"),
-            "{out}"
-        );
-    }
 
-    /// A branch the source wrote inside a top-level `@Builder function` updates through the
-    /// builder's `parent` fallback, while the empty `else` the compiler adds to a bare `if` —
-    /// and every branch a class method runs — stay on `this`.
-    ///
-    /// `createIfBranchFunc` (`process_component_build.js`) writes
-    /// `isBuilder ? parentConditionalExpression() : createThis()`, but the `else` that
-    /// `processElseStatement` synthesises is built with a bare `createThis()` and never reads
-    /// that flag (measured: clashbox `entry/components/Common/Common.ts`, where the three `if`s
-    /// of `BindSheetTitleCustomBuilder` emit `(parent ? parent : this)` at `:469/533/561` and
-    /// `this` at `:495/548/595`; `Tooltip.ts:27` and `:39` are the same pair).
-    #[test]
-    fn a_global_builder_branch_uses_the_parent_but_its_empty_else_stays_this() {
-        let out = expand(
-            "@Builder\nfunction badge(on: boolean) {\n  if (on) {\n    Text('a')\n  }\n}\n@Component\nstruct Card {\n  @State on: boolean = false\n  build() {\n    if (this.on) {\n      Text('b')\n    } else {\n      Text('c')\n    }\n  }\n}\n",
-            V1_PROTOCOL,
-        );
-        let flat = crate::build::lex::flattened(&out);
-        // The builder's one written branch takes the parent fallback …
-        assert_eq!(
-            flat.matches("(parent ? parent : this).ifElseBranchUpdateFunction")
-                .count(),
-            1,
-            "{out}"
-        );
-        // … and three branches stay on `this`: the empty `else` synthesized for the builder's
-        // bare `if`, plus both branches of the class method's written `if`/`else`.
-        assert_eq!(
-            flat.matches("this.ifElseBranchUpdateFunction").count(),
-            3,
-            "{out}"
-        );
-    }
 
-    /// A `.mono(…)` call written inside a top-level `@Builder function` takes the file's
-    /// `@Extend` helper, not a plain attribute write.
-    ///
-    /// `EXTEND_ATTRIBUTE` is a per-file table and a free builder function is not excluded from
-    /// it (`isExtendFunctionNode`, `process_component_build.js`). `emit_builder` used to hand
-    /// `build_body::emit` three empty tables, so the attribute list could not recognise the
-    /// helper and fell through to `Text.mono(…)` (measured: `@mcui/mccharts`
-    /// `pageView/Tooltip.ts`, whose `globalBuilder` calls the file's `@Extend(Text) fancy` and
-    /// whose reference emits `__Text__fancy($$.tooltipInfo);`).
-    #[test]
-    fn a_global_builder_expands_a_file_extend() {
-        let out = expand(
-            "@Extend(Text)\nfunction mono(size: number) {\n  .fontFamily('mono')\n}\n@Builder\nfunction badge(t: string) {\n  Text(t)\n    .mono(12)\n}\n@Component\nstruct Card {\n  build() {\n    Text('x')\n  }\n}\n",
-            V1_PROTOCOL,
-        );
-        assert!(
-            crate::build::lex::flattened(&out).contains("__Text__mono(12);"),
-            "{out}"
-        );
-        assert!(!out.contains("Text.mono("), "{out}");
-    }
 
-    /// A `.animation(…)` written inside a `@Styles` body opens and closes a context of its own:
-    /// the open goes above the body's writes, the close at the attribute's own position, and the
-    /// enclosing component's chain is not consulted.
-    ///
-    /// `traverseStateStylesAttr` hands the body to `bindComponentAttr` a second time
-    /// (`process_component_build.js`), which is why the call site's own attributes stay outside
-    /// the context (measured: clashbox `entry/components/Common/Common.ts:699-703`, where
-    /// `Column.alignItems(…)` precedes the open and the body's `padding` sits inside it).
-    #[test]
-    fn a_styles_body_animation_opens_its_own_context() {
-        let out = expand(
-            "@Styles\nfunction cardStyle() {\n  .padding(16)\n  .animation({ duration: 100, curve: Curve.Linear })\n}\n@Component\nstruct Card {\n  build() {\n    Column()\n      .alignItems(HorizontalAlign.Start)\n      .cardStyle()\n  }\n}\n",
-            V1_PROTOCOL,
-        );
-        let flat = crate::build::lex::flattened(&out);
-        let at = |needle: &str| {
-            flat.find(needle)
-                .unwrap_or_else(|| panic!("{needle} in {out}"))
-        };
-        // The animation is not a plain attribute of the component any more.
-        assert!(!flat.contains("Column.animation("), "{out}");
-        let align = at("Column.alignItems(HorizontalAlign.Start);");
-        let open = at("globalThis.Context.animation({ duration: 100, curve: Curve.Linear });");
-        let padding = at("Column.padding(16);");
-        let close = at("globalThis.Context.animation(null);");
-        assert!(align < open, "{out}");
-        assert!(open < padding, "{out}");
-        assert!(padding < close, "{out}");
-    }
 
-    /// A read of an object-typed member handed to a method call is wrapped in
-    /// `ObservedObject.GetRawObject`, and the wrap survives the binding of a `@Builder` call.
-    ///
-    /// `isNeedGetRawObject` (`process_component_class.js`) requires the argument's parent to be
-    /// a call whose callee is a property access, which `this.titleText(this.title)` is and
-    /// `this.titleText.bind(this)(…)` is not. The bound form comes from `prepare_build_body`
-    /// (utils.rs), so the wrap has to run before it (measured: clashbox `Common.ts:3433`).
-    #[test]
-    fn a_builder_call_wraps_its_object_argument() {
-        let out = expand(
-            "@Component\nstruct Card {\n  @State title: string | Resource = ''\n  @Builder\n  titleText(t: string | Resource) {\n    Text(t)\n  }\n  build() {\n    this.titleText(this.title)\n  }\n}\n",
-            V1_PROTOCOL,
-        );
-        assert!(
-            crate::build::lex::flattened(&out)
-                .contains("this.titleText.bind(this)(ObservedObject.GetRawObject(this.title))"),
-            "{out}"
-        );
-    }
 
-    /// The object-member table is keyed by **name** and accumulated across the file's structs in
-    /// declaration order, so a member the reading struct declares `string` is still wrapped when
-    /// an earlier struct registered that name as an object.
-    ///
-    /// `stateObjectCollection` (`process_component_member.js`) is filled per struct and never
-    /// cleared, and `isNeedGetRawObject` asks the Set rather than the reading declaration
-    /// (measured: clashbox `entry/components/Common/Common.ets`, where `Nothing`'s
-    /// `@State name: Resource` makes `skipRowList`'s `@State name: string` read wrap).
-    #[test]
-    fn an_earlier_struct_registers_a_name_for_the_later_reads() {
-        let out = expand(
-            "@Component\nstruct First {\n  @State name: Resource = $r('app.string.x')\n  build() {\n    Text('a')\n  }\n}\n@Component\nstruct Second {\n  @State name: string = ''\n  @State plain: string = ''\n  build() {\n    Text('b')\n      .geometryTransition(this.name)\n      .fontColor(this.plain)\n  }\n}\n",
-            V1_PROTOCOL,
-        );
-        let flat = crate::build::lex::flattened(&out);
-        assert!(
-            flat.contains("Text.geometryTransition(ObservedObject.GetRawObject(this.name));"),
-            "{out}"
-        );
-        // A name no struct registered as an object stays as written.
-        assert!(flat.contains("Text.fontColor(this.plain);"), "{out}");
-    }
 
-    /// A struct-level `@Builder` method keeps its declaration and loses its decorator: the
-    /// boundary comes from the method's own decorator spans, not from a walk of the text.
-    #[test]
-    fn a_builder_method_signature_excludes_its_decorator() {
-        let out = expand(
-            "@Component\nstruct Card {\n  @Builder\n  private badge(text: string) {\n    Text(text)\n  }\n  build() {\n    Text('x')\n  }\n}\n",
-            V1_PROTOCOL,
-        );
-        assert!(
-            out.contains("private badge(text: string, parent = null)"),
-            "{out}"
-        );
-        assert!(!out.contains("@Builder"), "{out}");
-    }
 
-    /// The import test reads the statement node: a dynamic `import(…)` is an expression, not
-    /// an import declaration, so it stays among the file's top-level statements instead of
-    /// disappearing from the output.
-    #[test]
-    fn a_dynamic_import_statement_is_not_an_import_declaration() {
-        let out = expand(
-            "import('./late');\n@Component\nstruct Card {\n  build() {\n    Text('x')\n  }\n}\n",
-            V1_PROTOCOL,
-        );
-        assert!(out.contains("import('./late')"), "{out}");
-    }
 
-    /// Two `@Watch` decorators on one member: the reference calls `processWatch` for each of
-    /// them and both write the same prop→watcher slot, so the last one is what the constructor
-    /// declares (measured: clashbox `entry/pages/Index.ts`, `heightBp` and `widthBp`, whose
-    /// `@Watch('onWindowChange') @Watch('isSecondaryChange')` pair emits
-    /// `this.declareWatch("heightBp", this.isSecondaryChange);`).
-    #[test]
-    fn the_last_watch_decorator_names_the_watcher() {
-        let out = expand(
-            "@Component\nstruct Card {\n  @StorageLink('heightBp') @Watch('onWindowChange') @Watch('isSecondaryChange') heightBp: string = ''\n  build() {\n    Text(this.heightBp)\n  }\n}\n",
-            V1_PROTOCOL,
-        );
-        let flat = crate::build::lex::flattened(&out);
-        assert!(
-            flat.contains("this.declareWatch('heightBp', this.isSecondaryChange);"),
-            "{out}"
-        );
-        assert!(!flat.contains("this.onWindowChange"), "{out}");
-    }
 
-    /// A helper is emitted where its declaration stood, which is a *statement* offset as far as
-    /// the merge is concerned: `__Text__tail` is declared behind `export default Probe`, and the
-    /// struct's eight child blocks widen the file by forty bytes — more than the twenty-two byte
-    /// gap between the two — so the helper used to jump in front of the export (clashbox
-    /// `More/Connect.ts`, `More/Request.ts`, `Settings/Appearance.ts`).
-    #[test]
-    fn an_extend_helper_after_an_export_default_stays_behind_it() {
-        let out = expand(
-            "@Entry\n@Component\nstruct Probe {\n  build() {\n    Column() {\n      Text('a')\n      Row() {\n        Text('b')\n      }\n      Column() {\n        Text('c')\n      }\n      Row() {\n        Text('d')\n      }\n      Column() {\n        Text('e')\n      }\n      Row() {\n        Text('f')\n      }\n      Column() {\n        Text('g')\n      }\n      Row() {\n        Text('h')\n      }\n    }\n  }\n}\nexport default Probe\n\n@Extend(Text)\nfunction tail(pad: number) {\n  .padding(pad)\n}\n",
-            V1_PROTOCOL,
-        );
-        // The statement keeps the spelling the source wrote, so the `;` is the source's.
-        let export = out.find("export default Probe").expect("the export");
-        let helper = out
-            .find("function __Text__tail(pad: number): void {")
-            .expect("the helper");
-        assert!(
-            export < helper,
-            "the helper is emitted where it was declared, behind the export:\n{out}"
-        );
-        assert!(out.contains("Text.padding(pad);"), "{out}");
-    }
 }
 
 #[cfg(test)]
 mod directive_tests {
     use super::*;
 
-    /// A leading `"use shared"` directive survives the expansion, in the position the reference
-    /// emits it: after the `_Params` interface, before the class
-    /// (measured: `fixtures/use-shared`, 2026-11-06).
-    #[test]
-    fn a_leading_directive_is_kept_before_the_class() {
-        let opts = crate::build::lower::ets_transpile::TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        };
-        let out = expand_component_file_with(
-            "\"use shared\"\n\n@Entry\n@Component\nstruct Shared {\n  build() {\n    Text('x')\n  }\n}\n",
-            &opts,
-            V1_PROTOCOL,
-        )
-        .expect("expand");
-        // The printer owns quoting; the directive is found in its printed form.
-        let out = crate::build::lex::flattened(&out);
-        let directive = out.find("'use shared'").expect("directive kept");
-        let interface = out
-            .find("interface Shared_Params")
-            .expect("params interface");
-        let class = out.find("class Shared extends ViewPU").expect("class");
-        assert!(interface < directive, "{out}");
-        assert!(directive < class, "{out}");
-    }
 }
 
 #[cfg(test)]
 mod named_route_tests {
     use super::*;
 
-    /// A `@Entry` page in a module that is not the assembled one registers under the module the
-    /// build assembles (`projectConfig.moduleName`), while its coordinate keeps the module that
-    /// owns the source file — the reference shape measured on clashbox:
-    /// `{ moduleName: "entry", pagePath: "xb_components/src/main/ets/view/Xb_Studio" }`.
-    #[test]
-    fn a_page_in_a_sibling_module_registers_under_the_assembled_module() {
-        crate::build::compile::abc_compile::set_assemble_module("entry");
-        let route = crate::build::lower::ets_transpile::RouteInfo {
-            bundle: "com.example.app",
-            module: "xb_components",
-            page: "view/Xb_Studio",
-            compile_har: false,
-        };
-        let opts = crate::build::lower::ets_transpile::TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: Some(route),
-        };
-        let out = expand_component_file_with(
-            "@Entry\n@Component\nstruct Xb_Studio {\n  build() {\n    Text('x')\n  }\n}\n",
-            &opts,
-            V1_PROTOCOL,
-        )
-        .expect("expand");
-        // Both sides are normalised the same way, so quoting and layout are not the subject.
-        let expected = "registerNamedRoute(() => new Xb_Studio(undefined, {}), \"\", { bundleName: \"com.example.app\", moduleName: \"entry\", pagePath: \"view/Xb_Studio\", pageFullPath: \"xb_components/src/main/ets/view/Xb_Studio\", integratedHsp: \"false\", moduleType: \"followWithHap\" });";
-        assert!(
-            crate::build::lex::flattened(&out).contains(&crate::build::lex::flattened(expected)),
-            "{out}"
-        );
-    }
 
     /// The footer keeps the two module slots apart: `moduleName` is the assembled module,
     /// `pageFullPath` the page's own.
@@ -3040,7 +2379,9 @@ pub(crate) mod aim_expand {
             if file.builders.is_empty() && file.extends.is_empty() {
                 return Err("no @Component found".to_string());
             }
-            return helper_file_aim(&file, source, opts);
+            let kits = crate::build::stage::process_import::load_kit_configs(opts.kit_config_dirs)
+                .unwrap_or_default();
+            return helper_file_aim(&file, source, &kits, page_coordinate(opts).as_deref());
         }
         let tree = syntax_tree(source)?;
         let input = TypedInput::new(&tree);
@@ -3357,16 +2698,18 @@ pub(crate) mod aim_expand {
     }
 
     /// A file that declares no struct but declares `@Builder` / `@Extend` helpers.
-    fn helper_file_aim(
+    pub(crate) fn helper_file_aim(
         file: &ComponentFile,
         source: &str,
-        opts: &TranspileOptions,
+        kits: &std::collections::BTreeMap<
+            String,
+            std::collections::BTreeMap<String, crate::build::stage::process_import::KitEntry>,
+        >,
+        page: Option<&str>,
     ) -> Result<aim::AimFile, String> {
         let tree = syntax_tree(source)?;
         let input = TypedInput::new(&tree);
         let declarations = payload::declarative_declarations(source);
-        let kits = crate::build::stage::process_import::load_kit_configs(opts.kit_config_dirs)
-            .unwrap_or_default();
         let mut statements: Vec<aim::Statement> = Vec::new();
         for item in tree.body() {
             if item.kind() != ItemKind::Import {
@@ -3444,7 +2787,7 @@ pub(crate) mod aim_expand {
             }
             statements.push(lower_top_level(&input, source, &item)?);
         }
-        if let Some(page) = page_coordinate(opts) {
+        if let Some(page) = page {
             let declared: Vec<&str> = file.builders.iter().map(|b| b.name.as_str()).collect();
             if let Some(init) =
                 crate::build::stage::process_ui_syntax::navigation_init_aim(&page, &declared)
@@ -4610,110 +3953,6 @@ pub(crate) mod aim_expand {
             crate::build::compile::component_index::set_current_source(&owner, FIXTURE_SOURCE);
         }
 
-        #[test]
-        #[ignore]
-        fn probe_change_events() {
-            let name = std::env::var("PROBE_CLASS_FIXTURE").expect("PROBE_CLASS_FIXTURE");
-            let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("fixtures")
-                .join(&name);
-            let source = std::fs::read_to_string(fixture.join("input.ets")).expect("input");
-            let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
-            let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
-            let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
-            let (source, _) = crate::build::ets_compile::mask_concurrent(&masked);
-            let opts = TranspileOptions {
-                kit_config_dirs: &[],
-                project_builders: &[],
-                route: None,
-            };
-            install_fixture_index(&fixture, &source);
-            let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
-                crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
-                _ => V1_PROTOCOL,
-            };
-            let text = super::expand_component_file_with(&source, &opts, protocol).expect("text");
-            let text_aim = crate::build::lower::staged_text::lower(&text).expect("text aim");
-            let direct = super::aim_expand::expand_component_file_aim(&source, &opts, protocol)
-                .expect("direct");
-            for (label, file) in [("text", &text_aim), ("direct", &direct)] {
-                // The whole file first: a `create` argument or a top-level statement can carry the
-                // binding too, and the class-method walk below would miss those.
-                let mut file_total = 0usize;
-                let mut file_sites: Vec<String> = Vec::new();
-                for statement in &file.statements {
-                    file_total += count_change_event_sites(statement, "", &mut file_sites);
-                }
-                println!("{label} file changeEvent total={file_total} {file_sites:?}");
-                let mut total = 0usize;
-                let mut per_member: Vec<String> = Vec::new();
-                for statement in &file.statements {
-                    let class = match statement {
-                        aim::Statement::Declaration(aim::Declaration::Class(class)) => Some(class),
-                        aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(
-                            export,
-                        )) => match export.declaration.as_deref() {
-                            Some(aim::Declaration::Class(class)) => Some(class),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    let Some(class) = class else { continue };
-                    for member in &class.members {
-                        let (key, statements) = match member {
-                            aim::ClassElement::Method(method) => {
-                                let body = method
-                                    .body
-                                    .as_ref()
-                                    .map(|body| body.statements.as_slice())
-                                    .unwrap_or(&[]);
-                                (method.key.clone(), body)
-                            }
-                            aim::ClassElement::Property(property) => {
-                                let mut count = 0usize;
-                                let mut sites: Vec<String> = Vec::new();
-                                if let Some(init) = property.init.as_ref() {
-                                    count +=
-                                        count_change_event_sites_expression(init, "", &mut sites);
-                                }
-                                if count > 0 {
-                                    per_member.push(format!(
-                                        "{}.{}(field)={count} {sites:?}",
-                                        class.name, property.key
-                                    ));
-                                }
-                                total += count;
-                                continue;
-                            }
-                            aim::ClassElement::StaticBlock(block) => {
-                                let mut count = 0usize;
-                                let mut sites: Vec<String> = Vec::new();
-                                for inner in &block.body {
-                                    count += count_change_event_sites(inner, "", &mut sites);
-                                }
-                                if count > 0 {
-                                    per_member
-                                        .push(format!("{}.<static>={count} {sites:?}", class.name));
-                                }
-                                total += count;
-                                continue;
-                            }
-                            _ => continue,
-                        };
-                        let mut count = 0usize;
-                        let mut sites: Vec<String> = Vec::new();
-                        for inner in statements {
-                            count += count_change_event_sites(inner, "", &mut sites);
-                        }
-                        if count > 0 {
-                            per_member.push(format!("{}.{}={count} {:?}", class.name, key, sites));
-                        }
-                        total += count;
-                    }
-                }
-                println!("{label} changeEvent total={total} {:?}", per_member);
-            }
-        }
 
         /// Objects with a `changeEvent` member, with the nearest call callee as context.
         fn count_change_event_sites(
@@ -5018,106 +4257,6 @@ pub(crate) mod aim_expand {
             }
         }
 
-        #[test]
-        #[ignore]
-        fn probe_class_members() {
-            let name = std::env::var("PROBE_CLASS_FIXTURE").expect("PROBE_CLASS_FIXTURE");
-            let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("fixtures")
-                .join(&name);
-            let source = std::fs::read_to_string(fixture.join("input.ets")).expect("input");
-            let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
-            let animated = crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
-            let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
-            let (source, _) = crate::build::ets_compile::mask_concurrent(&masked);
-            let opts = TranspileOptions {
-                kit_config_dirs: &[],
-                project_builders: &[],
-                route: None,
-            };
-            install_fixture_index(&fixture, &source);
-            let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
-                crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
-                _ => V1_PROTOCOL,
-            };
-            eprintln!(
-                "PROBE_FLAG pre-text={}",
-                crate::build::ets::api_available::uses_recycle_render_stack()
-            );
-            let text = super::expand_component_file_with(&source, &opts, protocol).expect("text");
-            eprintln!(
-                "PROBE_FLAG post-text={}",
-                crate::build::ets::api_available::uses_recycle_render_stack()
-            );
-            let text_aim = crate::build::lower::staged_text::lower(&text).expect("text aim");
-            let direct = super::aim_expand::expand_component_file_aim(&source, &opts, protocol)
-                .expect("direct");
-            for (label, file) in [("text", &text_aim), ("direct", &direct)] {
-                for (index, statement) in file.statements.iter().enumerate() {
-                    println!("{label} top[{index}] {}", top_kind(statement));
-                    let class = match statement {
-                        aim::Statement::Declaration(aim::Declaration::Class(class)) => Some(class),
-                        aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportNamed(
-                            export,
-                        )) => match export.declaration.as_deref() {
-                            Some(aim::Declaration::Class(class)) => Some(class),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    let Some(class) = class else { continue };
-                    println!(
-                        "{label} class {} decorators={:?}",
-                        class.name,
-                        class
-                            .decorators
-                            .iter()
-                            .map(|decorator| decorator.name.clone())
-                            .collect::<Vec<_>>()
-                    );
-                    for member in &class.members {
-                        match member {
-                            aim::ClassElement::Method(method) => {
-                                let body = method
-                                    .body
-                                    .as_ref()
-                                    .map(|body| body.statements.len())
-                                    .unwrap_or(0);
-                                println!(
-                                    "{label}   method {} params={} stmts={body}",
-                                    method.key,
-                                    method.params.len()
-                                );
-                                if let Some(body) = &method.body {
-                                    for (index, inner) in body.statements.iter().enumerate() {
-                                        println!(
-                                            "{label}     [{index}] {} {}",
-                                            statement_kind(inner),
-                                            statement_detail(inner)
-                                        );
-                                    }
-                                }
-                            }
-                            aim::ClassElement::Property(property) => {
-                                println!(
-                                    "{label}   property {} decorators={:?}",
-                                    property.key,
-                                    property
-                                        .decorators
-                                        .iter()
-                                        .map(|d| d.name.clone())
-                                        .collect::<Vec<_>>()
-                                )
-                            }
-                            aim::ClassElement::StaticBlock(block) => {
-                                println!("{label}   static block {}", block.body.len())
-                            }
-                            aim::ClassElement::Accessor(_) => println!("{label}   accessor"),
-                        }
-                    }
-                }
-            }
-        }
 
         /// A one-line detail for a statement: the call's callee name and its argument kinds.
         fn statement_detail(statement: &aim::Statement) -> String {
@@ -5417,155 +4556,5 @@ pub(crate) mod aim_expand {
             }
         }
 
-        #[test]
-        fn the_direct_expansion_matches_the_expanded_text() {
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-            let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(&root)
-                .expect("fixtures")
-                .flatten()
-                .map(|entry| entry.path())
-                .collect();
-            entries.sort();
-            let opts = TranspileOptions {
-                kit_config_dirs: &[],
-                project_builders: &[],
-                route: None,
-            };
-            let mut compared = 0usize;
-            let mut mismatched: Vec<String> = Vec::new();
-            let mut refused: std::collections::BTreeMap<String, usize> =
-                std::collections::BTreeMap::new();
-            for directory in entries {
-                let input = directory.join("input.ets");
-                if !input.is_file() {
-                    continue;
-                }
-                let Ok(source) = std::fs::read_to_string(&input) else {
-                    continue;
-                };
-                // The same pre-expansion chain `ets_transpile::prepare` runs: the component route
-                // reads the rewritten/masked source in production, so the comparison reads it too.
-                let rewritten = crate::build::ets_compile::rewrite_api_available(&source);
-                let animated =
-                    crate::build::stage::process_ui_syntax::rewrite_animate_to(&rewritten);
-                let (masked, _, _) = crate::build::ets_compile::mask_sendable(&animated);
-                let (masked, _) = crate::build::ets_compile::mask_concurrent(&masked);
-                let source = masked;
-                // This fixture's own structs are the components its call sites can name: a
-                // `Child({…})` only takes the child path (`child_params` / `link_replacement` /
-                // `rewrite_dollar_reads`) when the index knows the declaration. Without the table
-                // both arms fell into the built-in `create()` path and the comparison judged a
-                // construction production never runs.
-                install_fixture_index(&directory, &source);
-                let protocol = match crate::build::lower::ui_syntax::route::detect(&source) {
-                    crate::build::lower::ui_syntax::route::Route::None => {
-                        *refused.entry("no component route".to_string()).or_default() += 1;
-                        continue;
-                    }
-                    crate::build::lower::ui_syntax::route::Route::V1 => V1_PROTOCOL,
-                    crate::build::lower::ui_syntax::route::Route::V2 => V2_PROTOCOL,
-                };
-                let flag_before_text =
-                    crate::build::ets::api_available::uses_recycle_render_stack();
-                let text = match super::expand_component_file_with(&source, &opts, protocol) {
-                    Ok(text) => text,
-                    Err(reason) => {
-                        *refused.entry(format!("text: {reason}")).or_default() += 1;
-                        continue;
-                    }
-                };
-                let Some(text_aim) = crate::build::lower::staged_text::lower(&text) else {
-                    *refused
-                        .entry("the expanded text does not lower".to_string())
-                        .or_default() += 1;
-                    continue;
-                };
-                let flag_before_direct =
-                    crate::build::ets::api_available::uses_recycle_render_stack();
-                if std::env::var("PROBE_FLAG").is_ok() {
-                    eprintln!(
-                        "FLAG {} text={flag_before_text} direct={flag_before_direct}",
-                        directory
-                            .file_name()
-                            .map(|name| name.to_string_lossy().to_string())
-                            .unwrap_or_default()
-                    );
-                }
-                let direct =
-                    match super::aim_expand::expand_component_file_aim(&source, &opts, protocol) {
-                        Ok(direct) => direct,
-                        Err(reason) => {
-                            *refused.entry(reason).or_default() += 1;
-                            continue;
-                        }
-                    };
-                compared += 1;
-                let expected = abc(&text_aim);
-                let actual = abc(&direct);
-                if expected != actual {
-                    let name = directory
-                        .file_name()
-                        .map(|name| name.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    mismatched.push(name.clone());
-                }
-            }
-            // Text-emitter deviations registered against the reference: the **direct** arm matches
-            // `golden.ts` for each of these, and the old text emitter does not. They are not direct
-            // construction defects, so the gate reports them separately instead of failing on them.
-            // Evidence per fixture is in `work/migrate-align/STATE.md` §9.2 (golden line numbers and
-            // both arms' shapes). Adding an entry needs a golden citation; removing one means the
-            // text emitter caught up.
-            const TEXT_ARM_DEVIATIONS: [&str; 5] = [
-                // golden.ts:90/100/112/122 — `builder: { builder: () => { … } }` (two levels);
-                // the text arm emits `builder: popupContent('hello')` (one level). The extra
-                // anonymous sources (flattened_sources 33 vs 29) are the four inner `#builder`
-                // arrows, i.e. exactly the four `.bindPopup` sites.
-                "bind-popup-global-builder",
-                // golden.ts:207/:216 — a nested conditional wraps each branch
-                // (`cond ? { builder: () => { MyMenu.call(this) } } : …`); the text arm keeps the
-                // whole nested conditional under one `{ builder: … }`.
-                "conditional-builder",
-                // golden.ts:1646-1651 — `builder: { builder: () => { PopupBuilder.call(this, …) } }`
-                // plus the `Gesture.create(GesturePriority.Low) … pop()` expansion; the text arm
-                // emits the single-level `builder: PopupBuilder(…)`.
-                "configuration-page",
-                // golden — `PopupBuilder.call(this, this, PopTips[2], …)`: the text arm forwards the
-                // call without the `call(this, this, …)` re-spelling.
-                "proxy-group-item",
-                // The text arm's frame reads one `wide`+`jmp` pair differently (first diff `ins@77`);
-                // the direct arm matches the reference's segment.
-                "reusable-guard-boundary",
-            ];
-            println!(
-                "AIM-EXPAND compared={compared} mismatched={} registered={} refused={refused:?}",
-                mismatched.len(),
-                TEXT_ARM_DEVIATIONS.len()
-            );
-            for name in mismatched.iter().take(60) {
-                println!("  MISMATCH {name}");
-            }
-            let unregistered: Vec<&String> = mismatched
-                .iter()
-                .filter(|name| !TEXT_ARM_DEVIATIONS.contains(&name.as_str()))
-                .collect();
-            // A registered deviation that no longer differs means the text emitter caught up: drop
-            // the entry rather than let a stale allowance hide a future regression.
-            let healed: Vec<&str> = TEXT_ARM_DEVIATIONS
-                .iter()
-                .copied()
-                .filter(|name| !mismatched.iter().any(|mismatch| mismatch == name))
-                .collect();
-            println!(
-                "AIM-EXPAND unregistered={} healed={healed:?}",
-                unregistered.len()
-            );
-            assert!(compared > 0, "no fixture file was compared");
-            assert!(
-                unregistered.is_empty(),
-                "{} unregistered mismatches: {unregistered:?}",
-                unregistered.len()
-            );
-        }
     }
 }

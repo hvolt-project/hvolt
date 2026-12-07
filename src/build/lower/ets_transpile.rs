@@ -107,10 +107,14 @@ pub fn transpile(source: &str, opts: &TranspileOptions) -> Result<Transpiled, St
     }
     let kits = load_kit_configs(opts.kit_config_dirs).unwrap_or_default();
     match crate::build::lower::ets_plain::lower_to_aim(&written, &kits)? {
-        crate::build::lower::ets_plain::PlainFile::Aim { nodes, source } => Ok(Transpiled::Aim {
+        crate::build::lower::ets_plain::PlainFile::Aim {
             nodes,
             source,
-            direct: false,
+            direct,
+        } => Ok(Transpiled::Aim {
+            nodes,
+            source,
+            direct,
         }),
         crate::build::lower::ets_plain::PlainFile::Text(text) => Ok(Transpiled::Text(text)),
     }

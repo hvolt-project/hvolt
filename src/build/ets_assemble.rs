@@ -2051,13 +2051,17 @@ pub fn assemble_packages(
                     let lowered = crate::build::lower::ets_plain::lower_to_aim(&src, &kits)
                         .map_err(|e| format!("{}: {e}", f.display()))?;
                     match lowered {
-                        crate::build::lower::ets_plain::PlainFile::Aim { nodes, source } => {
+                        crate::build::lower::ets_plain::PlainFile::Aim {
+                            nodes,
+                            source,
+                            direct,
+                        } => {
                             let (lowered, stages) =
                                 crate::build::lower::aim_stage::print_aim_with_edits(
                                     &source, &nodes,
                                 );
                             check_lowered(rel, &src, &lowered);
-                            (lowered, Some((nodes, source, stages)), false)
+                            (lowered, Some((nodes, source, stages)), direct)
                         }
                         crate::build::lower::ets_plain::PlainFile::Text(text) => {
                             check_lowered(rel, &src, &text);
@@ -4779,6 +4783,7 @@ fn stage_package(
             std::fs::read_to_string(&file).map_err(|e| format!("read {}: {e}", file.display()))?;
         // A component library is ArkTS, not plain TypeScript: its `struct`/`@Component`
         // spelling has to go through the same transform the project's own pages do.
+        let mut direct_nodes: Option<crate::aim::node::AimFile> = None;
         let content = if is_arkts(&src) {
             let opts = TranspileOptions {
                 kit_config_dirs: kit_configs_dir,
@@ -4788,16 +4793,58 @@ fn stage_package(
             // A component library may park a whole earlier version of a file in leading
             // comments; the transform would otherwise read that copy as the live component.
             let live = drop_live_comment_lines(&src);
-            crate::build::lower::ets_transpile::transpile(&live, &opts)
+            match crate::build::lower::ets_transpile::transpile(&live, &opts)
                 .map_err(|e| format!("{}: {e}", file.display()))?
-                .text()
+            {
+                // R7C: a helper-only source (no component route) is direct AIM; the nodes
+                // are carried below, not printed back to text.
+                crate::build::lower::ets_transpile::Transpiled::Aim {
+                    nodes,
+                    direct: true,
+                    ..
+                } if matches!(
+                    crate::build::lower::ui_syntax::route::detect(&live),
+                    crate::build::lower::ui_syntax::route::Route::None
+                ) =>
+                {
+                    direct_nodes = Some(nodes);
+                    live.clone()
+                }
+                other => other.text(),
+            }
         } else {
             // No component: a plain module that may still declare `@Builder` functions,
             // which carry component child blocks and need the same masking.
-            crate::build::lower::ets_plain::lower_to_aim(&src, kits)
+            match crate::build::lower::ets_plain::lower_to_aim(&src, kits)
                 .map_err(|e| format!("{}: {e}", file.display()))?
-                .text()
+            {
+                crate::build::lower::ets_plain::PlainFile::Aim {
+                    nodes,
+                    direct: true,
+                    ..
+                } => {
+                    direct_nodes = Some(nodes);
+                    src.clone()
+                }
+                other => other.text(),
+            }
         };
+        // R7C: the helper-only source is direct AIM; the package import decisions run on
+        // the nodes and the writer takes them -- no text round-trip, no second lowering.
+        if let Some(mut aim) = direct_nodes {
+            settle_package_imports_aim(&mut aim, &src, package, rel);
+            direct_aim.insert(
+                dest.clone(),
+                crate::build::lower::program_emit::DirectFile {
+                    aim,
+                    text: debug.then(|| src.clone()),
+                    span_map: None,
+                },
+            );
+            staged_text.insert(dest, src.clone());
+            crate::build::compile::component_index::restore_source(previous_source);
+            continue;
+        }
         // A package source is erased the same way a module source is: an import that only
         // carries types becomes `import type` (the compiler then drops it), and a mixed
         // import is split so the runtime names stay values. `rel` is the package-relative
@@ -5012,6 +5059,195 @@ fn relative_declaration_file(from: &std::path::Path, request: &str) -> Option<st
 }
 
 /// Rewrite a package-internal file's imports to the package's own urls.
+/// The package import decisions on direct AIM nodes (R7C): the same three steps the text
+/// path ran (`rewrite_imports` usage erasure/split, `split_package_type_imports` target-declaration
+/// split, `rewrite_package_imports` url normalization), applied to the nodes the writer takes.
+fn settle_package_imports_aim(
+    file: &mut crate::aim::node::AimFile,
+    src: &str,
+    package: &crate::build::deps::npm::Package,
+    rel: &std::path::Path,
+) {
+    let dir = rel.parent().unwrap_or_else(|| std::path::Path::new(""));
+    if let Some(plans) = crate::build::ets_transform::import_plans(
+        src,
+        Some(src),
+        &|_| None,
+        &|request, name| {
+            resolve_source(&package.source_root, dir, request)
+                .and_then(|target| std::fs::read_to_string(target).ok())
+                .is_some_and(|text| declares_as_type(&text, name))
+        },
+    ) {
+        crate::aim::pass::assembly::settle_imports(file, &plans);
+    }
+    split_package_type_imports_aim(file, package, rel);
+    rewrite_package_imports_aim(file, package, rel);
+}
+
+/// `split_package_type_imports` on nodes: a mixed import whose target declares some bindings
+/// as `interface`/`type` becomes a value import plus a type import.
+fn split_package_type_imports_aim(
+    file: &mut crate::aim::node::AimFile,
+    package: &crate::build::deps::npm::Package,
+    rel: &std::path::Path,
+) {
+    use crate::aim::node as aim;
+    let dir = rel.parent().unwrap_or_else(|| std::path::Path::new(""));
+    let mut rebuild: Vec<aim::Statement> = Vec::with_capacity(file.statements.len());
+    for statement in file.statements.drain(..) {
+        let aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::Import(import)) = &statement
+        else {
+            rebuild.push(statement);
+            continue;
+        };
+        if import.is_type_only
+            || import.specifiers.iter().any(|s| {
+                matches!(
+                    s,
+                    aim::ImportSpecifier::Default { .. } | aim::ImportSpecifier::Namespace { .. }
+                )
+            })
+        {
+            rebuild.push(statement);
+            continue;
+        }
+        let named: Vec<(String, String)> = import
+            .specifiers
+            .iter()
+            .filter_map(|s| match s {
+                aim::ImportSpecifier::Named { imported, local, .. } => {
+                    Some((imported.clone(), local.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        if named.is_empty() {
+            rebuild.push(statement);
+            continue;
+        }
+        let Some(target) = resolve_source(&package.source_root, dir, &import.source) else {
+            rebuild.push(statement);
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(target) else {
+            rebuild.push(statement);
+            continue;
+        };
+        let (types, values): (Vec<_>, Vec<_>) = named
+            .iter()
+            .partition(|(symbol, _)| declares_as_type(&text, symbol));
+        if types.is_empty() {
+            rebuild.push(statement);
+            continue;
+        }
+        let span = import.span;
+        let source = import.source.clone();
+        let make = |items: Vec<&(String, String)>, type_only: bool| {
+            aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::Import(
+                aim::ImportDeclaration {
+                    specifiers: items
+                        .into_iter()
+                        .map(|(imported, local)| aim::ImportSpecifier::Named {
+                            imported: imported.clone(),
+                            local: local.clone(),
+                            value_used: !type_only,
+                        })
+                        .collect(),
+                    source: source.clone(),
+                    is_type_only: type_only,
+                    runtime_referenced: !type_only,
+                    with_entries: Vec::new(),
+                    with_keyword: None,
+                    span,
+                },
+            ))
+        };
+        if values.is_empty() {
+            rebuild.push(make(types, true));
+        } else {
+            rebuild.push(make(values, false));
+            rebuild.push(make(types, true));
+        }
+    }
+    file.statements = rebuild;
+}
+
+/// `rewrite_package_imports` on nodes: system-module normalization and the package record url
+/// for every request a value statement loads; a type-only request nothing loads stays written.
+fn rewrite_package_imports_aim(
+    file: &mut crate::aim::node::AimFile,
+    package: &crate::build::deps::npm::Package,
+    rel: &std::path::Path,
+) {
+    use crate::aim::node as aim;
+    let dir = rel.parent().unwrap_or_else(|| std::path::Path::new(""));
+    let loaded: std::collections::HashSet<String> = file
+        .statements
+        .iter()
+        .filter_map(|s| {
+            let aim::Statement::ModuleDeclaration(m) = s else {
+                return None;
+            };
+            match m {
+                aim::ModuleDeclaration::Import(i) if !i.is_type_only => Some(i.source.clone()),
+                aim::ModuleDeclaration::ExportNamed(e) if !e.type_only => e.source.clone(),
+                aim::ModuleDeclaration::ExportAll(e) => Some(e.source.clone()),
+                _ => None,
+            }
+        })
+        .collect();
+    for statement in &mut file.statements {
+        let aim::Statement::ModuleDeclaration(m) = statement else {
+            continue;
+        };
+        let (source, type_only) = match m {
+            aim::ModuleDeclaration::Import(i) => (&mut i.source, i.is_type_only),
+            aim::ModuleDeclaration::ExportNamed(e) => match &mut e.source {
+                Some(s) => (s, e.type_only),
+                None => continue,
+            },
+            aim::ModuleDeclaration::ExportAll(e) => (&mut e.source, false),
+            _ => continue,
+        };
+        let spec = source.clone();
+        let mut system = None;
+        for prefix in ["@ohos.", "@hms.", "@system.", "@arkts."] {
+            if let Some(tail) = spec.strip_prefix(prefix) {
+                let ns = prefix.trim_start_matches('@').trim_end_matches('.');
+                system = Some(if is_native_module(&format!("{ns}.{tail}")) {
+                    format!("@native:{ns}.{tail}")
+                } else {
+                    format!("@{ns}:{tail}")
+                });
+                break;
+            }
+        }
+        if let Some(normalized) = system {
+            *source = normalized;
+            continue;
+        }
+        if type_only && !loaded.contains(&spec) {
+            continue;
+        }
+        let target = if let Some(stripped) = spec.strip_prefix("./") {
+            join_relative(dir, stripped)
+        } else if let Some(stripped) = spec.strip_prefix("../") {
+            join_relative(dir, &format!("../{stripped}"))
+        } else if let Some(target) = bare_in_package(&spec, package) {
+            target
+        } else {
+            continue;
+        };
+        let target = if package_entry_missing(package, &target) {
+            format!("{target}/index")
+        } else {
+            target
+        };
+        *source = package.url(&target);
+    }
+}
+
 fn rewrite_package_imports(
     content: &str,
     package: &crate::build::deps::npm::Package,

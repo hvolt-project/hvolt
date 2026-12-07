@@ -337,22 +337,6 @@ struct Page {
         );
     }
 
-    /// Prints what the existing emitter produces for one fixture, so the target shape of
-    /// `print_component` is read from output rather than inferred from its code.
-    #[test]
-    #[ignore = "diagnostic: prints the emitter's output for one fixture"]
-    fn dump_the_emitter_output_for_a_fixture() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/import-reexport");
-        let source = std::fs::read_to_string(dir.join("input.ets")).expect("input.ets");
-        let opts = crate::build::lower::ets_transpile::TranspileOptions {
-            kit_config_dirs: &[],
-            project_builders: &[],
-            route: None,
-        };
-        let out = crate::build::lower::ets_component::expand_component_file(&source, &opts)
-            .expect("expand");
-        println!("=== source ===\n{source}\n=== emitted ===\n{out}");
-    }
 
     #[test]
     fn a_file_without_a_struct_has_no_components() {
