@@ -4383,7 +4383,20 @@ fn source_closure(
         // resolves entries through its own dependency graph and never trips on this, so a
         // declared path that does not exist falls back to the file name inside the module.
         let path = match resolve_entry(root, entry) {
-            Some(path) => path,
+            Some(path) => {
+                // A flat bare-file entry ability is staged under `entryability/` (the standard
+                // module layout `emit-layout.py` writes and hvigor's `srcEntry` names), so the
+                // record name matches the reference's `…/ets/entryability/EntryAbility`.
+                let declared = entry.trim_start_matches("./");
+                let declared = declared.strip_prefix("ets/").unwrap_or(declared);
+                if std::path::Path::new(declared).parent() == Some(std::path::Path::new("")) {
+                    staged_at.insert(
+                        path.clone(),
+                        std::path::PathBuf::from(format!("entryability/{declared}")),
+                    );
+                }
+                path
+            }
             None => match resolve_by_name(root, entry)? {
                 Some(path) => {
                     // The declared path still names the record: the device loads the ability
@@ -4392,6 +4405,17 @@ fn source_closure(
                     // file happens to sit produced a record no `srcEntry` points to.
                     let declared = entry.trim_start_matches("./");
                     let declared = declared.strip_prefix("ets/").unwrap_or(declared);
+                    // The standard module layout puts the entry ability under `entryability/`
+                    // (`emit-layout.py` stages it there and hvigor's `srcEntry` names it); a
+                    // flat bare-file entry is staged at that directory so the record name the
+                    // device loads by matches the reference's `…/ets/entryability/EntryAbility`.
+                    let declared = if std::path::Path::new(declared).parent()
+                        == Some(std::path::Path::new(""))
+                    {
+                        format!("entryability/{declared}")
+                    } else {
+                        declared.to_string()
+                    };
                     staged_at.insert(path.clone(), std::path::PathBuf::from(declared));
                     path
                 }

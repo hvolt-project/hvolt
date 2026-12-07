@@ -365,7 +365,7 @@ fn entry_ability(
     ability_block(
         &AbilitySpec {
             name: &stem,
-            src_entry: ability_src_entry("", &info.entry),
+            src_entry: ability_src_entry("entryability", &info.entry),
             icon,
             label,
             description,
