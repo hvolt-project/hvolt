@@ -2031,7 +2031,7 @@ pub(crate) fn flattened_sources<'a>(
             .iter()
             .any(|method| matches!(method.kind, aim::MethodKind::Constructor));
         let before = methods.len();
-        push_implicit_constructor(&component.name, has_constructor, None, &mut methods, report);
+        push_implicit_constructor(&component.name, has_constructor, None, None, &mut methods, report);
         if methods.len() > before {
             methods[before].expected_property_count = component_expected_property_count(component);
         }
@@ -3475,6 +3475,7 @@ fn push_implicit_constructor<'a>(
     name: &str,
     has_constructor: bool,
     implicit: Option<ImplicitConstructor<'a>>,
+    class: Option<&'a aim::ClassDeclaration>,
     methods: &mut Vec<FlatMethod<'a>>,
     report: &mut LowerReport,
 ) {
@@ -3504,7 +3505,7 @@ fn push_implicit_constructor<'a>(
         member_node: None,
         enclosing: Vec::new(),
         enclosing_classes: Vec::new(),
-        class: None,
+        class,
         closure_span: None,
         implicit_ctor: implicit,
         static_init: None,
@@ -3748,6 +3749,7 @@ fn class_methods<'a>(
                 scope_name,
                 false,
                 implicit_constructor_of_class(class),
+                Some(class),
                 methods,
                 report,
             );

@@ -2949,3 +2949,51 @@ mod codegen {
         );
     }
 }
+
+/// A sendable class with no written constructor still files its field-type buffer: the
+/// implicit constructor's source carries the class declaration, so the record's field-type
+/// lookup finds it and the public buffer takes the `LiteralArrayRef` tail (`classDefinition.cpp`
+/// `CreateClassPublicBuffer` sendable tail). `fixtures/sendable`'s `Point` pins this.
+#[test]
+fn an_implicit_constructor_sendable_class_carries_its_field_type_buffer() {
+    let src = "@Sendable\nclass Point {\n  x: number = 0\n  y: number = 0\n}\n@Entry\n@Component\nstruct Index {\n  build() {\n    Column() {\n      Text('x')\n    }\n  }\n}\n";
+    let opts = crate::build::lower::ets_transpile::TranspileOptions { kit_config_dirs: &[], project_builders: &[], route: None };
+    let file = match crate::build::lower::ets_transpile::transpile(src, &opts).expect("transpile") {
+        crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => nodes,
+        other => panic!("expected aim: {}", other.text()),
+    };
+    let mut found = false;
+    for stmt in &file.statements {
+        if let aim::Statement::Declaration(aim::Declaration::Class(c)) = stmt {
+            if c.name == "Point" {
+                found = true;
+                assert!(c.directives.sendable, "Point is sendable");
+                let props: Vec<_> = c.members.iter().filter_map(|m| match m {
+                    aim::ClassElement::Property(p) => Some(p),
+                    _ => None,
+                }).collect();
+                assert_eq!(props.len(), 2, "Point has x/y");
+                for p in props {
+                    assert!(
+                        matches!(p.field_type_members.as_slice(), [aim::FieldTypeMember::Keyword(aim::FieldKeyword::Number)]),
+                        "field {} members: {:?}", p.key, p.field_type_members
+                    );
+                }
+            }
+        }
+    }
+    assert!(found, "Point class present");
+    let mut program = SkeletonProgram::new();
+    let report = crate::aim::backend::abc::record::lower_record_into(
+        &mut program, &file, "entry/src/main/ets/pages/Index",
+    ).expect("lower");
+    let names = report.class_buffer_names.clone();
+    let idx = names.iter().position(|n| n == "Point");
+    assert!(idx.is_some(), "Point buffer present, names: {names:?}");
+    let lit = program.class_buffers[idx.unwrap()];
+    let SkeletonLiteral::Tagged(array) = &program.literals[lit] else {
+        panic!("Point buffer is tagged");
+    };
+    let has_ref = array.values.iter().any(|v| matches!(v, LiteralValue::LiteralArrayRef(_)));
+    assert!(has_ref, "Point buffer carries field-type ref: {:?}", array.values);
+}
