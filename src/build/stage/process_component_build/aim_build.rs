@@ -1292,7 +1292,14 @@ fn node_frames(
                     payload.create.len()
                 ));
             }
-            payload.create.clone()
+            let mut arguments = payload.create.clone();
+            // A router component's `create` appends the route coordinate after its written
+            // arguments too (`Navigation.create(this.pageInfos, {…isUserCreateStack: true})`);
+            // the written stack is the caller's, so the flag is true.
+            if crate::build::stage::pre_define::in_create_router_component_collect(name) {
+                arguments.extend(route_arguments(name, true));
+            }
+            arguments
         }
         None => {
             if !payload.create.is_empty() {

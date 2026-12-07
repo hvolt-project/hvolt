@@ -2442,9 +2442,10 @@ pub(crate) mod aim_expand {
                 span: crate::build::lower::ets2aim::span::synthetic_span(),
             }));
         }
-        // `A.B.C`: a member chain of plain names (`ReusableMemOptStrategy.DEFAULT`).
+        // `A.B.C`: a member chain of plain names (`ReusableMemOptStrategy.DEFAULT`); a single
+        // plain name (`pageStorage`, the `@Entry({ storage })` value) is the degenerate chain.
         let parts: Vec<&str> = text.split('.').collect();
-        if parts.len() >= 2
+        if !parts.is_empty()
             && parts.iter().all(|part| {
                 !part.is_empty()
                     && part.chars().next().is_some_and(|first| {
