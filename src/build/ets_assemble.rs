@@ -3045,7 +3045,7 @@ fn touched_ranges(
 /// `before` is an index into `stages` (the print's own transforms first, then the six assembly
 /// rewrites in pipeline order), so a pass measuring on the text its stage produced composes
 /// exactly the transforms that ran before it.
-fn content_offset_of(
+pub(crate) fn content_offset_of(
     stages: &[Vec<(usize, usize, String)>],
     before: usize,
 ) -> impl Fn(u32) -> u32 + '_ {
@@ -3282,7 +3282,7 @@ type DialogStage = (
 /// nodes the writer reads and the staged text is not re-read (D11-6c-1b). `final_start` is where
 /// each replacement lands in the rewritten text: an earlier replacement of a different length
 /// moves it.
-fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogStage> {
+pub(crate) fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogStage> {
     use crate::aim::pass::assembly::{DialogPlan, DialogPlanKind};
     // `builder: SomeComponent({…})` builds a component, so it becomes a construction. The site
     // is read from the tree: an `ObjectProperty` whose key is `builder` and whose value calls a

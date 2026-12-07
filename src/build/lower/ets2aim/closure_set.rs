@@ -85,7 +85,11 @@ fn expand(source: &str, builders: &[String]) -> Option<crate::aim::node::AimFile
 
 /// Every mangled name the binder files for the functions and methods of an AIM file.
 fn names(file: &crate::aim::node::AimFile) -> Vec<String> {
-    mangle::scopes(file, RECORD).names().to_vec()
+    // The product's record `scopeNames` is the scope table (`mangle::scopes().table()`), not the
+    // emitted-method list (`names()`): a build-body closure (the `ForEach` generator, a builder
+    // `content` arrow, a dialog `paramsLambda`) claims a scope slot without being an emitted
+    // method of its own, so it lives in the table the record writes, not in `names()`.
+    mangle::scopes(file, RECORD).table().to_vec()
 }
 
 /// The two name multisets a comparison produces: ours, then the reference's.
