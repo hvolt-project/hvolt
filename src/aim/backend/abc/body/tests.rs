@@ -1074,7 +1074,7 @@ fn a_derived_constructor_forwards_to_super_and_guards_its_return() {
 #[test]
 fn a_derived_implicit_constructor_forwards_all_arguments() {
     let mut report = LowerReport::default();
-    let method = implicit_constructor_body("ctor", true, &[], &mut report, None);
+    let method = implicit_constructor_body("ctor", true, &[], false, &mut report, None);
     let code = method.code.expect("the constructor is generated");
     let m = body_mnemonics(&code);
     assert!(
