@@ -3506,23 +3506,56 @@ fn dialog_controllers(content: &str) -> Vec<DialogController> {
     out
 }
 
-/// The `this.<field>` an assignment stores the construction in, read from the tokens before it.
+/// The field a `CustomDialogController` construction is stored in, read from the tokens before
+/// it. The reference's `createCustomComponentBuilderArrowFunction` (`process_ui_syntax.js`) takes
+/// the owner from the node that binds the construction: a `this.<field> = …` assignment reads its
+/// left-hand side, while a property declaration (`[modifiers] <field> [: Type] = …`) and a variable
+/// declaration read `this.<name>`. Both spellings occur — `fixtures/customdialog-no-params` writes
+/// `private dlg: CustomDialogController = new …`, `fixtures/link-call-site` writes
+/// `dialog: CustomDialogController = new …` — so the declaration form is recognised too, walking
+/// back over the optional `: Type` annotation to the declared name.
 fn assigned_field(tokens: &[crate::build::lex::Token], at: usize) -> Option<String> {
     let assign = at.checked_sub(1)?;
     if tokens[assign].text != "=" {
         return None;
     }
     let field = assign.checked_sub(1)?;
-    let dot = field.checked_sub(1)?;
-    let owner = dot.checked_sub(1)?;
-    let is_field = tokens[field].kind == crate::build::lex::Kind::Ident;
-    let is_dot = tokens[dot].text == ".";
-    let is_this =
-        tokens[owner].kind == crate::build::lex::Kind::Ident && tokens[owner].text == "this";
-    if !is_field || !is_dot || !is_this {
-        return None;
+    // The assignment form `this.<field> = …`: the left-hand side is a `this` member access.
+    if let (Some(dot), Some(owner)) = (field.checked_sub(1), field.checked_sub(2)) {
+        let is_field = tokens[field].kind == crate::build::lex::Kind::Ident;
+        let is_dot = tokens[dot].text == ".";
+        let is_this =
+            tokens[owner].kind == crate::build::lex::Kind::Ident && tokens[owner].text == "this";
+        if is_field && is_dot && is_this {
+            return Some(tokens[field].text.to_string());
+        }
     }
-    Some(tokens[field].text.to_string())
+    // The declaration form `[modifiers] <name> [: Type] = …`: walk back from the token before
+    // `=` over the optional type annotation to the declared name. A `:` separates the name from
+    // its type; a modifier keyword or a class-body boundary (`{` `;` `}`) ends the member, so a
+    // walk that reaches one without a `:` has no type annotation and the name is `field`.
+    let mut cursor = field;
+    let name_idx = loop {
+        let Some(prev_idx) = cursor.checked_sub(1) else {
+            break field;
+        };
+        let prev = &tokens[prev_idx];
+        if prev.text == ":" {
+            break prev_idx.checked_sub(1)?;
+        }
+        if prev.kind == crate::build::lex::Kind::Ident
+            || matches!(prev.text, "." | "<" | ">" | "," | "[" | "]")
+        {
+            cursor = prev_idx;
+            continue;
+        }
+        break field;
+    };
+    if tokens[name_idx].kind == crate::build::lex::Kind::Ident {
+        Some(tokens[name_idx].text.to_string())
+    } else {
+        None
+    }
 }
 
 /// The comment block above a plain member's declaration of `name`, read out of the text this
@@ -6211,7 +6244,12 @@ mod tests {
         let content = super::apply_replacements(&lowered, &import_edits);
         let (_edits, plans) =
             super::rewrite_dialog_builders_edits(&content, &source).expect("dialog plans");
-        assert!(!plans.is_empty(), "a dialog builder plan must be generated");
+        assert!(
+            plans
+                .iter()
+                .any(|p| p.kind == crate::aim::pass::assembly::DialogPlanKind::DialogBuilder),
+            "a field-declaration controller must yield a DialogBuilder plan, got {plans:?}"
+        );
         let print_count = print_stages.len();
         let mut stages = print_stages;
         stages.push(import_edits);
