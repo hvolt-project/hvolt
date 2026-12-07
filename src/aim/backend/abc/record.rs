@@ -1192,6 +1192,10 @@ fn compile_source(
             filed,
             implicit.derived,
             &implicit.fields,
+            source
+                .class
+                .map(|class| class.directives.sendable)
+                .unwrap_or(false),
             report,
             Some(&mut sink),
         );

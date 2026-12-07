@@ -550,10 +550,17 @@ impl<'a> Walker<'a> {
     pub(in crate::aim::backend::abc::body) fn implicit_constructor(
         &mut self,
         fields: &[(&str, &aim::Expression)],
+        sendable: bool,
     ) -> Result<&'static str, &'static str> {
         // `FunctionBuilder`'s own register, allocated after the parameters
         // (`compiler/function/functionBuilder.cpp:29`).
         let _function_object = self.alloc()?;
+        // A `@Sendable` class's generated constructor carries the `"use sendable"` directive
+        // prologue the reference injects (`build/ets/sendable.rs` `constructor_insertion`):
+        // `lda.str "use sendable"` ahead of the forwarded super / field initialisers.
+        if sendable {
+            self.directives(&["use sendable".to_string()])?;
+        }
         if self.constructor == Some(Constructor::Derived) {
             self.forward_super_arguments()?;
         }

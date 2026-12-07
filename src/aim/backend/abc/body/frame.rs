@@ -682,6 +682,7 @@ pub(crate) fn implicit_constructor_body(
     name: &str,
     derived: bool,
     fields: &[(&str, &aim::Expression)],
+    sendable: bool,
     report: &mut LowerReport,
     context: Option<&mut dyn BodyContext>,
 ) -> SkeletonMethod {
@@ -701,7 +702,7 @@ pub(crate) fn implicit_constructor_body(
             .with_module_env(module_slots, 0),
         Err(reason) => return degraded_method(name, reason, header.params, report),
     };
-    let walked = walker.implicit_constructor(fields);
+    let walked = walker.implicit_constructor(fields, sendable);
     let label = match walked {
         Ok(label) => label,
         Err(reason) => {
