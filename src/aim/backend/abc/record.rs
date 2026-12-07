@@ -3511,7 +3511,14 @@ fn push_implicit_constructor<'a>(
         header,
         synthesised: true,
         degraded: Some("implicit-constructor"),
-        function_kind: KIND_FUNCTION,
+        // `SetFunctionKind` (`compiler/core/pandagen.cpp:52-105`): a `@Sendable` class's
+        // implicit constructor is a sendable *method* (`IsMethod` -> `GetMethodKind` -> NONE),
+        // while a regular class's implicit constructor is a constructor function (FUNCTION).
+        function_kind: if class.map(|c| c.directives.sendable).unwrap_or(false) {
+            KIND_NONE
+        } else {
+            KIND_FUNCTION
+        },
         expected_property_count: 0,
         module_statements: None,
         closure: None,
@@ -3770,7 +3777,11 @@ fn class_methods<'a>(
                 methods,
                 report,
             );
-            if methods.len() > before {
+            // `GetExpectedPropertyCount` (`compiler/core/pandagen.cpp:117-138`): a regular
+            // constructor carries its class count; a `@Sendable` class's implicit constructor is
+            // a method (`IsMethod` branch -> zero), so it takes no
+            // `_ESExpectedPropertyCountAnnotation`.
+            if methods.len() > before && !class.directives.sendable {
                 methods[before].expected_property_count = class_expected_property_count(class);
             }
             body::EnclosingFrame {
