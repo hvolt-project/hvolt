@@ -506,8 +506,14 @@ impl<'a> Walker<'a> {
         // `LoadAccumulator(node, startReg)`: the callee is loaded right before the call.
         self.emit("lda", OP_V_8, &[Operand::Reg(callee)])?;
         match member_call {
-            Some(MemberCall::Named(name, this_reg)) => self.call_this(&name, this_reg, &arguments),
-            Some(MemberCall::Computed(this_reg)) => self.call_this_unnamed(this_reg, &arguments),
+            // `PandaGen::CallThis` (`es2panda/compiler/core/pandagen.cpp:1298`) emits the
+            // unnamed `Callthis0/1/2/3/range` for every member call -- the reference product
+            // carries no `callthisNwithname` at all (measured: sendable/builder-param-proxy/
+            // kit-export-from/create-new-config goldens, 0 withname / all unnamed). The name
+            // the property load already carried is not repeated on the call.
+            Some(MemberCall::Named(_, this_reg)) | Some(MemberCall::Computed(this_reg)) => {
+                self.call_this_unnamed(this_reg, &arguments)
+            }
             None => self.call_plain(&arguments),
         }?;
         self.exit(base);
