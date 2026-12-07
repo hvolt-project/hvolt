@@ -3551,6 +3551,18 @@ fn member(object: aim::Expression, property: &str) -> aim::Expression {
     })
 }
 
+fn computed_string_member(object: aim::Expression, key: &str) -> aim::Expression {
+    aim::Expression::ComputedMember(aim::ComputedMemberExpression {
+        object: Box::new(object),
+        expression: Box::new(aim::Expression::String(aim::StringLiteral {
+            value: key.to_string(),
+            span: span(),
+        })),
+        optional: false,
+        span: span(),
+    })
+}
+
 fn call_of(callee: aim::Expression, arguments: Vec<aim::Argument>) -> aim::Expression {
     aim::Expression::Call(aim::CallExpression {
         callee: Box::new(callee),
@@ -3670,6 +3682,28 @@ fn builder_parameter_proxy(
             aim::Expression::Object(nested) => {
                 aim::Expression::Parenthesized(aim::ParenthesizedExpression {
                     expression: Box::new(aim::Expression::Object(nested)),
+                    span: span(),
+                })
+            }
+            // `traverseBuilderParams` -> `addProperties` (`process_component_build.js`): a
+            // `this.<name>` property value reads the observed backstore with a fallback,
+            // `() => (this["__<name>"] ? this["__<name>"] : this["<name>"])`, so a `@State`
+            // read passed as a builder parameter proxies through its `ObservedProperty` store.
+            aim::Expression::StaticMember(member)
+                if matches!(*member.object, aim::Expression::This(_)) && !member.optional =>
+            {
+                let name = member.property.clone();
+                let backstore = computed_string_member(this_(), &format!("__{name}"));
+                let plain = computed_string_member(this_(), &name);
+                aim::Expression::Parenthesized(aim::ParenthesizedExpression {
+                    expression: Box::new(aim::Expression::Conditional(
+                        aim::ConditionalExpression {
+                            test: Box::new(backstore.clone()),
+                            consequent: Box::new(backstore),
+                            alternate: Box::new(plain),
+                            span: span(),
+                        },
+                    )),
                     span: span(),
                 })
             }
