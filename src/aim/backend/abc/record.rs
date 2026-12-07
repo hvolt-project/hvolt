@@ -2031,7 +2031,14 @@ pub(crate) fn flattened_sources<'a>(
             .iter()
             .any(|method| matches!(method.kind, aim::MethodKind::Constructor));
         let before = methods.len();
-        push_implicit_constructor(&component.name, has_constructor, None, None, &mut methods, report);
+        push_implicit_constructor(
+            &component.name,
+            has_constructor,
+            None,
+            None,
+            &mut methods,
+            report,
+        );
         if methods.len() > before {
             methods[before].expected_property_count = component_expected_property_count(component);
         }

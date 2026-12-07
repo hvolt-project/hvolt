@@ -6170,6 +6170,66 @@ mod tests {
             );
         }
     }
+    /// The direct AIM keeps source spans while the staged text is the printed (expanded) class;
+    /// the dialog plan anchors in staged coordinates, so `settle_dialog_builders` must bridge the
+    /// two through the print stages. `fixtures/customdialog-no-params` pins this: its `builder:`
+    /// is a field initializer, and the reference writes the dialog arrow there.
+    #[test]
+    fn a_field_initializer_dialog_builder_settles_through_the_print_stages() {
+        use crate::build::compile::component_index::{self, ComponentMap};
+        let src = "@CustomDialog\nstruct ProbeDialog {\n  controller?: CustomDialogController\n  build() {\n    Column() {\n      Text('probe')\n    }\n  }\n}\n@Entry\n@Component\nstruct CustomDialogNoParams {\n  private dlg: CustomDialogController = new CustomDialogController({\n    builder: ProbeDialog(),\n    autoCancel: true\n  })\n  build() {\n    Column() {\n      Button('open')\n    }\n  }\n}\n";
+        let owner = "entry";
+        let path = "src/main/ets/pages/Index.ets";
+        let mut map = ComponentMap::new();
+        let decls = component_index::scan_declarations(owner, path, src);
+        component_index::record(&mut map, owner, path, decls);
+        component_index::set(map);
+        let previous = component_index::current_source();
+        component_index::set_current_source(owner, path);
+        let opts = crate::build::lower::ets_transpile::TranspileOptions {
+            kit_config_dirs: &[],
+            project_builders: &[],
+            route: None,
+        };
+        let transpiled =
+            crate::build::lower::ets_transpile::transpile(src, &opts).expect("transpiles");
+        let (nodes, source) = match transpiled {
+            crate::build::lower::ets_transpile::Transpiled::Aim { nodes, source, .. } => {
+                (nodes, source)
+            }
+            _ => panic!("expected direct AIM"),
+        };
+        let (lowered, print_stages) =
+            crate::build::lower::aim_stage::print_aim_with_edits(&source, &nodes);
+        let (import_edits, _iplans) = crate::build::ets_transform::rewrite_imports_plans(
+            &lowered,
+            Some(&source),
+            &|_| None,
+            &|_, _| false,
+        )
+        .unwrap_or_default();
+        let content = super::apply_replacements(&lowered, &import_edits);
+        let (_edits, plans) =
+            super::rewrite_dialog_builders_edits(&content, &source).expect("dialog plans");
+        assert!(!plans.is_empty(), "a dialog builder plan must be generated");
+        let print_count = print_stages.len();
+        let mut stages = print_stages;
+        stages.push(import_edits);
+        for _ in 0..3 {
+            stages.push(Vec::new());
+        }
+        let base = source.len() as u32 + 1;
+        let content_of = super::content_offset_of(&stages, print_count + 4);
+        let mut aim = nodes;
+        let edits =
+            crate::aim::pass::assembly::settle_dialog_builders(&mut aim, &plans, base, &content_of);
+        component_index::restore_source(previous);
+        assert!(
+            edits > 0,
+            "the field-initializer dialog builder must settle (plans={plans:?})"
+        );
+    }
+
     /// A module's widget definitions become its card pages, keyed the way the checker names a
     /// file, and only when the `.ets` exists and the form is ArkTS.
     ///

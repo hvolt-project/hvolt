@@ -1296,3 +1296,33 @@ pub(crate) fn settle_empty_file(file: &mut aim::AimFile, content: &str, base: u3
     file.statements = rewritten.statements;
     count
 }
+
+#[cfg(test)]
+mod dialog_settle_tests {
+    use super::*;
+
+    /// The field initializer of a component moves into the constructor body; the `builder:`
+    /// call sits there, and `settle_dialog_builders` must reach it through the class walk.
+    /// `fixtures/customdialog-no-params` pins this: its `ProbeDialog()` builder is a field
+    /// initializer, and the reference writes the dialog arrow there.
+    #[test]
+    fn a_builder_call_in_a_constructor_body_is_settled() {
+        let src = "class C {\n    constructor() {\n        this.dlg = new CustomDialogController({ builder: ProbeDialog() });\n    }\n}\n";
+        let mut file = crate::build::lower::staged_text::lower(src).expect("parses");
+        let call_start = src.find("ProbeDialog()").expect("the call is written") as u32;
+        let plan = DialogPlan {
+            kind: DialogPlanKind::DialogBuilder,
+            anchor: call_start as usize,
+            start: call_start as usize,
+            end: call_start as usize + "ProbeDialog()".len(),
+            final_start: call_start as usize,
+            replacement: "() => { let jsDialog = 1; }".to_string(),
+            component: "ProbeDialog".to_string(),
+        };
+        let edits = settle_dialog_builders(&mut file, &[plan], 0, &|o| o);
+        assert_eq!(
+            edits, 1,
+            "the constructor-body builder call must be settled"
+        );
+    }
+}

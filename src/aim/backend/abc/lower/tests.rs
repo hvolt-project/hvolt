@@ -2957,7 +2957,11 @@ mod codegen {
 #[test]
 fn an_implicit_constructor_sendable_class_carries_its_field_type_buffer() {
     let src = "@Sendable\nclass Point {\n  x: number = 0\n  y: number = 0\n}\n@Entry\n@Component\nstruct Index {\n  build() {\n    Column() {\n      Text('x')\n    }\n  }\n}\n";
-    let opts = crate::build::lower::ets_transpile::TranspileOptions { kit_config_dirs: &[], project_builders: &[], route: None };
+    let opts = crate::build::lower::ets_transpile::TranspileOptions {
+        kit_config_dirs: &[],
+        project_builders: &[],
+        route: None,
+    };
     let file = match crate::build::lower::ets_transpile::transpile(src, &opts).expect("transpile") {
         crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => nodes,
         other => panic!("expected aim: {}", other.text()),
@@ -2968,15 +2972,24 @@ fn an_implicit_constructor_sendable_class_carries_its_field_type_buffer() {
             if c.name == "Point" {
                 found = true;
                 assert!(c.directives.sendable, "Point is sendable");
-                let props: Vec<_> = c.members.iter().filter_map(|m| match m {
-                    aim::ClassElement::Property(p) => Some(p),
-                    _ => None,
-                }).collect();
+                let props: Vec<_> = c
+                    .members
+                    .iter()
+                    .filter_map(|m| match m {
+                        aim::ClassElement::Property(p) => Some(p),
+                        _ => None,
+                    })
+                    .collect();
                 assert_eq!(props.len(), 2, "Point has x/y");
                 for p in props {
                     assert!(
-                        matches!(p.field_type_members.as_slice(), [aim::FieldTypeMember::Keyword(aim::FieldKeyword::Number)]),
-                        "field {} members: {:?}", p.key, p.field_type_members
+                        matches!(
+                            p.field_type_members.as_slice(),
+                            [aim::FieldTypeMember::Keyword(aim::FieldKeyword::Number)]
+                        ),
+                        "field {} members: {:?}",
+                        p.key,
+                        p.field_type_members
                     );
                 }
             }
@@ -2985,8 +2998,11 @@ fn an_implicit_constructor_sendable_class_carries_its_field_type_buffer() {
     assert!(found, "Point class present");
     let mut program = SkeletonProgram::new();
     let report = crate::aim::backend::abc::record::lower_record_into(
-        &mut program, &file, "entry/src/main/ets/pages/Index",
-    ).expect("lower");
+        &mut program,
+        &file,
+        "entry/src/main/ets/pages/Index",
+    )
+    .expect("lower");
     let names = report.class_buffer_names.clone();
     let idx = names.iter().position(|n| n == "Point");
     assert!(idx.is_some(), "Point buffer present, names: {names:?}");
@@ -2994,6 +3010,13 @@ fn an_implicit_constructor_sendable_class_carries_its_field_type_buffer() {
     let SkeletonLiteral::Tagged(array) = &program.literals[lit] else {
         panic!("Point buffer is tagged");
     };
-    let has_ref = array.values.iter().any(|v| matches!(v, LiteralValue::LiteralArrayRef(_)));
-    assert!(has_ref, "Point buffer carries field-type ref: {:?}", array.values);
+    let has_ref = array
+        .values
+        .iter()
+        .any(|v| matches!(v, LiteralValue::LiteralArrayRef(_)));
+    assert!(
+        has_ref,
+        "Point buffer carries field-type ref: {:?}",
+        array.values
+    );
 }
