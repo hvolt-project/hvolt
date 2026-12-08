@@ -924,6 +924,7 @@ fn read_modules(from: &Path, gaps: &mut Gaps) -> Result<Vec<(String, ModuleConfi
             ));
         }
         let cfg = ModuleConfig {
+            native: None,
             // Module-scoped deps come from the source module's own oh-package.json5.
             dependencies: module_dependencies(&dir, &from.join(&dir)),
             module: ModuleInfo {

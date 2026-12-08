@@ -151,6 +151,18 @@ impl Package {
 /// Native modules and path dependencies pointing at project members are skipped: the former
 /// are built by the native chain, the latter are members of their own.
 pub fn discover(app: &AppConfig, project_dir: &Path) -> Result<Vec<Package>, String> {
+    discover_packages(app, project_dir).inspect_err(|error| {
+        crate::build::diagnostics::declaration_failure(
+            project_dir,
+            crate::build::diagnostics::Code::ResolveDependency,
+            "dependencies",
+            error.clone(),
+            crate::build::diagnostics::Cause::parse(error.clone()),
+        );
+    })
+}
+
+fn discover_packages(app: &AppConfig, project_dir: &Path) -> Result<Vec<Package>, String> {
     let lock = Lock::read(project_dir);
     let mut packages: Vec<Package> = Vec::new();
     // 根表的依赖加上每个成员模块自己声明的依赖：两者都由这个模块编译进 abc，也都要有
@@ -645,6 +657,18 @@ pub(crate) fn dynamic_requests(text: &str) -> Vec<DynamicRequest> {
 /// A registry dependency's directory is keyed by the *resolved* version, never by the range
 /// it was declared with: `^2.8.0` is not a directory name, `2.8.0` is.
 pub fn unpack_archives(app: &AppConfig, project_dir: &Path) -> Result<(), String> {
+    unpack_archives_inner(app, project_dir).inspect_err(|error| {
+        crate::build::diagnostics::declaration_failure(
+            project_dir,
+            crate::build::diagnostics::Code::ResolveDependency,
+            "dependencies",
+            error.clone(),
+            crate::build::diagnostics::Cause::parse(error.clone()),
+        );
+    })
+}
+
+fn unpack_archives_inner(app: &AppConfig, project_dir: &Path) -> Result<(), String> {
     // Archives are unpacked before anything reads them: the native chain needs the headers and
     // libraries a  carries, and it runs before  resolves packages.
     let lock = Lock::read(project_dir);

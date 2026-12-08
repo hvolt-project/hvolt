@@ -1803,6 +1803,7 @@ mod tests {
     #[test]
     fn main_pages_strips_ets_and_keeps_order() {
         let module = ModuleConfig {
+            native: None,
             module: ModuleInfo {
                 extra: Default::default(),
                 router_map: Vec::new(),

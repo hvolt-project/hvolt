@@ -715,6 +715,7 @@ color start_window_background 0x01000008
         let app = AppConfig::default_for("asr_ondevice");
         // ModuleInfo has no Default derive; build the one field set asr uses.
         let module = ModuleConfig {
+            native: None,
             module: ModuleInfo {
                 extra: Default::default(),
                 router_map: Vec::new(),

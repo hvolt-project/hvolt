@@ -362,14 +362,31 @@ struct Splice {
 /// the page resolves to. The reference reports these two diagnostics against a position it never
 /// prints (`1 ERROR: ArkTS:ERROR File: <path>` and the message on the next line), which the
 /// oracle's canonical form cannot carry, so they are file-level here (`-:-`).
-pub(crate) fn apply(file: &str, source: &str, visual: &Path) -> (String, Vec<String>) {
+/// One canonical visual finding. [`Display`] renders the reference's exact line; the fields
+/// stay available to the build's structured record, which never re-parses that line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VisualDiagnostic {
+    pub(crate) file: String,
+    pub(crate) message: &'static str,
+}
+
+impl std::fmt::Display for VisualDiagnostic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "ERROR - {}:-:- {}", self.file, self.message)
+    }
+}
+
+pub(crate) fn apply(file: &str, source: &str, visual: &Path) -> (String, Vec<VisualDiagnostic>) {
     let Ok(text) = std::fs::read_to_string(visual) else {
         return (source.to_string(), Vec::new());
     };
     let generated = gen_ets(&text);
     let mut diagnostics = Vec::new();
     if let Some(error) = generated.error {
-        diagnostics.push(diagnostic(file, error));
+        diagnostics.push(VisualDiagnostic {
+            file: file.to_string(),
+            message: error,
+        });
     }
     // Even a damaged file runs the scan: the reference's `getVisualContent` hands back the
     // reset (empty) snippet rather than `null`, so the empty-`build()` contract is still
@@ -378,7 +395,10 @@ pub(crate) fn apply(file: &str, source: &str, visual: &Path) -> (String, Vec<Str
     let mut splices = Vec::new();
     for build in build_methods(source) {
         if !build.empty_body {
-            diagnostics.push(diagnostic(file, BUILD_NOT_EMPTY));
+            diagnostics.push(VisualDiagnostic {
+                file: file.to_string(),
+                message: BUILD_NOT_EMPTY,
+            });
             continue;
         }
         if generated.build.is_empty() {
@@ -407,10 +427,6 @@ pub(crate) fn apply(file: &str, source: &str, visual: &Path) -> (String, Vec<Str
     }
     out.push_str(&source[cursor..]);
     (out, diagnostics)
-}
-
-fn diagnostic(file: &str, message: &str) -> String {
-    format!("ERROR - {file}:-:- {message}")
 }
 
 /// One `build()` method of one component `struct`, and how empty its body is.
@@ -731,8 +747,9 @@ mod tests {
         let source = "@Entry\n@Component\nstruct P {\n  build() {\n    Column() {}\n  }\n}\n";
         let (out, diagnostics) = apply("ets/pages/Index.ets", source, &visual);
         assert_eq!(out, source);
+        let rendered: Vec<String> = diagnostics.iter().map(ToString::to_string).collect();
         assert_eq!(
-            diagnostics,
+            rendered,
             vec![format!("ERROR - ets/pages/Index.ets:-:- {BUILD_NOT_EMPTY}")]
         );
     }
@@ -748,8 +765,9 @@ mod tests {
         let source = "@Entry\n@Component\nstruct P {\n  build() {\n    Column() {}\n  }\n}\n";
         let (out, diagnostics) = apply("ets/pages/Index.ets", source, &visual);
         assert_eq!(out, source);
+        let rendered: Vec<String> = diagnostics.iter().map(ToString::to_string).collect();
         assert_eq!(
-            diagnostics,
+            rendered,
             vec![
                 format!("ERROR - ets/pages/Index.ets:-:- {DAMAGED}"),
                 format!("ERROR - ets/pages/Index.ets:-:- {BUILD_NOT_EMPTY}"),

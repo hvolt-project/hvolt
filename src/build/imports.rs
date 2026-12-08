@@ -28,6 +28,7 @@ const SOURCE_EXTS: [&str; 2] = ["ets", "ts"];
 
 use crate::build::compile::abc_compile::MODULE_SOURCE_ROOT;
 use crate::build::deps::npm;
+use crate::build::diagnostics::{self, BuildDiagnostic, Cause, Code, Group, Severity, Stage};
 use crate::build::layout::normalize;
 // The `oxc` reading of a `.ets` source (the masking base). Only the `syntax`-off build and the
 // parity gate compile it (X2 / task-247), so its parser imports follow it — see
@@ -662,12 +663,39 @@ fn contains_word(text: &str, name: &str) -> bool {
     false
 }
 
+/// Record one import-stage finding. The caller prints its own line from the same message, so
+/// the structured record and the console cannot describe different failures.
+fn record_import(
+    source_root: &Path,
+    path: &Path,
+    position: Option<(usize, usize)>,
+    code: Code,
+    message: String,
+    cause: Cause,
+) {
+    let file = format!("ets/{}", relative_to(source_root, path));
+    let (line, column) = position.unwrap_or((0, 0));
+    diagnostics::record(
+        BuildDiagnostic::new(
+            code,
+            Severity::Error,
+            Stage::Imports,
+            Group::Import,
+            message,
+        )
+        .at(file, line as u32, column as u32)
+        .cause(cause),
+    );
+}
+
 /// 一条要等 ArkTS 类型检查跑完才允许发布的诊断。
 pub(crate) struct Deferred {
     /// 参考侧 console 上的那一行，形状是 `scripts/oracle/diagnostics.py` 读的那种。
     line: String,
     /// 让构建失败的那条说明。
     problem: String,
+    /// The structured form of `line`, recorded when the diagnostic is published.
+    diagnostic: BuildDiagnostic,
 }
 
 /// `check_report` 的结果：检查过的模块数，加上攒着等发布的诊断。
@@ -684,16 +712,18 @@ impl ImportReport {
         if self.deferred.is_empty() {
             return Ok(self.checked);
         }
-        for diagnostic in &self.deferred {
-            eprintln!("{}", diagnostic.line);
+        for deferred in &self.deferred {
+            eprintln!("{}", deferred.line);
+            diagnostics::record(deferred.diagnostic.clone());
         }
         let mut problems: Vec<&str> = self.deferred.iter().map(|d| d.problem.as_str()).collect();
         problems.sort();
-        Err(format!(
-            "import graph: {} import error(s)\n  {}",
-            problems.len(),
+        let total = diagnostics::count(Group::Import);
+        let message = format!(
+            "import graph: {total} import error(s)\n  {}",
             problems.join("\n  ")
-        ))
+        );
+        Err(diagnostics::fail(Stage::Imports, message))
     }
 }
 
@@ -743,6 +773,7 @@ pub(crate) fn check_report(source_root: &Path) -> Result<ImportReport, String> {
 /// (`value_bindings_typed`); the masked `oxc` arm this used to compare against is gone with
 /// the rest of `oxc`.
 fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
+    diagnostics::reset();
     let mut files = Vec::new();
     collect(source_root, &mut files);
     if files.is_empty() {
@@ -833,13 +864,23 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
                                     .map(|dir| dir.join(format!("{specifier}.ets")).exists())
                                     .unwrap_or(false));
                         if into_ets {
-                            if let Some(offset) = line_text.find(raw.trim_matches(';')) {
+                            let position = line_text
+                                .find(raw.trim_matches(';'))
+                                .map(|offset| (line_number + 1, offset + 1));
+                            if let Some((line, column)) = position {
                                 eprintln!(
-                                    "ERROR 10605999 {file}:{}:{} Importing ArkTS files in JS and TS files is forbidden.",
-                                    line_number + 1,
-                                    offset + 1
+                                    "ERROR 10605999 {file}:{line}:{column} Importing ArkTS files in JS and TS files is forbidden."
                                 );
                             }
+                            record_import(
+                                source_root,
+                                path,
+                                position,
+                                Code::ImportsUnresolved,
+                                "Importing ArkTS files in JS and TS files is forbidden."
+                                    .to_string(),
+                                Cause::upstream("10605999"),
+                            );
                             problems.push(format!(
                                 "{}: a .ts file imports the ArkTS module '{specifier}'",
                                 path.display()
@@ -866,12 +907,21 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
                 if target_text.contains("export default") {
                     continue;
                 }
-                if let Some((line, column)) = locate_name(&text, binding) {
+                let position = locate_name(&text, binding);
+                if let Some((line, column)) = position {
                     eprintln!(
                         "ERROR 10505001 {file}:{line}:{column} Module '\"{}\"' has no default export.",
                         target.display()
                     );
                 }
+                record_import(
+                    source_root,
+                    path,
+                    position,
+                    Code::ImportsUnresolved,
+                    format!("Module '\"{}\"' has no default export.", target.display()),
+                    Cause::upstream("10505001"),
+                );
                 problems.push(format!(
                     "{}: '{}' has no default export",
                     path.display(),
@@ -900,11 +950,20 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
                 if target_text.contains("export default") {
                     continue;
                 }
-                if let Some((line, column)) = locate_name(&text, "default") {
+                let position = locate_name(&text, "default");
+                if let Some((line, column)) = position {
                     eprintln!(
                         "ERROR 10505001 {file}:{line}:{column} Module '\"{specifier}\"' has no exported member 'default'."
                     );
                 }
+                record_import(
+                    source_root,
+                    path,
+                    position,
+                    Code::ImportsUnresolved,
+                    format!("Module '\"{specifier}\"' has no exported member 'default'."),
+                    Cause::upstream("10505001"),
+                );
                 problems.push(format!(
                     "{}: 'default' is not exported by '{specifier}'",
                     path.display()
@@ -941,12 +1000,21 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
             if target_text.contains("export default") {
                 continue;
             }
-            if let Some((line, column)) = locate_name(&text, "default") {
+            let position = locate_name(&text, "default");
+            if let Some((line, column)) = position {
                 let file = format!("ets/{}", relative_to(source_root, path));
                 eprintln!(
                     "ERROR 10505001 {file}:{line}:{column} Module '\"{specifier}\"' has no exported member 'default'."
                 );
             }
+            record_import(
+                source_root,
+                path,
+                position,
+                Code::ImportsUnresolved,
+                format!("Module '\"{specifier}\"' has no exported member 'default'."),
+                Cause::upstream("10505001"),
+            );
             problems.push(format!(
                 "{}: 'default' is not exported by '{specifier}'",
                 path.display()
@@ -962,12 +1030,21 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
                 // `Cannot find module '…' or its corresponding type declarations.` when nothing
                 // is there (`fixtures/ohmurl-import`, 1:24).
                 if resolve_ohm_url(source_root, rest).is_none() {
-                    if let Some((line, column)) = locate_specifier(&text, &specifier) {
+                    let position = locate_specifier(&text, &specifier);
+                    if let Some((line, column)) = position {
                         let file = format!("ets/{}", relative_to(source_root, path));
                         eprintln!(
                             "ERROR 10505001 {file}:{line}:{column} Cannot find module '{specifier}' or its corresponding type declarations."
                         );
                     }
+                    record_import(
+                        source_root,
+                        path,
+                        position,
+                        Code::ImportsUnresolved,
+                        format!("Cannot find module '{specifier}' or its corresponding type declarations."),
+                        Cause::upstream("10505001"),
+                    );
                     problems.push(format!("{}: cannot resolve '{specifier}'", path.display()));
                 }
                 continue;
@@ -1026,12 +1103,23 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
                     });
                     for name in &names {
                         if !exported.contains(name) {
-                            if let Some((line, column)) = locate_name(&text, name) {
+                            let position = locate_name(&text, name);
+                            if let Some((line, column)) = position {
                                 let file = format!("ets/{}", relative_to(source_root, path));
                                 eprintln!(
                                     "ERROR 10505001 {file}:{line}:{column} Module '\"{specifier}\"' has no exported member '{name}'."
                                 );
                             }
+                            record_import(
+                                source_root,
+                                path,
+                                position,
+                                Code::ImportsUnresolved,
+                                format!(
+                                    "Module '\"{specifier}\"' has no exported member '{name}'."
+                                ),
+                                Cause::upstream("10505001"),
+                            );
                             problems.push(format!(
                                 "{}: '{}' is not exported by '{specifier}'",
                                 path.display(),
@@ -1049,12 +1137,21 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
                 let into_ets = path.extension().and_then(|e| e.to_str()) == Some("ts")
                     && target.extension().and_then(|e| e.to_str()) == Some("ets");
                 if into_ets {
-                    if let Some((line, column)) = locate_specifier(&text, &specifier) {
+                    let position = locate_specifier(&text, &specifier);
+                    if let Some((line, column)) = position {
                         let file = format!("ets/{}", relative_to(source_root, path));
                         eprintln!(
                             "ERROR 10605999 {file}:{line}:{column} Importing ArkTS files in JS and TS files is forbidden."
                         );
                     }
+                    record_import(
+                        source_root,
+                        path,
+                        position,
+                        Code::ImportsUnresolved,
+                        "Importing ArkTS files in JS and TS files is forbidden.".to_string(),
+                        Cause::upstream("10605999"),
+                    );
                     problems.push(format!(
                         "{}: a .ts file imports the ArkTS module '{specifier}'",
                         path.display()
@@ -1088,10 +1185,11 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
                         let request = layout_ignore_file(&module, source_root, &target);
                         // 这里只攒不发布：类型检查跑在 OhmUrl 解析之前，一条类型错误会让
                         // 参考侧根本走不到这一步（见 `check_report` 的说明）。
+                        let message = format!(
+                            "Failed to resolve OhmUrl. Failed to get a resolved OhmUrl for \"{request}\" imported by \"{importer}\"."
+                        );
                         deferred.push(Deferred {
-                            line: format!(
-                                "ERROR 10311002 -:-:- Failed to resolve OhmUrl. Failed to get a resolved OhmUrl for \"{request}\" imported by \"{importer}\"."
-                            ),
+                            line: format!("ERROR 10311002 -:-:- {message}"),
                             problem: format!(
                                 "{}: value import '{}' resolves to the declaration-only module '{}' imported by '{}'",
                                 path.display(),
@@ -1099,6 +1197,15 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
                                 request,
                                 importer
                             ),
+                            diagnostic: BuildDiagnostic::new(
+                                Code::ImportsOhmUrl,
+                                Severity::Error,
+                                Stage::Imports,
+                                Group::Import,
+                                message,
+                            )
+                            .at(format!("ets/{}", relative_to(source_root, path)), 0, 0)
+                            .cause(Cause::upstream("10311002")),
                         });
                     }
                 }
@@ -1112,13 +1219,33 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
                 // A side-effect import (`import './x';`) gets no such line: the reference fails
                 // the bundle with its own message and reports no ArkTS diagnostic
                 // (`fixtures/import-unresolved-rollup`).
+                let position = locate_specifier(&text, &specifier);
                 if !names.is_empty() {
-                    if let Some((line, column)) = locate_specifier(&text, &specifier) {
+                    if let Some((line, column)) = position {
                         let file = format!("ets/{}", relative_to(source_root, path));
                         eprintln!(
                             "ERROR 10505001 {file}:{line}:{column} Cannot find module '{specifier}' or its corresponding type declarations."
                         );
                     }
+                    record_import(
+                        source_root,
+                        path,
+                        position,
+                        Code::ImportsUnresolved,
+                        format!("Cannot find module '{specifier}' or its corresponding type declarations."),
+                        Cause::upstream("10505001"),
+                    );
+                } else {
+                    // A side-effect import prints no ArkTS line, but the bundle still fails;
+                    // the record keeps the file and the reason for that failure.
+                    record_import(
+                        source_root,
+                        path,
+                        None,
+                        Code::ImportsUnresolved,
+                        format!("cannot resolve '{specifier}'"),
+                        Cause::parse(format!("cannot resolve '{specifier}'")),
+                    );
                 }
                 problems.push(format!("{}: cannot resolve '{specifier}'", path.display()));
                 continue;
@@ -1127,6 +1254,18 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
             for name in &names {
                 let ok = exported.map(|set| set.contains(name)).unwrap_or(false);
                 if !ok {
+                    let position = locate_name(&text, name);
+                    record_import(
+                        source_root,
+                        path,
+                        position,
+                        Code::ImportsUnresolved,
+                        format!("'{name}' is not exported by '{}'", target.display()),
+                        Cause::parse(format!(
+                            "'{name}' is not exported by '{}'",
+                            target.display()
+                        )),
+                    );
                     problems.push(format!(
                         "{}: '{name}' is not exported by '{}'",
                         path.display(),
@@ -1147,11 +1286,12 @@ fn check_report_arm(source_root: &Path) -> Result<ImportReport, String> {
     // 产物（`fixtures/import-unresolved-rollup`），而攒着的 `10311002` 属于更晚的阶段，
     // 构建停在这里也就不会走到它。
     problems.sort();
-    Err(format!(
-        "import graph: {} import error(s)\n  {}",
-        problems.len(),
+    let total = diagnostics::count(Group::Import);
+    let message = format!(
+        "import graph: {total} import error(s)\n  {}",
         problems.join("\n  ")
-    ))
+    );
+    Err(diagnostics::fail(Stage::Imports, message))
 }
 
 #[cfg(test)]

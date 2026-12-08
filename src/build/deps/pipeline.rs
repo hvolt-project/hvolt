@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::sdk::manage::SdkEnv;
-use crate::support::config::{AppConfig, ModuleConfig};
+use crate::support::config::{AppConfig, ModuleConfig, NativeOptions};
 
 /// Module-relative sources the reference compiles the entry module from: every page route,
 /// every ability and the module's own entry. `loader.json`'s `compileEntry` (pages and
@@ -132,24 +132,44 @@ fn collect_prebuilt_libs(
 fn build_module_native(
     sdk_root: &Path,
     project_dir: &Path,
-    name: &str,
+    dir: &str,
+    module_name: &str,
+    native: Option<&NativeOptions>,
+    build_type: &str,
     out_dir: &Path,
 ) -> Result<Vec<std::path::PathBuf>, String> {
+    let module_root = project_dir.join(dir);
+    let build_dir = out_dir
+        .parent()
+        .unwrap_or(out_dir)
+        .join(format!(".native-build-{dir}"));
+
+    // A declared `[native]` owns the whole native step: direct by default, explicit CMake
+    // when `cmake` is present. This is not a second production path; it replaces the
+    // legacy `<module>/cpp/CMakeLists.txt` convention for that module.
+    if native.is_some() {
+        return crate::build::artifacts::native_compile::build_one(
+            sdk_root,
+            module_name,
+            &module_root,
+            native,
+            &build_dir,
+            build_type,
+            out_dir,
+        );
+    }
+
     let libs = out_dir.join("arm64-v8a");
     std::fs::create_dir_all(&libs).map_err(|e| format!("mkdir {}: {e}", libs.display()))?;
     let mut produced = Vec::new();
-    let module_dir = std::path::absolute(project_dir.join(name).join("cpp"))
-        .map_err(|e| format!("absolute {name}: {e}"))?;
+    let module_dir =
+        std::path::absolute(module_root.join("cpp")).map_err(|e| format!("absolute {dir}: {e}"))?;
     if module_dir.join("CMakeLists.txt").exists() {
-        let build_dir = out_dir
-            .parent()
-            .unwrap_or(out_dir)
-            .join(format!(".native-build-{name}"));
         let built = crate::build::artifacts::native_compile::build(
             sdk_root,
             &module_dir,
             &build_dir,
-            "Debug",
+            build_type,
         )?;
         if let Err(e) = crate::build::artifacts::native_compile::strip(sdk_root, &built) {
             println!("  (strip skipped: {e})");
@@ -187,6 +207,8 @@ struct PlannedPackage {
     out_dir: std::path::PathBuf,
     /// The staged module trees whose sources go into this package's abc.
     abc_modules: Vec<String>,
+    /// The module's `[native]` declaration; None = the legacy `<module>/cpp/CMakeLists.txt`.
+    native: Option<NativeOptions>,
 }
 
 impl PlannedPackage {
@@ -201,6 +223,7 @@ impl PlannedPackage {
 }
 
 fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig, SdkEnv), String> {
+    crate::build::diagnostics::reset();
     let root_toml = project_dir.join("hvolt.toml");
     // `from_file` returns the file as written; the product's overrides are resolved here, once,
     // so every stage below reads one effective config.
@@ -309,6 +332,7 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
                 out_root.join(&cfg.module.name)
             },
             abc_modules,
+            native: cfg.native.clone(),
         });
     }
     if planned.is_empty() {
@@ -319,25 +343,32 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     }
 
     // A native module lives where its `[dependencies]` entry says (`path = "mylib"`), not at
-    // a fixed `libs/<name>`; `hvolt import` writes the former.
-    let native_names: Vec<(String, std::path::PathBuf)> = native
+    // a fixed `libs/<name>`; `hvolt import` writes the former. The parsed `[native]` block is
+    // carried through so a direct target does not fall back to the legacy CMake convention.
+    let native_build_type = if app_config.app.build_mode.eq_ignore_ascii_case("release") {
+        "Release"
+    } else {
+        "Debug"
+    };
+    let native_modules: Vec<(String, std::path::PathBuf, Option<NativeOptions>)> = native
         .iter()
-        .map(|(name, _)| {
+        .map(|(name, cfg)| {
             let dir = app_config
                 .dependencies
                 .get(name)
                 .and_then(|dep| dep.path.as_deref())
                 .map(|path| project_dir.join(path))
                 .unwrap_or_else(|| project_dir.join("libs").join(name));
-            (name.clone(), dir)
+            (cfg.name.clone(), dir, cfg.native.clone())
         })
         .collect();
     let primary_out = planned[0].out_dir.clone();
     let produced = crate::ffi::report::timed("native", || {
-        crate::build::artifacts::native_compile::build_all(
+        crate::build::artifacts::native_compile::build_all_with(
             &sdk_root,
-            &native_names,
+            &native_modules,
             &primary_out.join("libs"),
+            native_build_type,
         )
     })?;
     if !produced.is_empty() {
@@ -355,7 +386,15 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     //    injected `libs/arm64-v8a/libc++_shared.so` into every package).
     for (index, package) in planned.iter().enumerate() {
         let libs_dir = package.out_dir.join("libs");
-        let built = build_module_native(&sdk_root, project_dir, &package.dir, &libs_dir)?;
+        let built = build_module_native(
+            &sdk_root,
+            project_dir,
+            &package.dir,
+            &package.name,
+            package.native.as_ref(),
+            native_build_type,
+            &libs_dir,
+        )?;
         let prebuilt = collect_prebuilt_libs(project_dir, &package.dir, &libs_dir)?;
         if !built.is_empty() {
             println!("✓ native lib(s) from <module>/cpp: {}", built.len());
@@ -1178,20 +1217,8 @@ fn launch(device: Option<&str>, bundle: &str, entry: &str) {
         }
     };
     let command = format!("aa start -a {entry} -b {bundle}");
-    let identity = match crate::device::hdc_proto::HostIdentity::load_from_home() {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("✗ {e}");
-            crate::support::cli_exit(1);
-        }
-    };
-    match crate::device::hdc_proto::shell(
-        &target,
-        "Ver: 3.2.0",
-        &identity,
-        &command,
-        std::time::Duration::from_secs(60),
-    ) {
+    match crate::device::devtools::sh_line_at(&target, &command, std::time::Duration::from_secs(60))
+    {
         Ok(text) if !text.to_lowercase().contains("error") => {
             println!("✓ App launched: {}.{}", bundle, entry);
         }

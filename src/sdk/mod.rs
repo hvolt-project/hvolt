@@ -2,3 +2,4 @@
 
 pub(crate) mod emulator;
 pub(crate) mod manage;
+pub(crate) mod native_profile;
