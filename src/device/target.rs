@@ -46,15 +46,8 @@ pub fn resolve_target(cli_device: Option<&str>) -> Result<String, String> {
 /// The native transport speaks hdc directly, so "connect" is only a reachability
 /// probe plus persisting the address: no `hdc tconn` and no hdc binary.
 pub fn connect_and_save(addr: &str) -> Result<(), String> {
-    let identity = crate::device::hdc_proto::HostIdentity::load_from_home()?;
-    crate::device::hdc_proto::shell(
-        addr,
-        "Ver: 3.2.0",
-        &identity,
-        "bm get -u",
-        std::time::Duration::from_secs(20),
-    )
-    .map_err(|e| format!("device {} not reachable: {e}", addr))?;
+    crate::device::devtools::sh_line_at(addr, "bm get -u", std::time::Duration::from_secs(20))
+        .map_err(|e| format!("device {addr} not reachable: {e}"))?;
     let mut cfg = sdk::load_global_config();
     cfg.device_target = addr.to_string();
     sdk::save_global_config(&cfg)?;

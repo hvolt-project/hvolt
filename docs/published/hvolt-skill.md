@@ -258,13 +258,14 @@ cargo test
 | `hvolt init <name>` | 生成新项目脚手架 |
 | `hvolt migrate [--from <dir>] [--out <dir>] [--dry-run]` | DevEco 工程 → hvolt 布局（只留 `hvolt.toml`）；同时列出表达不了的项 |
 | `hvolt build` | 编译（自建 ArkTS 链）、打包与签名（不依赖外部构建工具 / 包管理器 / JDK） |
+| `hvolt pack` | 不重编译，从 build/ 中间产物按 hvolt.toml 重组装声明的 HAP（与 build 同一 pack/sign 实现） |
 | `hvolt lsp --stdio` | 语言服务器（LSP over stdio），供编辑器/agent 集成 |
 | `hvolt skill list \| show <id>` | 列出/打印内嵌文档（hvolt-skill、clean-code、harmony-device-flow） |
 | `hvolt run` | 推送并启动当前包；配了 `[app.signing]` 时先 build + sign |
 | `hvolt clean` | 清理构建产物 |
 | `hvolt doctor` | 环境/SDK/工具/设备/凭据一致性预检（exit≠0 表示存在 ✗ 项） |
 | `hvolt log` | 设备 hilog：`--level/--bundle/-T tag/-D domain/-k 关键词/--crash/--follow/--tail`（bundle 过滤只有长选项 `--bundle`） |
-| `hvolt file send·recv` | 设备文件传输（完成判据 `FileTransfer finish`） |
+| `hvolt device file push·pull` | 设备文件传输（完成判据 `FileTransfer finish`；push 边读边发，pull `.part`+rename 原子落盘） |
 | `hvolt uninstall [bundle]` | 卸载（bundle 缺省取 hvolt.toml） |
 
 ### SDK 命令

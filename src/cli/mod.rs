@@ -15,6 +15,9 @@ pub(crate) mod config_skill;
 pub(crate) mod deploy;
 pub(crate) mod deps;
 pub(crate) mod device;
+// Public for the same reachability reason as `support::result`: the pack payload producer is
+// consumed by the registry's shape gate before any command emits it.
+pub mod pack;
 pub(crate) mod project;
 pub(crate) mod sdk;
 pub(crate) mod sign;
@@ -69,6 +72,7 @@ pub(crate) fn dispatch(command: Command) {
             device_flag,
             hap,
         } => deploy::push(device, device_flag, hap),
+        Command::Pack { product } => pack::pack(product),
         Command::PackHap {
             module_build,
             out,
@@ -149,7 +153,6 @@ pub(crate) fn dispatch(command: Command) {
             device_pos,
         } => device::screenshot(out, device.or(device_pos)),
         Command::Start { target, device } => device::start(target, device),
-        Command::Shell { command, device } => device::shell(command.join(" "), device),
         Command::Ui { action } => device::ui(action),
         Command::Log {
             level,
@@ -173,7 +176,6 @@ pub(crate) fn dispatch(command: Command) {
             tail,
             device.or(device_pos),
         ),
-        Command::File { action } => device::file(action),
         Command::FaultLog {
             bundle,
             name,

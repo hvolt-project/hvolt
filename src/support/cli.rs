@@ -155,6 +155,12 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         hap: Option<PathBuf>,
     },
+    /// Reassemble the declared package from the last build's intermediates (no recompile)
+    Pack {
+        /// Reassemble this product instead of the declared default
+        #[arg(long)]
+        product: Option<String>,
+    },
     /// Pack a HAP from an `assemble-hap` output directory (experimental)
     #[command(hide = true)]
     PackHap {
@@ -420,16 +426,6 @@ pub enum Command {
         #[arg(short, long)]
         device: Option<String>,
     },
-    /// Run one shell command on the device and print its output
-    Shell {
-        /// Command to run (joined with spaces)
-        #[arg(trailing_var_arg = true, required = true)]
-        command: Vec<String>,
-        /// Target device (default: configured target)
-        #[arg(short = 'd', long)]
-        device: Option<String>,
-    },
-
     /// Launch an installed bundle: `<bundle>` or `<bundle>/<ability>`
     Start {
         /// `<bundle>` or `<bundle>/<ability>` (default ability: EntryAbility)
@@ -467,7 +463,8 @@ pub enum Command {
         /// Follow the log stream instead of one-shot dump
         #[arg(short = 'f', long)]
         follow: bool,
-        /// Keep only the last N matching lines
+        /// Last N lines from the device's own buffer (default 200, max 2000: one shell task
+        /// is capped near 300 KB, so the window is requested on the device rather than drained)
         #[arg(long)]
         tail: Option<usize>,
         /// Target device (default: configured target)
@@ -483,11 +480,6 @@ pub enum Command {
         action: DepsCommand,
     },
 
-    /// File transfer with the device
-    File {
-        #[command(subcommand)]
-        action: FileAction,
-    },
     /// Fault logs: the crash records HiviewDFX keeps on the device (jscrash / cppcrash)
     FaultLog {
         /// Only records whose file name contains this (typically a bundle name)
@@ -575,7 +567,19 @@ pub enum SkillAction {
     Show {
         /// Document id (see `hvolt skill list`)
         name: String,
+        /// The machine payload ({id, description, content}) instead of the document text
+        #[arg(long)]
+        json: bool,
     },
+    /// Return the command contract as JSON: result-data schema and event schemas
+    Schema {
+        /// Restrict to one command path (dotted, e.g. skill.list); omit for every command
+        command: Option<String>,
+    },
+    /// Return the support verdict for every capability row and command as JSON
+    Capabilities,
+    /// Check the command registry's internal consistency; JSON verdict, exit 1 on failure
+    Check,
 }
 
 #[derive(Subcommand)]
@@ -779,6 +783,72 @@ pub enum DevAction {
         #[arg(long)]
         hdc: Option<String>,
     },
+    /// Run one command on the device (argument boundaries preserved)
+    Shell {
+        /// Command and its arguments; each element stays one argument
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            required = true,
+            value_name = "ARGV"
+        )]
+        argv: Vec<String>,
+        /// Answer with the result envelope instead of the raw output
+        #[arg(long)]
+        json: bool,
+        /// Target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
+    },
+    /// Copy files to or from the device
+    File {
+        #[command(subcommand)]
+        action: DeviceFileAction,
+    },
+    /// Device logs: one hilog dump (or a followed stream) with the event each line encodes
+    Log {
+        /// Log level filter: D|I|W|E|F (comma list)
+        #[arg(long)]
+        level: Option<String>,
+        /// Filter by bundle name (matches the process column)
+        #[arg(long)]
+        bundle: Option<String>,
+        /// hilog tag filter, comma-separated (max 10)
+        #[arg(short = 'T', long = "tag")]
+        tag: Option<String>,
+        /// hilog domain filter, comma-separated (max 5)
+        #[arg(short = 'D', long = "domain")]
+        domain: Option<String>,
+        /// Filter by pid (used when no bundle is given)
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Keyword filter (repeatable; all must match)
+        #[arg(short = 'k', long)]
+        keyword: Vec<String>,
+        /// Crash records only (error level, FAULT domain)
+        #[arg(long)]
+        crash: bool,
+        /// Follow the stream instead of one dump (--json is not supported while following)
+        #[arg(short = 'f', long)]
+        follow: bool,
+        /// Keep only the last N matching lines
+        #[arg(long)]
+        tail: Option<usize>,
+        /// Write the raw device stream to this file as well
+        #[arg(short = 'o', long)]
+        out: Option<String>,
+        /// Answer with the result envelope instead of the raw lines
+        #[arg(long)]
+        json: bool,
+        /// Target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
+    },
+    /// Device fault records: list, read, or export the crash logs HiviewDFX keeps
+    Fault {
+        #[command(subcommand)]
+        action: DeviceFaultAction,
+    },
 }
 
 pub fn parse() -> Args {
@@ -804,26 +874,83 @@ pub enum ConfigAction {
 }
 
 #[derive(Subcommand)]
-pub enum FileAction {
+pub enum DeviceFileAction {
     /// Copy a file onto the device
-    Send {
+    Push {
         /// path on this machine
         local: String,
         /// path on the device (e.g. /data/local/tmp/x)
         remote: String,
-        /// Target device (default: configured target)
-        #[arg(short = 'd', long)]
-        device: Option<String>,
         /// Write into this bundle's sandbox (same as `hdc file send -b`)
         #[arg(short = 'b', long)]
         bundle: Option<String>,
+        /// Answer with the result envelope instead of the summary line
+        #[arg(long)]
+        json: bool,
+        /// Target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
     },
-    /// Copy a file from the device
-    Recv {
+    /// Copy a file from the device (a failed transfer never replaces the destination)
+    Pull {
         /// path on the device
         remote: String,
         /// path on this machine
         local: String,
+        /// Answer with the result envelope instead of the summary line
+        #[arg(long)]
+        json: bool,
+        /// Target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
+    },
+}
+
+/// `device fault …` leaves: enumerate, read one record, or copy one record's bytes.
+#[derive(Subcommand)]
+pub enum DeviceFaultAction {
+    /// List the records the device keeps (newest first, as the device prints them)
+    List {
+        /// Only records whose process/module matches
+        #[arg(long)]
+        process: Option<String>,
+        /// Inclusive lower bound, `YYYY-MM-DD HH:MM:SS`
+        #[arg(long)]
+        since: Option<String>,
+        /// Inclusive upper bound, `YYYY-MM-DD HH:MM:SS`
+        #[arg(long)]
+        until: Option<String>,
+        /// At most this many records
+        #[arg(short = 'n', long)]
+        limit: Option<usize>,
+        /// Answer with the result envelope instead of one line per record
+        #[arg(long)]
+        json: bool,
+        /// Target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
+    },
+    /// Print one record's body: `latest`, a record id, or a record file name
+    Show {
+        /// `latest`, a record id, or a record file name
+        target: String,
+        /// Answer with the result envelope instead of the body text
+        #[arg(long)]
+        json: bool,
+        /// Target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
+    },
+    /// Copy one record to a local path (atomic; the bytes and their source are reported)
+    Export {
+        /// `latest`, a record id, or a record file name
+        target: String,
+        /// local destination path
+        #[arg(short = 'o', long)]
+        out: String,
+        /// Answer with the result envelope instead of the summary line
+        #[arg(long)]
+        json: bool,
         /// Target device (default: configured target)
         #[arg(short = 'd', long)]
         device: Option<String>,

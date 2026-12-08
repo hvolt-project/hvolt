@@ -1,7 +1,7 @@
 //! Native hdc wire protocol: framing, handshake, and RSA challenge-response.
 //!
-//! Every constant and layout here is quoted from the OpenHarmony `developtools_hdc` sources and
-//! cross-checked against traffic captured from a real device:
+//! Every constant and layout here is quoted from the OpenHarmony `developtools_hdc` sources
+//! (`developtools_hdc` @ `8efffcf2`, same revision as `work/toolchain-parity/S1-DEVICE-PROTOCOL.md`):
 //!
 //! - `PayloadHead` is an 11-byte packed struct (`session.h`), holding the frame flag, the protocol
 //!   version, and the two lengths that follow it.
@@ -11,9 +11,8 @@
 //!   (`auth.h: RSA_TOKEN_SIZE`) and the host returns a PKCS#1 v1.5 signature over its SHA-256
 //!   digest (`auth.cpp: RSA_verify(NID_sha256, ...)`).
 //!
-//! The captured frames that pin this down: a 178-byte client handshake decodes as
-//! `11 (head) + 8 (PayloadProtect) + 159 (SessionHandShake)`, and the server's 99-byte answer as
-//! `11 + 8 + 80`.
+//! The daemon's own reader assembles exactly that shape: `11 (head) + headSize (PayloadProtect)
+//! + dataSize (payload)` (`session.h: PayloadHead`, `session.cpp: ntohs/ntohl`).
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -26,12 +25,12 @@ const PACKET_FLAG: [u8; 2] = *b"HW";
 /// Protocol version written into every `PayloadHead` (`define.h`: `VER_PROTOCOL = 0x01`).
 const VER_PROTOCOL: u8 = 0x01;
 /// `sizeof(struct PayloadHead)` with `__attribute__((packed))` (`session.h`).
-const HEAD_LEN: usize = 11;
+pub(crate) const HEAD_LEN: usize = 11;
 /// The `PayloadProtect` every handshake frame carries.
 ///
-/// Captured from a working client: `command_flag = 1` names the handshake command and
-/// `v_code = 9` is the protocol revision the daemon expects. Sending zeros instead makes the
-/// daemon close the connection without logging anything.
+/// `command_flag = 1` names the handshake command (`CMD_KERNEL_HANDSHAKE`) and `v_code = 9` is
+/// the static revision every frame must carry (`session.h: payloadProtectStaticVcode = 0x09`;
+/// `session.cpp` drops frames whose `vCode` differs).
 pub const HANDSHAKE_PROTECT: PayloadProtect = PayloadProtect {
     channel_id: 0,
     command_flag: 1,
@@ -59,10 +58,15 @@ pub const CMD_KERNEL_WAKEUP_SLAVETASK: u16 = 12;
 /// `CMD_UNITY_EXECUTE` — run a shell command (`define_enum.h`). The payload is the command
 /// string itself; the reply streams back on the channel named in the frame head.
 pub const CMD_UNITY_EXECUTE: u16 = 1001;
-/// `v_code` every frame after the handshake carries (captured).
+/// `v_code` every frame carries (`session.h`: `payloadProtectStaticVcode = 0x09`).
 pub const V_CODE: u32 = 9;
 /// `CMD_KERNEL_CHANNEL_CLOSE` — the peer closing a task channel (`define_enum.h: 2`).
 pub const CMD_KERNEL_CHANNEL_CLOSE: u16 = 2;
+/// `CMD_KERNEL_ECHO` — one device log/status line: a `MessageLevel` byte then text
+/// (`session.cpp: LogMsg`). `MSG_FAIL` (0) marks a refused operation.
+pub(crate) const CMD_KERNEL_ECHO: u16 = 9;
+/// `CMD_KERNEL_ECHO_RAW` — raw bytes a task relays to the host; the shell's output channel.
+pub(crate) const CMD_KERNEL_ECHO_RAW: u16 = 10;
 /// `CMD_FILE_INIT` (`define_enum.h: 3000`) — ask the daemon to *send* a file:
 /// the daemon's statistic table maps it to `FILE_RECV_COUNT`, and its handler
 /// opens the named path as the transfer source.
@@ -85,11 +89,14 @@ pub const HEARTBEAT_FLAG: u16 = 5000;
 pub const CMD_APP_BEGIN: u16 = 3502;
 /// `CMD_APP_DATA` — the package bytes.
 pub const CMD_APP_DATA: u16 = 3503;
-/// Reserved bytes between a `TransferPayload` header and the file body (captured: 8 + 56 + 17).
-const FILE_PACKAGE_HEAD: usize = 64;
-/// Bytes of file content per data frame: the daemon seeks to `index * chunk` and reads exactly
-/// this much (`config.rs: FILE_PACKAGE_PAYLOAD_SIZE = 49152`), so the two must agree.
-const FILE_CHUNK: usize = 49152;
+/// Bytes reserved in front of the file body for the serialised `TransferPayload`
+/// (`transfer.h: payloadPrefixReserve = 64`; the daemon parses the first 64 bytes and rejects a
+/// header that does not fit, `transfer.cpp`).
+pub(crate) const FILE_PACKAGE_HEAD: usize = 64;
+/// Bytes of file content per data frame. The wire field `index` is an absolute byte offset
+/// (`transfer.cpp`: `uv_fs_read/write(..., index, ...)`), so any chunk up to the daemon's IO
+/// buffer works; 49152 is the conservative `0.8 * MAX_SIZE_IOBUF_STABLE(60 KiB)` default.
+pub(crate) const FILE_CHUNK: usize = 49152;
 
 /// Banner every handshake opens with (`define.h`: `HANDSHAKE_MESSAGE = "OHOS HDC"`).
 pub const HANDSHAKE_MESSAGE: &str = "OHOS HDC";
@@ -106,7 +113,7 @@ pub struct PayloadHead {
 }
 
 impl PayloadHead {
-    fn encode(&self) -> [u8; HEAD_LEN] {
+    pub(crate) fn encode(&self) -> [u8; HEAD_LEN] {
         let mut out = [0u8; HEAD_LEN];
         out[0..2].copy_from_slice(&PACKET_FLAG);
         out[2..4].copy_from_slice(&self.reserve);
@@ -116,7 +123,7 @@ impl PayloadHead {
         out
     }
 
-    fn decode(buf: &[u8]) -> Result<Self, String> {
+    pub(crate) fn decode(buf: &[u8]) -> Result<Self, String> {
         if buf.len() < HEAD_LEN {
             return Err(format!("frame head truncated: {} bytes", buf.len()));
         }
@@ -151,7 +158,7 @@ pub struct PayloadProtect {
 }
 
 impl PayloadProtect {
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         put_uint(&mut out, 1, u64::from(self.channel_id));
         put_uint(&mut out, 2, u64::from(self.command_flag));
@@ -160,7 +167,7 @@ impl PayloadProtect {
         out
     }
 
-    fn decode(buf: &[u8]) -> Result<Self, String> {
+    pub(crate) fn decode(buf: &[u8]) -> Result<Self, String> {
         let mut out = Self::default();
         let mut reader = ProtoReader::new(buf);
         while let Some((field, value)) = reader.next_field()? {
@@ -229,18 +236,18 @@ fn bytes_to_string(bytes: &[u8]) -> String {
 
 // ── protobuf wire format, minimal subset ──────────────────────────────────────────────────────
 
-enum ProtoValue<'a> {
+pub(crate) enum ProtoValue<'a> {
     Uint(u64),
     Bytes(&'a [u8]),
 }
 
-struct ProtoReader<'a> {
+pub(crate) struct ProtoReader<'a> {
     buf: &'a [u8],
     pos: usize,
 }
 
 impl<'a> ProtoReader<'a> {
-    fn new(buf: &'a [u8]) -> Self {
+    pub(crate) fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
     }
 
@@ -264,7 +271,7 @@ impl<'a> ProtoReader<'a> {
         }
     }
 
-    fn next_field(&mut self) -> Result<Option<(u32, ProtoValue<'a>)>, String> {
+    pub(crate) fn next_field(&mut self) -> Result<Option<(u32, ProtoValue<'a>)>, String> {
         if self.pos >= self.buf.len() {
             return Ok(None);
         }
@@ -304,12 +311,12 @@ fn put_tag(out: &mut Vec<u8>, field: u32, wire: u8) {
     put_varint(out, (u64::from(field) << 3) | u64::from(wire));
 }
 
-fn put_uint(out: &mut Vec<u8>, field: u32, value: u64) {
+pub(crate) fn put_uint(out: &mut Vec<u8>, field: u32, value: u64) {
     put_tag(out, field, 0);
     put_varint(out, value);
 }
 
-fn put_str(out: &mut Vec<u8>, field: u32, value: &str) {
+pub(crate) fn put_str(out: &mut Vec<u8>, field: u32, value: &str) {
     put_tag(out, field, 2);
     put_varint(out, value.len() as u64);
     out.extend_from_slice(value.as_bytes());
@@ -552,106 +559,27 @@ pub fn authenticate(
     handshake(&mut conn, addr, version, identity)
 }
 
-/// Run one shell command over a freshly authenticated connection and return its output.
+/// Open an authenticated connection to `addr` for one command session (connect + handshake).
 ///
-/// The command travels as the payload of a `CMD_UNITY_EXECUTE` frame on a channel id the host
-/// picks; the device answers on that same channel.
-pub fn shell(
+/// The typed command paths (`shell::run`, `file::push`, `file::pull`) take the connection from
+/// here; there is no second entry that opens and authenticates.
+pub fn open_session(
     addr: &str,
     version: &str,
     identity: &HostIdentity,
-    command: &str,
     timeout: Duration,
-) -> Result<String, String> {
+) -> Result<HdcConn, String> {
     let mut conn = HdcConn::connect_device(addr, timeout)?;
-    if Switch::UsbDebug.on() {
-        eprintln!("[shell] connected");
-    }
     handshake(&mut conn, addr, version, identity)?;
-    if Switch::UsbDebug.on() {
-        eprintln!("[shell] handshake ok");
-    }
-    let channel = rand::random::<u32>() & 0x7fff_ffff;
-    let protect = PayloadProtect {
-        channel_id: channel,
-        command_flag: CMD_UNITY_EXECUTE,
-        check_sum: 0,
-        v_code: V_CODE,
-    };
-    // The payload is the command string itself (`daemon_unity.cpp` builds
-    // `strPayload` straight from the frame bytes). A trailing NUL mirrors the
-    // host's `cmdline.c_str()`; earlier TLV wrapping was the host↔server IPC
-    // format and produced an empty command (NUL head) — no output, no error.
-    let mut cmdline = command.as_bytes().to_vec();
-    cmdline.push(0);
-    // No extra confirmation frame: the daemon's three-step handshake already
-    // sets the session's auth state to OK (`UpdateSessionAuthOk`), and it then
-    // closes the *auth channel* with a `CMD_KERNEL_CHANNEL_CLOSE (1)` trailer —
-    // which is a normal close of that task, not a rejection. Sending a
-    // `CMD_KERNEL_HANDSHAKE` here confused the daemon into resetting the
-    // session (connection closed right after). Command frames travel on a new
-    // (random) task channel and are checked against the session auth state.
-    conn.send_packet(protect, &cmdline)?;
-    if Switch::UsbDebug.on() {
-        eprintln!("[shell] sent {} bytes", cmdline.len());
-    }
-    // The device answers on the channel and then keeps the session open, so a
-    // blocking read would hang forever. A short idle timeout ends the read.
-    // The device keeps the channel open after answering, so an idle timeout
-    // ends the read. 1.5 s was too short for slow producers (hilog dumps need
-    // several seconds before the first byte), so wait longer before giving up.
-    conn.set_read_timeout(std::time::Duration::from_secs(8))?;
-    let mut output = String::new();
-    let mut pkts = 0usize;
-    loop {
-        match conn.recv_packet() {
-            Ok((p, payload)) => {
-                pkts += 1;
-                if Switch::UsbDebug.on() {
-                    eprintln!(
-                        "[shell] pkt {} chan={} flag={} len={} hex={:02x?}",
-                        pkts,
-                        p.channel_id,
-                        p.command_flag,
-                        payload.len(),
-                        &payload[..payload.len().min(24)]
-                    );
-                }
-                // `CMD_KERNEL_CHANNEL_CLOSE` on *our* task channel ends the command.
-                // The handshake also closes the auth channel (channel 0) with the
-                // same flag right after connect; that trailer must not be mistaken
-                // for completion, or the command looks finished before any output.
-                // Leaving the loop on a recv error alone would hang forever: the
-                // daemon keeps sending heartbeats, so every recv succeeds.
-                if p.command_flag == CMD_KERNEL_CHANNEL_CLOSE && p.channel_id == channel {
-                    break;
-                }
-                if p.channel_id == channel {
-                    output.push_str(&String::from_utf8_lossy(&payload));
-                } else if p.command_flag == CMD_KERNEL_CHANNEL_CLOSE {
-                    continue;
-                }
-            }
-            Err(e) => {
-                if Switch::UsbDebug.on() {
-                    eprintln!("[shell] recv end: {e}");
-                }
-                break;
-            }
-        }
-    }
-    if Switch::UsbDebug.on() {
-        eprintln!("[shell] done pkts={} out_len={}", pkts, output.len());
-    }
-    Ok(output)
+    Ok(conn)
 }
 
 /// Run a command and hand its output over as it arrives.
 ///
-/// [`shell`] ends the read after an idle timeout because it wants one dump; a log
-/// follower is the opposite case — the command keeps producing, and every chunk has to
-/// reach the caller. The device closes the task channel when the command exits; an idle
-/// stretch that long means the stream stalled, so the caller is told to reconnect.
+/// A wrapped command (`shell::run`) can report a remote status because it waits for the task to
+/// exit; a follower (`hilog -r`, a log tail) must not be wrapped, because it never returns. The
+/// device closes the task channel when the command exits, so an idle stretch that long means
+/// the stream stalled and the caller is told to reconnect.
 pub fn shell_stream<F>(
     addr: &str,
     version: &str,
@@ -664,9 +592,9 @@ pub fn shell_stream<F>(
 where
     F: FnMut(&str),
 {
-    let mut conn = HdcConn::connect(addr, Duration::from_secs(10))?;
+    let mut conn = HdcConn::connect_device(addr, Duration::from_secs(10))?;
     handshake(&mut conn, addr, version, identity)?;
-    let channel = rand::random::<u32>() & 0x7fff_ffff;
+    let channel = new_channel_id();
     let protect = PayloadProtect {
         channel_id: channel,
         command_flag: CMD_UNITY_EXECUTE,
@@ -690,244 +618,10 @@ where
                     on_chunk(&String::from_utf8_lossy(&payload));
                 }
             }
-            Err(e) => {
-                return Err(format!("stream ended: {e}"));
-            }
+            Err(RecvError::Timeout) => return Err("stream idle timeout".to_string()),
+            Err(error) => return Err(format!("stream ended: {error}")),
         }
     }
-}
-
-/// Push one local file to `remote_path` on the device.
-///
-/// The device expects three frames on one channel: a `TransferConfig` announcement, a
-/// `TransferPayload` header with the raw bytes appended, then a finish marker. The payload
-/// serialisation is not plain protobuf — the length fields name sizes, and the file content is
-/// appended verbatim after the header (captured from a working `hdc file send`).
-pub fn send_file(
-    addr: &str,
-    version: &str,
-    identity: &HostIdentity,
-    local_path: &std::path::Path,
-    remote_path: &str,
-    bundle: Option<&str>,
-    timeout: Duration,
-) -> Result<(), String> {
-    let data =
-        std::fs::read(local_path).map_err(|e| format!("read {}: {e}", local_path.display()))?;
-
-    let mut conn = HdcConn::connect_device(addr, timeout)?;
-    handshake(&mut conn, addr, version, identity)?;
-    let channel = rand::random::<u32>() & 0x7fff_ffff;
-    let frame = |cmd: u16| PayloadProtect {
-        channel_id: channel,
-        command_flag: cmd,
-        check_sum: 0,
-        v_code: V_CODE,
-    };
-
-    // Pushing to the device is the `file send` direction: the host announces a
-    // `TransferConfig` with `CMD_FILE_CHECK`, the daemon opens the destination
-    // and answers `CMD_FILE_BEGIN`, the bytes stream as `CMD_FILE_DATA`, and
-    // the daemon closes with `CMD_FILE_FINISH`. The entry command matters:
-    // `CMD_FILE_INIT` is the *receive* direction, so the daemon tried to open
-    // the destination for reading and answered "Error opening file".
-    let name = remote_path
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("file");
-    let mut config = Vec::new();
-    put_uint(&mut config, 1, data.len() as u64); // fileSize
-    put_uint(&mut config, 2, 0); // atime
-    put_uint(&mut config, 3, 0); // mtime
-    put_str(
-        &mut config,
-        4,
-        bundle
-            .map(|b| format!("--bundle-name={}", b))
-            .as_deref()
-            .unwrap_or(""),
-    ); // options
-    put_str(&mut config, 5, remote_path); // path: destination on the device
-    put_str(&mut config, 6, name); // optionalName
-    put_uint(&mut config, 7, 0); // updateIfNew
-    put_uint(&mut config, 8, 0); // compressType: none
-    put_uint(&mut config, 9, 0); // holdTimestamp
-    put_str(&mut config, 10, ""); // functionName
-    put_str(&mut config, 11, ""); // clientCwd
-                                  // The task has to exist first: `NeedNewTaskInfo` only creates one for
-                                  // FILE_INIT/APP_INIT/WAKEUP_SLAVETASK, and FILE_INIT's task is the
-                                  // *sending* side (it opens the path for reading). A push therefore wakes a
-                                  // slave task, then announces the config on it.
-    conn.send_packet(frame(CMD_KERNEL_WAKEUP_SLAVETASK), &[])?;
-    conn.send_packet(frame(CMD_FILE_CHECK), &config)?;
-
-    // BEGIN means the destination is open. The daemon answers the wakeup frame
-    // itself with a channel-close (WAKEUP is not a file command, so the fresh
-    // task treats it as unknown), so a close arriving *before* BEGIN is noise,
-    // not a refusal — but it must not swallow a real BEGIN.
-    // The daemon opens the destination asynchronously (observed ~4s stall in
-    // `HdcTransferBase::OnFileOpen`), so poll for BEGIN on a time budget rather
-    // than a frame count, and treat empty close frames as noise.
-    let mut began = false;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
-    conn.set_read_timeout(std::time::Duration::from_secs(3))?;
-    while std::time::Instant::now() < deadline {
-        match conn.recv_packet() {
-            Ok((p0, a0)) => {
-                if p0.command_flag == CMD_FILE_BEGIN {
-                    began = true;
-                    break;
-                }
-                // A close frame is the daemon's answer to the wakeup (payload
-                // is a single status byte and means nothing for this flow);
-                // real errors arrive as a message frame carrying text.
-                if p0.command_flag != CMD_KERNEL_CHANNEL_CLOSE {
-                    let text = String::from_utf8_lossy(&a0);
-                    let text = text.trim().trim_start_matches('\0').trim();
-                    if !text.is_empty() {
-                        return Err(format!(
-                            "file send refused (flag={}): {}",
-                            p0.command_flag, text
-                        ));
-                    }
-                }
-            }
-            Err(_) => continue,
-        }
-    }
-    if !began {
-        return Err("file send refused: no BEGIN from the device".to_string());
-    }
-    conn.set_read_timeout(timeout)?;
-
-    // TransferPayload: index is the byte offset into the file, then the two
-    // sizes; the header occupies a fixed 64 bytes and the bytes follow.
-    let mut pos: u64 = 0;
-    for chunk in data.chunks(FILE_CHUNK) {
-        let mut payload = Vec::new();
-        put_uint(&mut payload, 1, pos);
-        put_uint(&mut payload, 2, 0); // compressType: none
-                                      // With COMPRESS_NONE the daemon takes `compressSize` as the byte count
-                                      // and rejects the frame unless it equals `uncompressSize`
-                                      // (`RecvIOPayload`: "invalid data size for fileIO").
-        put_uint(&mut payload, 3, chunk.len() as u64);
-        put_uint(&mut payload, 4, chunk.len() as u64);
-        payload.resize(FILE_PACKAGE_HEAD, 0);
-        payload.extend_from_slice(chunk);
-        conn.send_packet(frame(CMD_FILE_DATA), &payload)?;
-        pos += chunk.len() as u64;
-    }
-
-    let (p1, a1) = conn.recv_packet()?;
-    // `HdcFile::WhenTransferFinish` closes a successful transfer with
-    // CMD_FILE_FINISH and a single `1` byte, so the command is the verdict —
-    // an error instead arrives as a message frame carrying text.
-    // A status byte is not text: only a longer payload is the daemon's message.
-    let ok = p1.command_flag == CMD_FILE_FINISH && a1.len() <= 2;
-    if !ok {
-        let text = String::from_utf8_lossy(&a1);
-        return Err(format!(
-            "file send failed (flag={}): {}",
-            p1.command_flag,
-            text.trim().trim_start_matches('\0').trim()
-        ));
-    }
-    Ok(())
-}
-
-/// Pull one file from the device (`hdc file recv`).
-///
-/// The mirror of `send_file`: the host announces `CMD_FILE_INIT` with the
-/// command line the daemon parses for a *receive-from-device*, i.e. the file
-/// the device must open as the transfer source. The daemon (now the sending
-/// side) opens it, answers `CMD_FILE_CHECK` with a `TransferConfig` carrying
-/// the size, and streams `CMD_FILE_DATA` once we reply `CMD_FILE_BEGIN`.
-pub fn recv_file(
-    addr: &str,
-    version: &str,
-    identity: &HostIdentity,
-    remote_path: &str,
-    local_path: &std::path::Path,
-    timeout: Duration,
-) -> Result<u64, String> {
-    let mut conn = HdcConn::connect_device(addr, timeout)?;
-    handshake(&mut conn, addr, version, identity)?;
-    let channel = rand::random::<u32>() & 0x7fff_ffff;
-    let frame = |cmd: u16| PayloadProtect {
-        channel_id: channel,
-        command_flag: cmd,
-        check_sum: 0,
-        v_code: V_CODE,
-    };
-
-    // `file recv <src> <src>`: the daemon takes the second-to-last argument as
-    // the file it must open, so both positions name the device path.
-    let mut cmdline = format!("file recv {remote_path} {remote_path}").into_bytes();
-    cmdline.push(0);
-    conn.send_packet(frame(CMD_FILE_INIT), &cmdline)?;
-
-    // The daemon answers with the TransferConfig (fileSize in field 1). It may
-    // first emit a channel-close (the same noise the push path sees), so poll
-    // for CHECK on a time budget instead of trusting the first frame.
-    let mut check: Option<Vec<u8>> = None;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    conn.set_read_timeout(std::time::Duration::from_secs(3))?;
-    while std::time::Instant::now() < deadline {
-        match conn.recv_packet() {
-            Ok((p0, a0)) => {
-                if p0.command_flag == CMD_FILE_CHECK {
-                    check = Some(a0);
-                    break;
-                }
-                if p0.command_flag != CMD_KERNEL_CHANNEL_CLOSE {
-                    let text = String::from_utf8_lossy(&a0);
-                    let text = text.trim().trim_start_matches('\0').trim();
-                    if !text.is_empty() {
-                        return Err(format!(
-                            "file recv refused (flag={}): {}",
-                            p0.command_flag, text
-                        ));
-                    }
-                }
-            }
-            Err(_) => continue,
-        }
-    }
-    let Some(a0) = check else {
-        return Err("file recv refused: no FILE_CHECK from the device".to_string());
-    };
-    let mut reader = ProtoReader::new(&a0);
-    let mut file_size: u64 = 0;
-    while let Ok(Some((field, value))) = reader.next_field() {
-        if field == 1 {
-            if let ProtoValue::Uint(v) = value {
-                file_size = v;
-            }
-            break;
-        }
-    }
-
-    // BEGIN: the destination is ours to write, start streaming.
-    conn.send_packet(frame(CMD_FILE_BEGIN), &[])?;
-    let mut out: Vec<u8> = Vec::new();
-    conn.set_read_timeout(std::time::Duration::from_secs(20))?;
-    while let Ok((p, payload)) = conn.recv_packet() {
-        match p.command_flag {
-            CMD_FILE_DATA => {
-                if payload.len() > FILE_PACKAGE_HEAD {
-                    out.extend_from_slice(&payload[FILE_PACKAGE_HEAD..]);
-                }
-            }
-            CMD_FILE_FINISH => break,
-            _ => {}
-        }
-        if file_size > 0 && out.len() as u64 >= file_size {
-            break;
-        }
-    }
-    std::fs::write(local_path, &out).map_err(|e| format!("write {}: {e}", local_path.display()))?;
-    Ok(out.len() as u64)
 }
 
 /// Install one package on the device and return whatever the installer reports.
@@ -945,7 +639,7 @@ pub fn install(
     let data = std::fs::read(package).map_err(|e| format!("read {}: {e}", package.display()))?;
     let mut conn = HdcConn::connect_device(addr, timeout)?;
     handshake(&mut conn, addr, version, identity)?;
-    let channel = rand::random::<u32>() & 0x7fff_ffff;
+    let channel = new_channel_id();
     let frame = |cmd: u16| PayloadProtect {
         channel_id: channel,
         command_flag: cmd,
@@ -1014,7 +708,8 @@ pub fn install(
                     }
                 }
             }
-            Err(_) => continue,
+            Err(RecvError::Timeout) => continue,
+            Err(error) => return Err(format!("install: {error}")),
         }
     }
     if !opened {
@@ -1045,7 +740,7 @@ pub fn install(
     }
     // The daemon installs once the byte count matches the announced size, then
     // replies with the outcome (mode byte + text).
-    let (_, mut reply) = conn.recv_packet()?;
+    let (_, mut reply) = conn.recv_packet().map_err(String::from)?;
     if Switch::UsbDebug.on() {
         eprintln!(
             "[install] result frame {} bytes hex={:02x?}",
@@ -1226,6 +921,15 @@ pub trait Transport: Read + Write {
     /// The transport-level session id written into USB packet headers. TCP has
     /// no transport envelope, so only the USB transport implements this.
     fn set_session_id(&mut self, _session_id: u32) {}
+
+    /// How long a single read may block while a caller polls for cancellation.
+    ///
+    /// TCP can use short slices safely. USB cannot: a bulk transfer that times out half way
+    /// through an envelope loses the bytes it already consumed, so it keeps one blocking read
+    /// bounded by the operation's own idle budget instead.
+    fn poll_slice(&self) -> Option<Duration> {
+        Some(Duration::from_millis(250))
+    }
 }
 
 impl std::fmt::Debug for dyn Transport {
@@ -1240,11 +944,50 @@ impl Transport for TcpStream {
     }
 }
 
+/// Why a frame could not be read.
+#[derive(Debug)]
+pub enum RecvError {
+    /// The read timed out before a complete frame arrived; the connection is still usable.
+    Timeout,
+    /// The peer closed the connection.
+    Closed,
+    /// The bytes on the wire are not a frame this protocol understands.
+    Protocol(String),
+    /// The transport itself failed.
+    Io(String),
+}
+
+impl std::fmt::Display for RecvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Timeout => write!(f, "read timed out"),
+            Self::Closed => write!(f, "connection closed by the peer"),
+            Self::Protocol(e) => write!(f, "protocol error: {e}"),
+            Self::Io(e) => write!(f, "transport error: {e}"),
+        }
+    }
+}
+
+impl From<RecvError> for String {
+    fn from(e: RecvError) -> Self {
+        e.to_string()
+    }
+}
+
+/// Upper bound on one frame body. Shell frames are at most the daemon's IO buffer and file
+/// frames add a 64-byte header to a 60 KiB chunk, so this is far above anything legitimate and
+/// still rejects a garbled length before allocating it.
+const MAX_FRAME_BODY: usize = 8 * 1024 * 1024;
+
 /// A connection that speaks the hdc frame format over a boxed transport
-/// (TCP or USB). The frame logic is transport-agnostic: `send_packet` writes
-/// one frame, `recv_packet` reads exactly one.
+/// (TCP or USB).
+///
+/// Frames are assembled in an internal buffer, so a read that times out in the middle of a
+/// frame keeps what it already has and the next read continues where it stopped. That is what
+/// lets the shell and file paths poll for cancellation without corrupting the stream.
 pub struct HdcConn {
     stream: Box<dyn Transport>,
+    pending: Vec<u8>,
 }
 
 impl HdcConn {
@@ -1265,6 +1008,7 @@ impl HdcConn {
             .map_err(|e| format!("set write timeout: {e}"))?;
         Ok(Self {
             stream: Box::new(stream),
+            pending: Vec::new(),
         })
     }
 
@@ -1279,6 +1023,7 @@ impl HdcConn {
             let usb = crate::device::usb::UsbTransport::open(target, timeout)?;
             Ok(Self {
                 stream: Box::new(usb),
+                pending: Vec::new(),
             })
         }
         #[cfg(not(feature = "usb"))]
@@ -1286,6 +1031,15 @@ impl HdcConn {
             Err(format!(
                 "USB transport is not part of this build; give <host>:<port> instead of {target}"
             ))
+        }
+    }
+
+    /// Wrap an already-connected stream. Test support: the fake daemon owns the other end.
+    #[cfg(test)]
+    pub(crate) fn from_tcp(stream: TcpStream) -> Self {
+        Self {
+            stream: Box::new(stream),
+            pending: Vec::new(),
         }
     }
 
@@ -1300,61 +1054,106 @@ impl HdcConn {
         self.stream.set_session_id(session_id);
     }
 
+    /// Read granularity for cancellation polling, when the transport supports it.
+    pub(crate) fn poll_slice(&self) -> Option<Duration> {
+        self.stream.poll_slice()
+    }
+
     /// Send one framed packet: head, then `PayloadProtect`, then the payload.
     pub fn send_packet(&mut self, protect: PayloadProtect, payload: &[u8]) -> Result<(), String> {
-        let protect_bytes = protect.encode();
-        let head = PayloadHead {
-            reserve: [0, 0],
-            protocol_ver: VER_PROTOCOL,
-            head_size: protect_bytes.len() as u16,
-            data_size: payload.len() as u32,
-        };
-        let mut frame = Vec::with_capacity(HEAD_LEN + protect_bytes.len() + payload.len());
-        frame.extend_from_slice(&head.encode());
-        frame.extend_from_slice(&protect_bytes);
-        frame.extend_from_slice(payload);
         self.stream
-            .write_all(&frame)
+            .write_all(&frame_bytes(protect, payload))
             .map_err(|e| format!("send: {e}"))
     }
 
-    /// Read exactly one framed packet.
-    pub fn recv_packet(&mut self) -> Result<(PayloadProtect, Vec<u8>), String> {
-        let mut head_buf = [0u8; HEAD_LEN];
-        self.stream
-            .read_exact(&mut head_buf)
-            .map_err(|e| format!("recv head: {e}"))?;
-        let head = PayloadHead::decode(&head_buf)?;
-        if Switch::UsbDebug.on() {
-            eprintln!(
-                "[frame] recv head {:02x?} hs={} ds={}",
-                head_buf, head.head_size, head.data_size
-            );
+    /// Read exactly one framed packet, buffering across short reads and timeouts.
+    pub fn recv_packet(&mut self) -> Result<(PayloadProtect, Vec<u8>), RecvError> {
+        loop {
+            if let Some(frame) = self.take_frame()? {
+                return Ok(frame);
+            }
+            self.fill()?;
         }
-        let mut protect_buf = vec![0u8; usize::from(head.head_size)];
-        self.stream
-            .read_exact(&mut protect_buf)
-            .map_err(|e| format!("recv protect: {e}"))?;
-        let mut payload = vec![0u8; head.data_size as usize];
-        self.stream
-            .read_exact(&mut payload)
-            .map_err(|e| format!("recv payload: {e}"))?;
-        if Switch::UsbDebug.on() {
-            eprintln!(
-                "[frame] recv protect {:02x?} payload {:02x?}",
-                &protect_buf[..protect_buf.len().min(8)],
-                &payload[..payload.len().min(24)]
-            );
+    }
+
+    fn take_frame(&mut self) -> Result<Option<(PayloadProtect, Vec<u8>)>, RecvError> {
+        if self.pending.len() < HEAD_LEN {
+            return Ok(None);
         }
-        Ok((
-            PayloadProtect::decode(&protect_bytes(&protect_buf))?,
-            payload,
-        ))
+        let head = PayloadHead::decode(&self.pending[..HEAD_LEN]).map_err(RecvError::Protocol)?;
+        let protect_len = usize::from(head.head_size);
+        let body_len = head.data_size as usize;
+        if body_len > MAX_FRAME_BODY {
+            return Err(RecvError::Protocol(format!(
+                "frame body {body_len} bytes exceeds the {MAX_FRAME_BODY}-byte limit"
+            )));
+        }
+        let total = HEAD_LEN + protect_len + body_len;
+        if self.pending.len() < total {
+            return Ok(None);
+        }
+        let protect = PayloadProtect::decode(&self.pending[HEAD_LEN..HEAD_LEN + protect_len])
+            .map_err(RecvError::Protocol)?;
+        let payload = self.pending[HEAD_LEN + protect_len..total].to_vec();
+        self.pending.drain(..total);
+        Ok(Some((protect, payload)))
+    }
+
+    fn fill(&mut self) -> Result<(), RecvError> {
+        let mut chunk = [0u8; 64 * 1024];
+        match self.stream.read(&mut chunk) {
+            Ok(0) => Err(RecvError::Closed),
+            Ok(n) => {
+                self.pending.extend_from_slice(&chunk[..n]);
+                Ok(())
+            }
+            Err(error) => Err(classify_read_error(error)),
+        }
     }
 }
 
-fn protect_bytes(buf: &[u8]) -> Vec<u8> {
-    buf.to_vec()
+/// USB backends collapse every endpoint error into `io::Error::other`, so a timeout is spelled
+/// only in the message there; TCP reports `WouldBlock`/`TimedOut` directly.
+fn classify_read_error(error: std::io::Error) -> RecvError {
+    match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => RecvError::Timeout,
+        std::io::ErrorKind::UnexpectedEof => RecvError::Closed,
+        _ => {
+            let text = error.to_string();
+            let lowered = text.to_ascii_lowercase();
+            if lowered.contains("timed out") || lowered.contains("timeout") {
+                RecvError::Timeout
+            } else {
+                RecvError::Io(text)
+            }
+        }
+    }
+}
+
+/// Encode one frame. Shared with the fake daemon so tests speak the same bytes.
+pub(crate) fn frame_bytes(protect: PayloadProtect, payload: &[u8]) -> Vec<u8> {
+    let protect_bytes = protect.encode();
+    let head = PayloadHead {
+        reserve: [0, 0],
+        protocol_ver: VER_PROTOCOL,
+        head_size: protect_bytes.len() as u16,
+        data_size: payload.len() as u32,
+    };
+    let mut frame = Vec::with_capacity(HEAD_LEN + protect_bytes.len() + payload.len());
+    frame.extend_from_slice(&head.encode());
+    frame.extend_from_slice(&protect_bytes);
+    frame.extend_from_slice(payload);
+    frame
+}
+
+/// A random task channel id. Channel 0 is the session channel, so it is never handed out.
+pub(crate) fn new_channel_id() -> u32 {
+    loop {
+        let id = rand::random::<u32>() & 0x7fff_ffff;
+        if id != 0 {
+            return id;
+        }
+    }
 }
 
 #[cfg(test)]

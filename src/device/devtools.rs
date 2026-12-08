@@ -2,7 +2,9 @@
 //! Every operation resolves the install target the same way push/run do:
 //! explicit device arg > persisted device_target > (remote host or local hdc).
 
-use crate::device::hdc_proto::{self, HostIdentity};
+use crate::device::file::{self, TransferReport};
+use crate::device::hdc_proto::{self, HdcConn, HostIdentity};
+use crate::device::shell::{self, ShellEnd, ShellRun};
 use std::path::Path;
 use std::time::Duration;
 
@@ -29,9 +31,62 @@ pub(crate) fn host_identity() -> Result<HostIdentity, String> {
 /// output. No hdc binary is spawned.
 pub(crate) fn sh(device: Option<&str>, cmdline: &str) -> Result<(String, String), String> {
     let addr = target_addr_for(device)?;
-    let id = host_identity()?;
-    let out = hdc_proto::shell(&addr, "Ver: 3.2.0", &id, cmdline, Duration::from_secs(90))?;
+    let out = sh_line_at(&addr, cmdline, Duration::from_secs(90))?;
     Ok((addr, out))
+}
+
+/// Run an argv on the device: every element stays one argument, so a bundle name
+/// can never turn into shell syntax.
+pub(crate) fn sh_argv(device: Option<&str>, argv: &[String]) -> Result<(String, String), String> {
+    let addr = target_addr_for(device)?;
+    let out = sh_argv_at(&addr, argv, Duration::from_secs(90))?;
+    Ok((addr, out))
+}
+
+/// Run one already-built `sh` line on an explicit address (no target lookup).
+pub(crate) fn sh_line_at(addr: &str, cmdline: &str, idle: Duration) -> Result<String, String> {
+    let mut conn = open_conn(addr, idle)?;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let run = shell::run(&mut conn, cmdline, idle, &stop)?;
+    shell_text(run)
+}
+
+/// Run an argv on an explicit address, argument boundaries preserved.
+pub(crate) fn sh_argv_at(addr: &str, argv: &[String], idle: Duration) -> Result<String, String> {
+    let mut conn = open_conn(addr, idle)?;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let run = shell::run_argv(&mut conn, argv, idle, &stop)?;
+    shell_text(run)
+}
+
+/// Connect and authenticate to `addr` for one command session.
+pub(crate) fn open_conn(addr: &str, idle: Duration) -> Result<HdcConn, String> {
+    hdc_proto::open_session(addr, "Ver: 3.2.0", &host_identity()?, idle)
+}
+
+/// The text a completed shell run leaves, or the reason it did not end cleanly.
+fn shell_text(run: ShellRun) -> Result<String, String> {
+    if run.trailing_after_exit {
+        crate::ffi::trace("shell: output arrived after the exit record");
+    }
+    match run.end {
+        ShellEnd::Exited(_) => Ok(String::from_utf8_lossy(&run.output).to_string()),
+        end => Err(format!(
+            "device shell ended without an exit status ({end:?}): {}",
+            preview(&run.output)
+        )),
+    }
+}
+
+/// The head of a command's output, for a failure message that must show what happened.
+pub(crate) fn preview(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let head: String = text.chars().take(200).collect();
+    if text.chars().count() > 200 {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 // ─── log ───────────────────────────────────────────────────────────
@@ -48,84 +103,9 @@ pub struct LogOpts {
     pub tail: Option<usize>,
 }
 
-/// Build the on-device hilog argv (pure, unit-tested). Native hilog filters
-/// are richer than the IDE surface; they are mapped 1:1, plus only what must be
-/// client-side (bundle) stays client-side.
-pub(crate) fn hilog_args(o: &LogOpts, pid: Option<&str>) -> Vec<String> {
-    let mut a = vec!["hilog".to_string()];
-    if o.crash {
-        a.extend(["-L".into(), "E".into(), "-e".into(), "FAULT".into()]);
-        return a;
-    }
-    if !o.follow {
-        a.push("-x".into());
-    }
-    if let Some(l) = &o.level {
-        a.extend(["-L".into(), l.clone()]);
-    }
-    if let Some(d) = &o.domain {
-        a.extend(["-D".into(), d.clone()]);
-    }
-    if let Some(t) = &o.tag {
-        a.extend(["-T".into(), t.clone()]);
-    }
-    if let Some(p) = pid {
-        a.extend(["-P".into(), p.to_string()]); // cheap device-side narrowing
-    }
-    if let Some(k) = o.keyword.first() {
-        a.extend(["-e".into(), format!("({})", k)]);
-    }
-    a
-}
-
-/// Client-side AND terms: keywords beyond the first (device-side -e handles #1).
-pub(crate) fn client_terms(o: &LogOpts) -> Vec<String> {
-    o.keyword.iter().skip(1).cloned().collect()
-}
-
-/// hilog line format: `MM-DD HH:MM:SS.mmm PID TID L <domain>/<proc>/<tag>: body`
-/// — proc is the LAST bundle segment (demo, not com.example.demo) and scene
-/// processes quote other bundles in bodies, so bundle filtering MUST be
-/// column-anchored, never substring. None when the shape is unrecognized.
-pub(crate) fn line_process(line: &str) -> Option<&str> {
-    let colon = line.find(": ")?;
-    let head = &line[..colon];
-    let seg = head.rfind('/')?; // last of two-slash segment <domain>/<proc>/<tag>
-    let proc_at = head[..seg].rfind('/').map(|i| i + 1).unwrap_or(seg);
-    // sanity: token has no whitespace and the line started with a digit (timestamp)
-    let p = &head[proc_at..seg];
-    if p.is_empty() || p.contains(' ') {
-        None
-    } else {
-        Some(p)
-    }
-}
-
-/// Whether a line passes the follower's client-side keyword filter.
-pub(crate) fn line_kept(line: &str, keywords: &[String]) -> bool {
-    if keywords.is_empty() {
-        return true;
-    }
-    let mut pass = true;
-    for k in keywords {
-        pass = pass && line.contains(k.as_str());
-    }
-    pass
-}
-
-pub(crate) fn line_matches(line: &str, terms: &[String]) -> bool {
-    // keywords are case-insensitive (hilog renders tags uppercase; users type lowercase)
-    let lc = line.to_lowercase();
-    terms.iter().all(|t| lc.contains(&t.to_lowercase()))
-}
-
-pub(crate) fn bundle_matches_line(line: &str, bundle: &str) -> bool {
-    match line_process(line) {
-        Some(p) => bundle == p || bundle.ends_with(&format!(".{}", p)),
-        None => false,
-    }
-}
-
+/// The command a follower should run: hilog without `-x` keeps printing instead of
+/// dumping and exiting, which is what makes a real stream possible at all.
+/// The legacy `hvolt log` surface: one dump of the kept lines, or a polling follower.
 pub fn log(o: &LogOpts, device: Option<&str>) -> Result<(), String> {
     if o.follow {
         let mut seen: std::collections::HashSet<String> = Default::default();
@@ -144,121 +124,98 @@ pub fn log(o: &LogOpts, device: Option<&str>) -> Result<(), String> {
     }
     Ok(())
 }
-/// The command a follower should run: hilog without `-x` keeps printing instead of
-/// dumping and exiting, which is what makes a real stream possible at all.
+
 pub fn stream_command(o: &LogOpts, device: Option<&str>) -> Result<String, String> {
-    let pid = o
-        .bundle
-        .as_deref()
-        .and_then(|b| resolve_pid(b, device).ok());
-    let following = LogOpts {
-        level: o.level.clone(),
-        tag: o.tag.clone(),
-        domain: o.domain.clone(),
-        bundle: o.bundle.clone(),
-        keyword: o.keyword.clone(),
-        follow: true,
-        ..LogOpts::default()
+    let pid = match o.bundle.as_deref() {
+        Some(bundle) => Some(resolve_pid(bundle, device)?),
+        None => None,
     };
-    let args = hilog_args(&following, pid.as_deref());
-    Ok(args.join(" "))
+    let filter = filter_of(o);
+    let argv = crate::device::log::hilog_follow_argv(&filter, pid.and_then(|pid| pid.parse().ok()));
+    crate::device::shell::quote_argv(&argv).map_err(|e| e.to_string())
 }
 
 /// One dump of the matching lines, newest last. The embedder's streaming reader calls
-/// this on a timer, so the filtering and the tail limit live here rather than in the
-/// printing path.
+/// this on a timer, so the filtering and the tail limit live in `device::log` rather than
+/// in the printing path.
 pub fn log_lines(o: &LogOpts, device: Option<&str>) -> Result<Vec<String>, String> {
-    let pid = o
-        .bundle
-        .as_deref()
-        .and_then(|b| resolve_pid(b, device).ok());
-    let mut args = hilog_args(o, pid.as_deref());
-    if !args.iter().any(|a| a == "-x") {
-        args.push("-x".to_string());
-    }
-    let cmdline = args.join(" ");
-    let terms = client_terms(o);
+    let filter = filter_of(o);
+    let addr = target_addr_for(device)?;
+    let mut conn = open_conn(&addr, crate::device::log::LOG_IDLE)?;
+    let run = crate::device::log::run(&mut conn, &filter, crate::device::log::LOG_IDLE)
+        .map_err(|e| e.to_string())?;
+    Ok(run.entries.into_iter().map(|entry| entry.raw).collect())
+}
 
-    let (_, stdout) = sh(device, &cmdline)?;
-    let mut kept: Vec<String> = Vec::new();
-    for l in stdout.lines() {
-        if let Some(b) = &o.bundle {
-            if !bundle_matches_line(l, b) && pid.is_none() {
-                continue;
-            }
-        }
-        if line_matches(l, &terms) {
-            kept.push(l.to_string());
-        }
+/// The typed filter behind the legacy options object.
+fn filter_of(o: &LogOpts) -> crate::device::log::LogFilter {
+    let mut filter = crate::device::log::LogFilter::default();
+    if let Some(level) = &o.level {
+        filter.levels = level
+            .split(',')
+            .filter_map(|part| part.trim().chars().next())
+            .map(|letter| letter.to_ascii_uppercase())
+            .collect();
     }
-    // "last N matching lines": filter first, THEN tail
-    if let Some(n) = o.tail {
-        if kept.len() > n {
-            kept.drain(0..kept.len() - n);
-        }
-    }
-    Ok(kept)
+    filter.tags = list_of(&o.tag);
+    filter.domains = list_of(&o.domain);
+    filter.bundle = o.bundle.clone();
+    filter.keywords = o.keyword.clone();
+    filter.crash = o.crash;
+    filter.tail = o.tail;
+    filter
+}
+
+fn list_of(value: &Option<String>) -> Vec<String> {
+    value
+        .as_ref()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// hdc path to use ON the device host: registered path wins; build-host path
 /// is a last resort; callers report which path was used.
 pub(crate) fn resolve_pid(bundle: &str, device: Option<&str>) -> Result<String, String> {
-    let (_t, out) = sh(device, &format!("pidof {bundle}"))?;
-    let pid = out.split_whitespace().next().unwrap_or("").to_string();
-    if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
-        return Err(format!("{bundle} not running"));
-    }
-    Ok(pid)
+    let addr = target_addr_for(device)?;
+    let mut conn = open_conn(&addr, crate::device::log::LOG_IDLE)?;
+    let pid = crate::device::log::resolve_pid(&mut conn, bundle, crate::device::log::LOG_IDLE)
+        .map_err(|e| e.to_string())?;
+    Ok(pid.to_string())
 }
 
 // ─── file transfer ─────────────────────────────────────────────────
 
-pub fn file_send(
+/// Push one local file to `remote` on an explicit address.
+pub(crate) fn push_at(
+    addr: &str,
     local: &Path,
     remote: &str,
-    device: Option<&str>,
     bundle: Option<&str>,
-) -> Result<(), String> {
-    if !local.exists() {
-        return Err(format!("local file not found: {}", local.display()));
-    }
-    let abs = local
-        .canonicalize()
-        .map_err(|e| format!("resolve {}: {}", local.display(), e))?;
-    let addr = target_addr_for(device)?;
-    let id = host_identity()?;
-    crate::device::hdc_proto::send_file(
-        &addr,
-        "Ver: 3.2.0",
-        &id,
-        &abs,
-        remote,
-        bundle,
-        Duration::from_secs(120),
-    )?;
-    println!("✓ sent {} → {}:{}", local.display(), addr, remote);
-    Ok(())
+    idle: Duration,
+) -> Result<TransferReport, String> {
+    let mut conn = open_conn(addr, idle)?;
+    let options = file::PushOptions { bundle };
+    let mut progress = |_sent: u64, _total: u64| {};
+    file::push(&mut conn, local, remote, &options, &mut progress).map_err(String::from)
 }
 
-pub fn file_recv(remote: &str, local: &Path, device: Option<&str>) -> Result<(), String> {
-    let addr = target_addr_for(device)?;
-    let id = host_identity()?;
-    let n = crate::device::hdc_proto::recv_file(
-        &addr,
-        "Ver: 3.2.0",
-        &id,
-        remote,
-        local,
-        Duration::from_secs(180),
-    )?;
-    println!(
-        "✓ recv {}:{} → {} ({} bytes)",
-        addr,
-        remote,
-        local.display(),
-        n
-    );
-    Ok(())
+/// Pull one device file into `local` from an explicit address.
+pub(crate) fn pull_at(
+    addr: &str,
+    remote: &str,
+    local: &Path,
+    idle: Duration,
+) -> Result<TransferReport, String> {
+    let mut conn = open_conn(addr, idle)?;
+    let mut progress = |_sent: u64, _total: u64| {};
+    file::pull(&mut conn, remote, local, &mut progress).map_err(String::from)
 }
 
 // ─── fault logs ────────────────────────────────────────────────────
@@ -273,73 +230,53 @@ pub fn faultlog(
     out: Option<&Path>,
     device: Option<&str>,
 ) -> Result<(), String> {
-    const DIR: &str = "/data/log/faultlog/faultlogger";
-
-    // Names are only for orientation: the device rotates these records, so a name read from
-    // hilog may already be gone. The bytes always come from the file channel, which is also
-    // the only path the shell user is not allowed to take on retail builds.
+    use crate::device::fault::{self, FaultFilter, FaultTarget, FAULT_IDLE};
+    let addr = target_addr_for(device)?;
+    let mut conn = open_conn(&addr, FAULT_IDLE)?;
+    let backend = fault::probe(&mut conn, FAULT_IDLE).map_err(|e| e.to_string())?;
+    let filter = FaultFilter {
+        process: bundle.map(String::from),
+        ..FaultFilter::default()
+    };
     if list {
-        let mut names: Vec<String> = Vec::new();
-        if let Ok((_, listed)) = sh(device, &format!("ls {DIR}")) {
-            if !listed.contains("Permission denied") {
-                names = listed
-                    .lines()
-                    .map(|l| l.trim().to_string())
-                    .filter(|l| !l.is_empty() && !l.contains(' '))
-                    .collect();
-            }
+        let records =
+            fault::list(&mut conn, backend, &filter, FAULT_IDLE).map_err(|e| e.to_string())?;
+        if records.is_empty() {
+            return Err("no fault record on the device".to_string());
         }
-        if names.is_empty() {
-            let (_, log) = sh(device, &format!("hilog -x | grep -F {DIR}/"))?;
-            for line in log.lines() {
-                if let Some(at) = line.find(DIR) {
-                    let tail = &line[at..];
-                    let raw: String = tail.chars().take_while(|c| !c.is_whitespace()).collect();
-                    let raw = raw.trim_end_matches(['.', ',', ';', ':', ')']);
-                    if let Some(short) = raw.strip_prefix(&format!("{DIR}/")) {
-                        if !short.is_empty() && !names.iter().any(|n| n == short) {
-                            names.push(short.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(b) = bundle {
-            names.retain(|n| n.contains(b));
-        }
-        names.sort();
-        if names.is_empty() {
-            return Err(format!("no fault record found under {DIR}"));
-        }
-        for n in &names {
-            println!("{n}");
+        for record in &records {
+            println!(
+                "{}",
+                record
+                    .record_id
+                    .as_deref()
+                    .or(record.name.as_deref())
+                    .unwrap_or("-")
+            );
         }
         return Ok(());
     }
-
-    let remote = match name {
-        Some(n) => format!("{DIR}/{n}"),
-        // The daemon answers a directory request with the newest record it holds.
-        None => DIR.to_string(),
+    let target = match name {
+        Some(name) => FaultTarget::parse(name).map_err(|e| e.to_string())?,
+        None => FaultTarget::Latest,
     };
-    let addr = target_addr_for(device)?;
-    let id = host_identity()?;
-    let staging = std::env::temp_dir().join("hvolt-faultlog");
-    crate::device::hdc_proto::recv_file(
-        &addr,
-        "Ver: 3.2.0",
-        &id,
-        &remote,
-        &staging,
-        Duration::from_secs(180),
-    )?;
-    let body = std::fs::read_to_string(&staging).map_err(|e| format!("read: {e}"))?;
     match out {
         Some(path) => {
-            std::fs::write(path, &body).map_err(|e| format!("save: {e}"))?;
-            println!("✓ {remote} → {} ({} bytes)", path.display(), body.len());
+            let report = fault::export(&mut conn, backend, &target, &filter, path, FAULT_IDLE)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "✓ {} ({} bytes, {}, sha256 {})",
+                path.display(),
+                report.bytes,
+                report.bytes_from,
+                report.sha256
+            );
         }
-        None => print!("{body}"),
+        None => {
+            let (_record, body) = fault::show(&mut conn, backend, &target, &filter, FAULT_IDLE)
+                .map_err(|e| e.to_string())?;
+            print!("{body}");
+        }
     }
     Ok(())
 }
@@ -362,15 +299,7 @@ pub fn screenshot(device: Option<&str>, out: Option<&Path>) -> Result<(), String
     let (_t, _so) = sh(device, &format!("snapshot_display -f {remote}"))?;
     let staging = std::env::temp_dir().join("hvolt_capture.jpeg");
     let addr = target_addr_for(device)?;
-    let id = host_identity()?;
-    let n = crate::device::hdc_proto::recv_file(
-        &addr,
-        "Ver: 3.2.0",
-        &id,
-        remote,
-        &staging,
-        Duration::from_secs(180),
-    )?;
+    let n = pull_at(&addr, remote, &staging, Duration::from_secs(180))?.bytes;
     if n == 0 {
         return Err("screenshot recv returned 0 bytes".to_string());
     }
@@ -392,15 +321,7 @@ pub fn ui_dump(device: Option<&str>, out: Option<&Path>) -> Result<(), String> {
     }
     let staging = std::env::temp_dir().join("hvolt_layout.json");
     let addr = target_addr_for(device)?;
-    let id = host_identity()?;
-    let n = crate::device::hdc_proto::recv_file(
-        &addr,
-        "Ver: 3.2.0",
-        &id,
-        remote,
-        &staging,
-        Duration::from_secs(180),
-    )?;
+    let n = pull_at(&addr, remote, &staging, Duration::from_secs(180))?.bytes;
     if n == 0 {
         return Err("layout recv returned 0 bytes".to_string());
     }
@@ -416,7 +337,15 @@ pub fn ui_dump(device: Option<&str>, out: Option<&Path>) -> Result<(), String> {
 // ─── uninstall ─────────────────────────────────────────────────────
 
 pub fn uninstall(bundle: &str, device: Option<&str>) -> Result<(), String> {
-    let (t, out) = sh(device, &format!("bm uninstall -n {bundle}"))?;
+    let (t, out) = sh_argv(
+        device,
+        &[
+            "bm".to_string(),
+            "uninstall".to_string(),
+            "-n".to_string(),
+            bundle.to_string(),
+        ],
+    )?;
     let text = out.trim();
     if text.contains("successfully") || text.contains("[Success]") || text.is_empty() {
         println!("✓ uninstalled {} from {}", bundle, t);
@@ -446,77 +375,5 @@ pub fn start(device: Option<&str>, target: &str) -> Result<String, String> {
             "aa start {bundle}/{ability} failed: {}",
             out.trim()
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hilog_args_dump_default() {
-        let o = LogOpts::default();
-        assert_eq!(hilog_args(&o, None), vec!["hilog", "-x"]);
-    }
-
-    #[test]
-    fn hilog_args_stream_filters_pid() {
-        let o = LogOpts {
-            follow: true,
-            level: Some("E".into()),
-            tag: Some("WebConsole".into()),
-            ..Default::default()
-        };
-        let a = hilog_args(&o, Some("31415"));
-        assert_eq!(a[0], "hilog");
-        assert!(!a.contains(&"-x".to_string()));
-        assert!(a.windows(2).any(|w| w == ["-L", "E"]));
-        assert!(a.windows(2).any(|w| w == ["-T", "WebConsole"]));
-        assert!(a.windows(2).any(|w| w == ["-P", "31415"]));
-    }
-
-    #[test]
-    fn hilog_crash_shape() {
-        let o = LogOpts {
-            crash: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            hilog_args(&o, None),
-            vec!["hilog", "-L", "E", "-e", "FAULT"]
-        );
-    }
-
-    #[test]
-    fn client_terms_and_semantics() {
-        let o = LogOpts {
-            keyword: vec!["panic".into(), "napi".into()],
-            ..Default::default()
-        };
-        assert_eq!(client_terms(&o), vec!["napi"]); // first goes device-side via -e
-        assert!(line_matches("A NAPI panic", &client_terms(&o)));
-        assert!(line_matches("lower napi here", &client_terms(&o))); // case-insensitive
-        assert!(!line_matches("nothing relevant", &client_terms(&o)));
-    }
-
-    #[test]
-    fn client_terms_empty_means_passthrough() {
-        let o = LogOpts::default();
-        assert!(client_terms(&o).is_empty());
-        assert!(line_matches("anything", &[]));
-    }
-
-    #[test]
-    fn bundle_matches_process_column_not_body() {
-        let own = "10-10 09:17:51.607  1754 62558 I C04200/demo/WebConsole: hello from app";
-        let noise = "10-10 09:17:51.685  6348 6348 I A01B01/com.ohos.sceneboard/HOME: appIndex:0,uninstallable:true; 2_1_0,com.example.demo,typeid:0";
-        assert!(bundle_matches_line(own, "com.example.demo"));
-        assert!(
-            !bundle_matches_line(noise, "com.example.demo"),
-            "body mention must NOT match"
-        );
-        // exact proc name and last-segment suffix both work
-        assert!(bundle_matches_line(own, "demo"));
-        assert!(!bundle_matches_line("not a hilog line", "demo"));
     }
 }
