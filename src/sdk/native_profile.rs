@@ -194,7 +194,9 @@ impl SdkNativeProfile {
     pub(crate) fn stl_ldflags(&self, stl: &str) -> Result<&'static [&'static str], String> {
         match stl {
             "c++_shared" => Ok(&["-lc++"]),
-            "c++_static" => Ok(&["-lc++", "-static-libstdc++"]),
+            // `-static-libstdc++` selects the static libc++ and its ABI library; adding
+            // `-lc++` first would resolve through libc++.so -> libc++_shared.so and defeat it.
+            "c++_static" => Ok(&["-static-libstdc++"]),
             "none" => Ok(&["-nostdlib++"]),
             other => Err(format!(
                 "unknown STL `{other}`; expected c++_shared, c++_static or none"
@@ -280,7 +282,7 @@ mod tests {
         assert_eq!(profile.stl_ldflags("c++_shared").unwrap(), &["-lc++"]);
         assert_eq!(
             profile.stl_ldflags("c++_static").unwrap(),
-            &["-lc++", "-static-libstdc++"]
+            &["-static-libstdc++"]
         );
         assert_eq!(profile.stl_ldflags("none").unwrap(), &["-nostdlib++"]);
         assert!(profile.stl_ldflags("shared").is_err());

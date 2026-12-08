@@ -43,11 +43,12 @@ scp output/<name>-signed.hap user@device-host:C:/tmp/
 hvolt push --hap C:/tmp/<name>-signed.hap -d <ip:port>
 
 # 4 launch an already-installed package without rebuilding it
-hvolt exec <ip:port> --shell "aa start -a EntryAbility -b <bundle>"
+hvolt start <bundle> -d <ip:port>
 ```
 
 `hvolt run` re-reads `hvolt.toml` and rebuilds, so it cannot be used to just launch an installed
-package; `hvolt exec … --shell` sends the command over the device link instead. Wireless targets
+package; `hvolt device shell -- aa start -a EntryAbility -b <bundle>` sends the command over the
+device link instead. Wireless targets
 do not appear in `hvolt device list` (that lists USB only) — `hvolt device connect <ip:port>`
 verifies reachability and records the address in the config.
 

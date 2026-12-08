@@ -11,48 +11,6 @@ const FILE_PUSH_IDLE: Duration = Duration::from_secs(120);
 /// Connect budget for `device file pull` (the old top-level `file recv` used the same).
 const FILE_PULL_IDLE: Duration = Duration::from_secs(180);
 
-pub(crate) fn exec(
-    addr: String,
-    shell: Option<String>,
-    put: Option<Vec<String>>,
-    install: Option<PathBuf>,
-) {
-    let timeout = Duration::from_secs(60);
-    let identity = crate::device::hdc_proto::HostIdentity::load_from_home().unwrap_or_else(|e| {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(1);
-    });
-    let result = match (shell, put) {
-        (_, Some(paths)) => {
-            let local = std::path::PathBuf::from(&paths[0]);
-            crate::device::devtools::push_at(&addr, &local, &paths[1], None, timeout)
-                .map(|_| println!("✓ sent {} -> {}", paths[0], paths[1]))
-        }
-        (Some(command), None) => {
-            crate::device::devtools::sh_line_at(&addr, &command, timeout).map(|out| print!("{out}"))
-        }
-        (None, None) if install.is_some() => {
-            let package = install.expect("checked above");
-            crate::device::hdc_proto::install(&addr, "Ver: 3.2.0", &identity, &package, timeout)
-                .map(|text| println!("{}", text))
-        }
-        (None, None) => {
-            crate::device::hdc_proto::authenticate(&addr, "Ver: 3.2.0", &identity, timeout).map(
-                |report| {
-                    println!("host      : {}", report.hostname);
-                    println!("device    : {}", report.device_name);
-                    println!("auth      : {}", report.auth_status);
-                    println!("message   : {}", report.device_message);
-                },
-            )
-        }
-    };
-    if let Err(e) = result {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(1);
-    }
-}
-
 pub(crate) fn emulator(action: EmuAction) {
     match action {
         crate::support::cli::EmuAction::List { details } => {
@@ -109,30 +67,36 @@ pub(crate) fn emulator(action: EmuAction) {
     }
 }
 
-pub(crate) fn device(action: DevAction) {
+/// The device leaves answer with the contract's `Error`: the CLI boundary renders it and the
+/// embedder receives it inside the envelope, so the process status and the JSON can never
+/// disagree. The registry views keep their own exit path (they are not part of this slice).
+pub(crate) fn device_dispatch(action: DevAction) -> Result<(), Error> {
     match action {
-        crate::support::cli::DevAction::List => crate::device::registry::list(),
-        crate::support::cli::DevAction::Connect { addr } => crate::device::registry::connect(&addr),
-        crate::support::cli::DevAction::Remote { host, serial, hdc } => {
-            crate::device::registry::set_remote(&host, &serial, hdc.as_deref().unwrap_or(""))
+        crate::support::cli::DevAction::List => {
+            crate::device::registry::list();
+            Ok(())
         }
-        crate::support::cli::DevAction::Shell { argv, json, device } => {
-            shell(argv, json, device);
+        crate::support::cli::DevAction::Connect { addr } => {
+            crate::device::registry::connect(&addr);
+            Ok(())
         }
+        crate::support::cli::DevAction::Shell { argv, json, device } => shell(argv, json, device),
         crate::support::cli::DevAction::File { action } => match action {
             crate::support::cli::DeviceFileAction::Push {
                 local,
                 remote,
                 bundle,
+                newer,
                 json,
                 device,
-            } => file_push(local, remote, bundle, json, device),
+            } => file_push(local, remote, bundle, newer, json, device),
             crate::support::cli::DeviceFileAction::Pull {
                 remote,
                 local,
+                newer,
                 json,
                 device,
-            } => file_pull(remote, local, json, device),
+            } => file_pull(remote, local, newer, json, device),
         },
         crate::support::cli::DevAction::Log {
             level,
@@ -192,50 +156,6 @@ pub(crate) fn ui(action: UiAction) {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // one parameter per CLI flag, as in the clap variant
-pub(crate) fn log(
-    level: Option<String>,
-    bundle: Option<String>,
-    tag: Option<String>,
-    domain: Option<String>,
-    keyword: Vec<String>,
-    crash: bool,
-    follow: bool,
-    tail: Option<usize>,
-    device: Option<String>,
-) {
-    let o = crate::device::devtools::LogOpts {
-        level,
-        tag,
-        domain,
-        bundle,
-        keyword,
-        crash,
-        follow,
-        tail,
-    };
-    if let Err(e) = crate::device::devtools::log(&o, device.as_deref()) {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(1);
-    }
-}
-
-/// Fault records: list what the device keeps, print or copy the newest one.
-pub(crate) fn faultlog(
-    bundle: Option<&str>,
-    name: Option<&str>,
-    list: bool,
-    out: Option<&str>,
-    device: Option<&str>,
-) {
-    if let Err(e) =
-        crate::device::devtools::faultlog(bundle, name, list, out.map(std::path::Path::new), device)
-    {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(1);
-    }
-}
-
 /// run an emulator action, propagating failure (the OFFICIAL CLI exits 0
 /// even when it prints "Device create fail." — swallowing that made every
 /// emulator failure look like success to scripts and CI)
@@ -263,8 +183,10 @@ pub(crate) fn start(target: String, device: Option<String>) {
 ///
 /// The typed run reports how the command ended; `--json` answers with the result envelope. The
 /// ruling separates three facts: `ok` is hvolt's verdict, `error.stage` says whether hvolt's
-/// mechanism or the device failed, and `data.remote_exit` keeps the remote's true status.
-pub(crate) fn shell(argv: Vec<String>, json: bool, device: Option<String>) {
+/// mechanism or the device failed, and `data.remote_exit` keeps the remote's true status. The
+/// terminal `Error` goes back through `dispatch`, so the CLI boundary renders the ✗ and the
+/// exit status from the same verdict the envelope carries.
+pub(crate) fn shell(argv: Vec<String>, json: bool, device: Option<String>) -> Result<(), Error> {
     let started = std::time::Instant::now();
     match device_shell(&argv, device.as_deref()) {
         Ok(run) => {
@@ -273,17 +195,13 @@ pub(crate) fn shell(argv: Vec<String>, json: bool, device: Option<String>) {
                 print_envelope(&envelope);
             } else {
                 print_raw(&run.output);
-                // The abnormal ends must not read as success to a human either; a remote
-                // non-zero exit needs no extra line — the remote output is the answer.
-                if !matches!(run.end, crate::device::shell::ShellEnd::Exited(_)) {
-                    eprintln!("✗ {}", envelope.error().expect("failed"));
-                }
             }
-            if envelope.exit_code() != 0 {
-                crate::support::cli_exit(envelope.exit_code());
+            match envelope.error() {
+                Some(error) => Err(error.clone()),
+                None => Ok(()),
             }
         }
-        Err(error) => fail_with(error, "device.shell", &started, json),
+        Err(error) => Err(fail_with(error, "device.shell", &started, json)),
     }
 }
 
@@ -381,7 +299,7 @@ pub(crate) fn log_command(
     out: Option<String>,
     json: bool,
     device: Option<String>,
-) {
+) -> Result<(), Error> {
     let started = std::time::Instant::now();
     let filter = match crate::device::log::LogFilter::from_cli(
         level.as_deref(),
@@ -394,18 +312,20 @@ pub(crate) fn log_command(
         tail,
     ) {
         Ok(filter) => filter,
-        Err(text) => fail_with(
-            Error::new(code("CLI.USAGE"), text),
-            "device.log",
-            &started,
-            json,
-        ),
+        Err(text) => {
+            return Err(fail_with(
+                Error::new(code("CLI.USAGE"), text),
+                "device.log",
+                &started,
+                json,
+            ))
+        }
     };
     if follow {
         // A follower has no end state and therefore no envelope to close: refuse --json rather
         // than print an envelope that never completes.
         if json {
-            fail_with(
+            return Err(fail_with(
                 Error::new(
                     code("CLI.USAGE"),
                     "device log --follow streams until interrupted; --json is not supported (use --out to capture the raw stream)",
@@ -413,21 +333,20 @@ pub(crate) fn log_command(
                 "device.log",
                 &started,
                 json,
-            );
+            ));
         }
-        follow_log(&filter, out.as_deref(), device.as_deref());
-        return;
+        return follow_log(&filter, out.as_deref(), device.as_deref());
     }
     match device_log(&filter, device.as_deref()) {
         Ok(run) => {
             if let Some(path) = &out {
                 if let Err(error) = std::fs::write(path, &run.raw) {
-                    fail_with(
+                    return Err(fail_with(
                         Error::new(code("IO"), format!("write {path}: {error}")),
                         "device.log",
                         &started,
                         json,
-                    );
+                    ));
                 }
             }
             let envelope = Envelope::new("device.log")
@@ -447,18 +366,19 @@ pub(crate) fn log_command(
                     );
                 }
             }
+            Ok(())
         }
         Err(crate::device::log::LogError::Truncated { message, run }) => {
             // The bytes that did arrive are still the answer; the error says why they stopped.
-            fail_with_data(
+            Err(fail_with_data(
                 Error::new(code("DEVICE.LOG.TRUNCATED"), message),
                 "device.log",
                 &started,
                 json,
                 Some(log_data(&filter, &run)),
-            );
+            ))
         }
-        Err(error) => fail_with(log_error(error), "device.log", &started, json),
+        Err(error) => Err(fail_with(log_error(error), "device.log", &started, json)),
     }
 }
 
@@ -472,25 +392,33 @@ fn device_log(
 }
 
 /// Follow the stream: raw lines on stdout, line-buffered; the raw stream goes to `--out` too.
-fn follow_log(filter: &crate::device::log::LogFilter, out: Option<&str>, device: Option<&str>) {
+fn follow_log(
+    filter: &crate::device::log::LogFilter,
+    out: Option<&str>,
+    device: Option<&str>,
+) -> Result<(), Error> {
     let started = std::time::Instant::now();
     let addr = match crate::device::devtools::target_addr_for(device) {
         Ok(addr) => addr,
-        Err(text) => fail_with(
-            Error::new(code("DEVICE.NOT_CONFIGURED"), text),
-            "device.log",
-            &started,
-            false,
-        ),
+        Err(text) => {
+            return Err(fail_with(
+                Error::new(code("DEVICE.NOT_CONFIGURED"), text),
+                "device.log",
+                &started,
+                false,
+            ))
+        }
     };
     let identity = match crate::device::devtools::host_identity() {
         Ok(identity) => identity,
-        Err(text) => fail_with(
-            Error::new(code("DEVICE.TRANSPORT"), format!("device key: {text}")),
-            "device.log",
-            &started,
-            false,
-        ),
+        Err(text) => {
+            return Err(fail_with(
+                Error::new(code("DEVICE.TRANSPORT"), format!("device key: {text}")),
+                "device.log",
+                &started,
+                false,
+            ))
+        }
     };
     let mut sink = out.and_then(|path| std::fs::File::create(path).ok());
     let stop = std::sync::atomic::AtomicBool::new(false);
@@ -509,8 +437,8 @@ fn follow_log(filter: &crate::device::log::LogFilter, out: Option<&str>, device:
         },
     );
     match result {
-        Ok(()) => crate::support::cli_exit(0),
-        Err(error) => fail_with(log_error(error), "device.log", &started, false),
+        Ok(()) => Ok(()),
+        Err(error) => Err(fail_with(log_error(error), "device.log", &started, false)),
     }
 }
 
@@ -576,7 +504,7 @@ pub(crate) fn fault_list(
     limit: Option<usize>,
     json: bool,
     device: Option<String>,
-) {
+) -> Result<(), Error> {
     let started = std::time::Instant::now();
     let filter = crate::device::fault::FaultFilter {
         process,
@@ -585,6 +513,12 @@ pub(crate) fn fault_list(
         limit,
     };
     match device_fault_list(&filter, device.as_deref()) {
+        Ok((_backend, records)) if records.is_empty() => Err(fail_with(
+            Error::new(code("DEVICE.NOT_FOUND"), "no fault record on the device"),
+            "device.fault",
+            &started,
+            json,
+        )),
         Ok((backend, records)) => {
             let truncated = limit.is_some_and(|limit| records.len() == limit);
             let envelope = Envelope::new("device.fault")
@@ -607,17 +541,30 @@ pub(crate) fn fault_list(
                     );
                 }
             }
+            Ok(())
         }
-        Err(error) => fail_with(fault_error(error), "device.fault", &started, json),
+        Err(error) => Err(fail_with(
+            fault_error(error),
+            "device.fault",
+            &started,
+            json,
+        )),
     }
 }
 
 /// `hvolt device fault show <latest|id|name>`: print one record's body.
-pub(crate) fn fault_show(target: String, json: bool, device: Option<String>) {
+pub(crate) fn fault_show(target: String, json: bool, device: Option<String>) -> Result<(), Error> {
     let started = std::time::Instant::now();
     let target = match crate::device::fault::FaultTarget::parse(&target) {
         Ok(target) => target,
-        Err(error) => fail_with(fault_error(error), "device.fault", &started, json),
+        Err(error) => {
+            return Err(fail_with(
+                fault_error(error),
+                "device.fault",
+                &started,
+                json,
+            ))
+        }
     };
     match device_fault_show(&target, device.as_deref()) {
         Ok((backend, record, body)) => {
@@ -629,17 +576,35 @@ pub(crate) fn fault_show(target: String, json: bool, device: Option<String>) {
             } else {
                 print!("{body}");
             }
+            Ok(())
         }
-        Err(error) => fail_with(fault_error(error), "device.fault", &started, json),
+        Err(error) => Err(fail_with(
+            fault_error(error),
+            "device.fault",
+            &started,
+            json,
+        )),
     }
 }
 
 /// `hvolt device fault export <latest|id|name> -o PATH`: copy the record, atomically.
-pub(crate) fn fault_export(target: String, out: String, json: bool, device: Option<String>) {
+pub(crate) fn fault_export(
+    target: String,
+    out: String,
+    json: bool,
+    device: Option<String>,
+) -> Result<(), Error> {
     let started = std::time::Instant::now();
     let target = match crate::device::fault::FaultTarget::parse(&target) {
         Ok(target) => target,
-        Err(error) => fail_with(fault_error(error), "device.fault", &started, json),
+        Err(error) => {
+            return Err(fail_with(
+                fault_error(error),
+                "device.fault",
+                &started,
+                json,
+            ))
+        }
     };
     match device_fault_export(&target, &out, device.as_deref()) {
         Ok((backend, report)) => {
@@ -662,8 +627,14 @@ pub(crate) fn fault_export(target: String, out: String, json: bool, device: Opti
                     report.sha256
                 );
             }
+            Ok(())
         }
-        Err(error) => fail_with(fault_error(error), "device.fault", &started, json),
+        Err(error) => Err(fail_with(
+            fault_error(error),
+            "device.fault",
+            &started,
+            json,
+        )),
     }
 }
 
@@ -834,12 +805,13 @@ pub(crate) fn file_push(
     local: String,
     remote: String,
     bundle: Option<String>,
+    newer: bool,
     json: bool,
     device: Option<String>,
-) {
+) -> Result<(), Error> {
     let started = std::time::Instant::now();
-    match device_file_push(&local, &remote, bundle.as_deref(), device.as_deref()) {
-        Ok((addr, report)) => {
+    match device_file_push(&local, &remote, bundle.as_deref(), newer, device.as_deref()) {
+        Ok((addr, PushOutcome::File(report))) => {
             let envelope = Envelope::new("device.file.push")
                 .with_duration_ms(elapsed_ms(&started))
                 .with_data(push_data(&local, &remote, bundle.as_deref(), &report));
@@ -848,42 +820,92 @@ pub(crate) fn file_push(
             } else {
                 println!("✓ sent {local} → {addr}:{remote}");
             }
+            Ok(())
         }
-        Err(error) => fail_with(error, "device.file.push", &started, json),
+        Ok((addr, PushOutcome::Dir(report))) => {
+            let mut envelope = Envelope::new("device.file.push")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(dir_data(&local, &remote, bundle.as_deref(), &report));
+            if report.failed > 0 {
+                envelope = envelope.fail(Error::new(
+                    code("DEVICE.FILE.PARTIAL"),
+                    format!(
+                        "{} of {} files failed; the manifest lists each one",
+                        report.failed,
+                        report.files.len()
+                    ),
+                ));
+            }
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!("✓ {local} → {addr}:{remote}");
+                println!("  {}", crate::device::file_dir::summarize(&report));
+                for file in report.files.iter().filter(|file| file.status == "failed") {
+                    eprintln!(
+                        "  ✗ {}: {}",
+                        file.relative,
+                        file.reason.as_deref().unwrap_or("failed")
+                    );
+                }
+            }
+            if !envelope.ok() {
+                return Err(envelope.error().expect("partial").clone());
+            }
+            Ok(())
+        }
+        Err(error) => Err(fail_with(error, "device.file.push", &started, json)),
     }
+}
+
+enum PushOutcome {
+    File(crate::device::file::TransferReport),
+    Dir(crate::device::file_dir::DirReport),
 }
 
 fn device_file_push(
     local: &str,
     remote: &str,
     bundle: Option<&str>,
+    newer: bool,
     device: Option<&str>,
-) -> Result<(String, crate::device::file::TransferReport), Error> {
-    if !std::path::Path::new(local).exists() {
-        return Err(Error::new(
-            code("IO"),
-            format!("local file not found: {local}"),
-        ));
-    }
+) -> Result<(String, PushOutcome), Error> {
+    let path = std::path::Path::new(local);
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| Error::new(code("IO"), format!("stat {local}: {error}")))?;
     let (addr, mut conn) = open_session(device, FILE_PUSH_IDLE)?;
     let options = crate::device::file::PushOptions { bundle };
-    let mut progress = |_sent: u64, _total: u64| {};
-    let report = crate::device::file::push(
-        &mut conn,
-        std::path::Path::new(local),
-        remote,
-        &options,
-        &mut progress,
-    )
-    .map_err(file_error)?;
-    Ok((addr, report))
+    if metadata.is_dir() {
+        let report = crate::device::file_dir::push_dir(
+            &mut conn,
+            path,
+            remote,
+            &options,
+            newer,
+            FILE_PUSH_IDLE,
+            |_relative, _sent, _total| {},
+        )
+        .map_err(file_error)?;
+        Ok((addr, PushOutcome::Dir(report)))
+    } else {
+        let mut progress = |_sent: u64, _total: u64| {};
+        let report = crate::device::file::push(&mut conn, path, remote, &options, &mut progress)
+            .map_err(file_error)?;
+        Ok((addr, PushOutcome::File(report)))
+    }
 }
 
-/// `hvolt device file pull <REMOTE> <LOCAL>`: stream a device file down, atomically.
-pub(crate) fn file_pull(remote: String, local: String, json: bool, device: Option<String>) {
+/// `hvolt device file pull <REMOTE> <LOCAL>`: stream a device file or tree down, atomically.
+pub(crate) fn file_pull(
+    remote: String,
+    local: String,
+    newer: bool,
+    json: bool,
+    device: Option<String>,
+) -> Result<(), Error> {
     let started = std::time::Instant::now();
-    match device_file_pull(&remote, &local, device.as_deref()) {
-        Ok((addr, report)) => {
+    match device_file_pull(&remote, &local, newer, device.as_deref()) {
+        Ok((addr, PushOutcome::File(report))) => {
             let envelope = Envelope::new("device.file.pull")
                 .with_duration_ms(elapsed_ms(&started))
                 .with_data(pull_data(&remote, &local, &report));
@@ -892,26 +914,111 @@ pub(crate) fn file_pull(remote: String, local: String, json: bool, device: Optio
             } else {
                 println!("✓ recv {addr}:{remote} → {local} ({} bytes)", report.bytes);
             }
+            Ok(())
         }
-        Err(error) => fail_with(error, "device.file.pull", &started, json),
+        Ok((addr, PushOutcome::Dir(report))) => {
+            let mut envelope = Envelope::new("device.file.pull")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(dir_data(&local, &remote, None, &report));
+            if report.failed > 0 {
+                envelope = envelope.fail(Error::new(
+                    code("DEVICE.FILE.PARTIAL"),
+                    format!(
+                        "{} of {} files failed; the manifest lists each one",
+                        report.failed,
+                        report.files.len()
+                    ),
+                ));
+            }
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!("✓ recv {addr}:{remote} → {local}");
+                println!("  {}", crate::device::file_dir::summarize(&report));
+                for file in report.files.iter().filter(|file| file.status == "failed") {
+                    eprintln!(
+                        "  ✗ {}: {}",
+                        file.relative,
+                        file.reason.as_deref().unwrap_or("failed")
+                    );
+                }
+            }
+            if !envelope.ok() {
+                return Err(envelope.error().expect("partial").clone());
+            }
+            Ok(())
+        }
+        Err(error) => Err(fail_with(error, "device.file.pull", &started, json)),
     }
 }
 
 fn device_file_pull(
     remote: &str,
     local: &str,
+    newer: bool,
     device: Option<&str>,
-) -> Result<(String, crate::device::file::TransferReport), Error> {
+) -> Result<(String, PushOutcome), Error> {
     let (addr, mut conn) = open_session(device, FILE_PULL_IDLE)?;
-    let mut progress = |_sent: u64, _total: u64| {};
-    let report = crate::device::file::pull(
-        &mut conn,
-        remote,
-        std::path::Path::new(local),
-        &mut progress,
-    )
-    .map_err(file_error)?;
-    Ok((addr, report))
+    let is_dir = crate::device::file_dir::remote_is_dir(&mut conn, remote, FILE_PULL_IDLE)
+        .map_err(file_error)?;
+    if is_dir {
+        let report = crate::device::file_dir::pull_dir(
+            &mut conn,
+            remote,
+            std::path::Path::new(local),
+            newer,
+            FILE_PULL_IDLE,
+            |_relative, _sent, _total| {},
+        )
+        .map_err(file_error)?;
+        Ok((addr, PushOutcome::Dir(report)))
+    } else {
+        let mut progress = |_sent: u64, _total: u64| {};
+        let report = crate::device::file::pull(
+            &mut conn,
+            remote,
+            std::path::Path::new(local),
+            &mut progress,
+        )
+        .map_err(file_error)?;
+        Ok((addr, PushOutcome::File(report)))
+    }
+}
+
+/// The payload a directory transfer answers with: per-file facts first, counters as a summary.
+fn dir_data(
+    local: &str,
+    remote: &str,
+    bundle: Option<&str>,
+    report: &crate::device::file_dir::DirReport,
+) -> serde_json::Value {
+    let files: Vec<serde_json::Value> = report
+        .files
+        .iter()
+        .map(|file| {
+            serde_json::json!({
+                "path": file.relative,
+                "status": file.status,
+                "bytes": file.bytes,
+                "sha256": file.sha256,
+                "reason": file.reason,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "kind": "directory",
+        "local": local,
+        "remote": remote,
+        "bundle": bundle,
+        "bytes": report.bytes,
+        "sha256": serde_json::Value::Null,
+        "device_message": serde_json::Value::Null,
+        "files": files,
+        "dirs": report.dirs,
+        "transferred": report.transferred,
+        "skipped": report.skipped,
+        "failed": report.failed,
+    })
 }
 
 pub(crate) fn push_data(
@@ -921,6 +1028,7 @@ pub(crate) fn push_data(
     report: &crate::device::file::TransferReport,
 ) -> serde_json::Value {
     serde_json::json!({
+        "kind": "file",
         "local": local,
         "remote": remote,
         "bytes": report.bytes,
@@ -936,6 +1044,7 @@ pub(crate) fn pull_data(
     report: &crate::device::file::TransferReport,
 ) -> serde_json::Value {
     serde_json::json!({
+        "kind": "file",
         "remote": remote,
         "local": local,
         "bytes": report.bytes,
@@ -990,9 +1099,10 @@ fn print_envelope(envelope: &Envelope) {
     );
 }
 
-/// Print a failure the way the command answers: the envelope under `--json`, the ✗ line
-/// otherwise; the exit status is the one the error's code maps to.
-fn fail_with(error: Error, command: &str, started: &std::time::Instant, json: bool) -> ! {
+/// Print a failure the way the command answers — the envelope under `--json` — and hand the
+/// terminal error back: the CLI boundary renders the ✗ line and the exit status from the same
+/// verdict, and the embedder receives it inside the envelope.
+fn fail_with(error: Error, command: &str, started: &std::time::Instant, json: bool) -> Error {
     fail_with_data(error, command, started, json, None)
 }
 
@@ -1004,7 +1114,7 @@ fn fail_with_data(
     started: &std::time::Instant,
     json: bool,
     data: Option<serde_json::Value>,
-) -> ! {
+) -> Error {
     let mut envelope = Envelope::new(command).with_duration_ms(elapsed_ms(started));
     if let Some(data) = data {
         envelope = envelope.with_data(data);
@@ -1012,10 +1122,8 @@ fn fail_with_data(
     let envelope = envelope.fail(error);
     if json {
         print_envelope(&envelope);
-    } else {
-        eprintln!("✗ {}", envelope.error().expect("failed"));
     }
-    crate::support::cli_exit(envelope.exit_code())
+    envelope.error().expect("failed").clone()
 }
 
 fn elapsed_ms(started: &std::time::Instant) -> u64 {
@@ -1099,5 +1207,66 @@ mod envelope_tests {
         assert_eq!(broken.exit_code(), 6);
         assert_eq!(value(&broken)["error"]["code"], "DEVICE.TRANSPORT");
         assert_eq!(value(&broken)["data"]["end"], "transport_broken");
+    }
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::{fault_error, log_error};
+    use crate::device::fault::FaultError;
+    use crate::device::log::LogError;
+
+    /// The retired top-level paths map onto the same registry the leaves answer with, so a
+    /// script that migrates from `hvolt log` to `hvolt device log` sees one code vocabulary.
+    #[test]
+    fn a_log_error_keeps_its_registry_family() {
+        assert_eq!(
+            log_error(LogError::Usage("bad level".into()))
+                .diagnostic()
+                .code()
+                .as_str(),
+            "CLI.USAGE"
+        );
+        assert_eq!(
+            log_error(LogError::Transport("eof".into()))
+                .diagnostic()
+                .code()
+                .exit()
+                .as_i32(),
+            6
+        );
+        assert_eq!(
+            log_error(LogError::Remote("hilog exited 9".into()))
+                .diagnostic()
+                .code()
+                .as_str(),
+            "DEVICE.REMOTE"
+        );
+    }
+
+    #[test]
+    fn a_fault_error_keeps_its_registry_family() {
+        assert_eq!(
+            fault_error(FaultError::Permission("uid refused".into()))
+                .diagnostic()
+                .code()
+                .as_str(),
+            "DEVICE.PERMISSION"
+        );
+        assert_eq!(
+            fault_error(FaultError::Expired("rotated away".into()))
+                .diagnostic()
+                .code()
+                .as_str(),
+            "DEVICE.FAULT.EXPIRED"
+        );
+        assert_eq!(
+            fault_error(FaultError::Io("read".into()))
+                .diagnostic()
+                .code()
+                .exit()
+                .as_i32(),
+            4
+        );
     }
 }

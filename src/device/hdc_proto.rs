@@ -500,41 +500,19 @@ fn host_name() -> String {
     crate::support::platform::hostname().unwrap_or_else(|| "localhost".to_string())
 }
 
-/// What a completed handshake reports back.
-#[derive(Debug)]
-pub struct AuthReport {
-    pub hostname: String,
-    pub device_name: String,
-    pub auth_status: String,
-    pub device_message: String,
-}
-
-/// Build the report from the reply that carries the daemon's final TLV map.
-fn report_from_reply(reply: &SessionHandShake, hostname: &str) -> AuthReport {
-    let fields = parse_tlv(&reply.buf);
-    AuthReport {
-        hostname: hostname.to_string(),
-        device_name: fields.get("devname").cloned().unwrap_or_default(),
-        auth_status: fields.get("daemonauthstatus").cloned().unwrap_or_default(),
-        device_message: fields.get("emgmsg").cloned().unwrap_or_default(),
-    }
-}
-
 /// What the device's first reply (to the opening capability frame) permits.
 ///
-/// `Ok(Some(report))` means the device already considers the session authenticated
-/// (`AUTH_OK`), so there is no token to sign and the handshake is complete.
-/// `Ok(None)` means the usual public-key/signature exchange must run.
-fn opening_reply_outcome(
-    reply: &SessionHandShake,
-    hostname: &str,
-) -> Result<Option<AuthReport>, String> {
+/// `Ok(true)` means the device already considers the session authenticated (`AUTH_OK`), so
+/// there is no token to sign and the handshake is complete. `Ok(false)` means the usual
+/// public-key/signature exchange must run. (The TLV report the old `exec` displayed was the
+/// only reader of these fields; it retired with the command.)
+fn opening_reply_outcome(reply: &SessionHandShake) -> Result<bool, String> {
     match reply.auth_type {
         // 3 = AUTH_PUBLICKEY: the device does not know our key yet and wants it.
-        AUTH_PUBLICKEY => Ok(None),
+        AUTH_PUBLICKEY => Ok(false),
         // 4 = AUTH_OK: the device needs no authentication (the HarmonyOS emulator
         // answers the opening frame this way). The session is usable as-is.
-        AUTH_OK => Ok(Some(report_from_reply(reply, hostname))),
+        AUTH_OK => Ok(true),
         // 0 = AUTH_NONE / 2 = AUTH_SIGNATURE: states this client cannot complete
         // from the opening reply. Keep the raw value so the failure is diagnosable.
         auth_type @ (AUTH_NONE | AUTH_SIGNATURE) => Err(format!(
@@ -546,17 +524,6 @@ fn opening_reply_outcome(
             reply.buf
         )),
     }
-}
-
-/// Run the three-step handshake: advertise capabilities, offer the public key, sign the token.
-pub fn authenticate(
-    addr: &str,
-    version: &str,
-    identity: &HostIdentity,
-    timeout: Duration,
-) -> Result<AuthReport, String> {
-    let mut conn = HdcConn::connect_device(addr, timeout)?;
-    handshake(&mut conn, addr, version, identity)
 }
 
 /// Open an authenticated connection to `addr` for one command session (connect + handshake).
@@ -785,7 +752,7 @@ fn handshake(
     addr: &str,
     version: &str,
     identity: &HostIdentity,
-) -> Result<AuthReport, String> {
+) -> Result<(), String> {
     // A fresh id every connection: the daemon keeps per-session auth state, and reusing an id
     // that already authenticated makes it answer `... is already, ... refused!`.
     let session_id: u32 = rand::random::<u32>() & 0x7fff_ffff;
@@ -808,8 +775,8 @@ fn handshake(
     // the legacy RSA_ENCRYPT scheme, and our SHA-512 signature fails
     // (`HandDaemonAuthSignature auth failed`).
     let mut reply = exchange(conn, &step(opening_buf(version), AUTH_NONE))?;
-    if let Some(report) = opening_reply_outcome(&reply, &hostname)? {
-        return Ok(report);
+    if opening_reply_outcome(&reply)? {
+        return Ok(());
     }
 
     // Step 2: the public key. The daemon answers with a 20-byte challenge token.
@@ -821,7 +788,7 @@ fn handshake(
     // skips the challenge: the daemon log shows `RsaSignVerify: sign verify success`
     // followed by `auth success`, so treating that as a failure drops a working session.
     if reply.auth_type == AUTH_OK {
-        return Ok(report_from_reply(&reply, &hostname));
+        return Ok(());
     }
     if reply.auth_type != AUTH_SIGNATURE {
         return Err(format!(
@@ -847,7 +814,7 @@ fn handshake(
         ));
     }
 
-    Ok(report_from_reply(&reply, &hostname))
+    Ok(())
 }
 
 fn exchange(conn: &mut HdcConn, message: &SessionHandShake) -> Result<SessionHandShake, String> {
@@ -873,35 +840,6 @@ fn exchange(conn: &mut HdcConn, message: &SessionHandShake) -> Result<SessionHan
         }
     }
     Err("no handshake reply (only lead-in frames)".to_string())
-}
-
-/// Decode the TLV pairs the daemon puts in `buf`.
-fn parse_tlv(buf: &str) -> std::collections::HashMap<String, String> {
-    let bytes = buf.as_bytes();
-    let mut out = std::collections::HashMap::new();
-    let mut pos = 0usize;
-    while pos + TLV_TAG_LEN + TLV_VAL_LEN <= bytes.len() {
-        let tag = String::from_utf8_lossy(&bytes[pos..pos + TLV_TAG_LEN])
-            .trim()
-            .to_string();
-        pos += TLV_TAG_LEN;
-        let len_text = String::from_utf8_lossy(&bytes[pos..pos + TLV_VAL_LEN])
-            .trim()
-            .to_string();
-        pos += TLV_VAL_LEN;
-        let Ok(len) = len_text.parse::<usize>() else {
-            break;
-        };
-        if pos + len > bytes.len() {
-            break;
-        }
-        out.insert(
-            tag,
-            String::from_utf8_lossy(&bytes[pos..pos + len]).to_string(),
-        );
-        pos += len;
-    }
-    out
 }
 
 // ── transport ────────────────────────────────────────────────────────────────────────────────
@@ -1246,26 +1184,21 @@ mod handshake_tests {
         )
         .expect("device reply decodes");
 
-        let report = opening_reply_outcome(&reply, "myhost")
-            .expect("AUTH_OK must not be an error")
-            .expect("AUTH_OK means the session is already authorized");
-        assert_eq!(report.hostname, "myhost");
-        assert_eq!(report.device_name, "localhost");
-        assert_eq!(report.auth_status, "7 SUCCESS");
-        assert_eq!(report.device_message, "0");
+        assert!(opening_reply_outcome(&reply).expect("AUTH_OK must not be an error"));
 
         // The normal device (needing the key exchange) must still get the challenge path.
         let mut normal = reply.clone();
         normal.auth_type = AUTH_PUBLICKEY;
-        assert!(opening_reply_outcome(&normal, "myhost")
-            .expect("AUTH_PUBLICKEY is not an error")
-            .is_none());
+        assert!(
+            !opening_reply_outcome(&normal).expect("AUTH_PUBLICKEY is not an error"),
+            "AUTH_PUBLICKEY must run the exchange"
+        );
 
         // The fix must not become "anything but AUTH_PUBLICKEY is accepted": 2 stays
         // an error that names the value it actually saw.
         let mut wrong = reply.clone();
         wrong.auth_type = AUTH_SIGNATURE;
-        let err = opening_reply_outcome(&wrong, "myhost").unwrap_err();
+        let err = opening_reply_outcome(&wrong).unwrap_err();
         assert!(err.contains("auth_type=2"), "{err}");
     }
 

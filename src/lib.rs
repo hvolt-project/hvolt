@@ -30,5 +30,11 @@ pub fn main_entry() {
     support::platform::install_pipe_quiet_exit();
 
     let args = support::cli::parse();
-    cli::dispatch(args.command);
+    if let Err(error) = cli::dispatch(args.command) {
+        // The terminal render for the families that answer with the contract's `Error`: the
+        // embedder receives the same verdict inside the envelope, so the process status and
+        // the JSON can never disagree.
+        eprintln!("✗ {error}");
+        support::cli_exit(error.exit_code());
+    }
 }

@@ -336,26 +336,6 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         res_table: Option<std::path::PathBuf>,
     },
-    /// Execute a shell command, copy a file, or install a package on a device (experimental)
-    ///
-    /// Speaks the device protocol directly through hvolt's own transport (`src/device/usb.rs`),
-    /// with no external tool: `ADDR` is `<host>:<port>` over TCP or a USB serial number;
-    /// `--shell` runs one command, `--put` copies a file, `--install` installs a package; with
-    /// no flag the device's auth state is reported. Hidden until the protocol work is complete.
-    #[command(hide = true)]
-    Exec {
-        /// `<host>:<port>` of the device daemon, e.g. 192.168.1.3:8710
-        addr: String,
-        /// Run one shell command over the authenticated connection and print its output
-        #[arg(long, value_name = "COMMAND")]
-        shell: Option<String>,
-        /// Copy a local file to the device: `--put <local> <remote>`
-        #[arg(long, num_args = 2, value_names = ["LOCAL", "REMOTE"])]
-        put: Option<Vec<String>>,
-        /// Install a package on the device
-        #[arg(long, value_name = "HAP")]
-        install: Option<std::path::PathBuf>,
-    },
     /// Push and launch the current package; with [app.signing] it builds and signs first
     Run {
         /// Device address (e.g. 192.168.1.100:38565 or serial number)
@@ -407,11 +387,6 @@ pub enum Command {
         #[arg(long)]
         sdk: Option<String>,
     },
-    /// HAP introspection straight from the package
-    Hap {
-        #[command(subcommand)]
-        sub: HapCommand,
-    },
     /// Clean build artifacts
     Clean,
     /// Device screenshot (jpeg — the device capture format)
@@ -440,63 +415,12 @@ pub enum Command {
         #[command(subcommand)]
         action: UiAction,
     },
-    /// Stream or dump device hilog with filters
-    Log {
-        /// Log level filter: D|I|W|E|F (comma list)
-        #[arg(long)]
-        level: Option<String>,
-        /// Filter by bundle name (matches the process column)
-        #[arg(long)]
-        bundle: Option<String>,
-        /// hilog tag filter, comma-separated (max 10)
-        #[arg(short = 'T', long)]
-        tag: Option<String>,
-        /// hilog domain filter, comma-separated (max 5)
-        #[arg(short = 'D', long)]
-        domain: Option<String>,
-        /// Keyword filter (repeatable; all must match)
-        #[arg(short = 'k', long)]
-        keyword: Vec<String>,
-        /// Crash logs only (FAULT domain at error level)
-        #[arg(long)]
-        crash: bool,
-        /// Follow the log stream instead of one-shot dump
-        #[arg(short = 'f', long)]
-        follow: bool,
-        /// Last N lines from the device's own buffer (default 200, max 2000: one shell task
-        /// is capped near 300 KB, so the window is requested on the device rather than drained)
-        #[arg(long)]
-        tail: Option<usize>,
-        /// Target device (default: configured target)
-        #[arg(value_name = "ADDR")]
-        device_pos: Option<String>,
-        /// Target device (same as positional)
-        #[arg(short = 'd', long = "device", value_name = "ADDR")]
-        device: Option<String>,
-    },
     /// Inspect the package cache registry dependencies are installed into
     Deps {
         #[command(subcommand)]
         action: DepsCommand,
     },
 
-    /// Fault logs: the crash records HiviewDFX keeps on the device (jscrash / cppcrash)
-    FaultLog {
-        /// Only records whose file name contains this (typically a bundle name)
-        bundle: Option<String>,
-        /// Fetch this exact record instead of the newest one
-        #[arg(short, long)]
-        name: Option<String>,
-        /// List the records instead of printing the newest one
-        #[arg(short, long)]
-        list: bool,
-        /// Write the record here instead of printing it
-        #[arg(short, long)]
-        out: Option<String>,
-        /// Target device (default: configured target)
-        #[arg(short = 'd', long)]
-        device: Option<String>,
-    },
     /// Uninstall an app from the device
     Uninstall {
         /// Bundle name (default: from hvolt.toml)
@@ -773,16 +697,6 @@ pub enum DevAction {
     List,
     /// Connect to a device via TCP
     Connect { addr: String },
-    /// Register a cross-machine install target (device attached to another host)
-    Remote {
-        /// Device host, e.g. user@192.168.1.5 or user@host:2201
-        host: String,
-        /// Device serial on that host
-        serial: String,
-        /// Absolute path of hdc on the device host (legacy cross-machine path)
-        #[arg(long)]
-        hdc: Option<String>,
-    },
     /// Run one command on the device (argument boundaries preserved)
     Shell {
         /// Command and its arguments; each element stays one argument
@@ -884,6 +798,9 @@ pub enum DeviceFileAction {
         /// Write into this bundle's sandbox (same as `hdc file send -b`)
         #[arg(short = 'b', long)]
         bundle: Option<String>,
+        /// Only send entries the device does not already have (size and mtime)
+        #[arg(long)]
+        newer: bool,
         /// Answer with the result envelope instead of the summary line
         #[arg(long)]
         json: bool,
@@ -891,12 +808,15 @@ pub enum DeviceFileAction {
         #[arg(short = 'd', long)]
         device: Option<String>,
     },
-    /// Copy a file from the device (a failed transfer never replaces the destination)
+    /// Copy a file or directory tree from the device (a failed transfer never replaces the destination)
     Pull {
-        /// path on the device
+        /// path on the device (a directory is walked and pulled file by file)
         remote: String,
         /// path on this machine
         local: String,
+        /// Only receive entries the local tree does not already have (size and mtime)
+        #[arg(long)]
+        newer: bool,
         /// Answer with the result envelope instead of the summary line
         #[arg(long)]
         json: bool,
@@ -954,15 +874,6 @@ pub enum DeviceFaultAction {
         /// Target device (default: configured target)
         #[arg(short = 'd', long)]
         device: Option<String>,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum HapCommand {
-    /// bundle/version/abilities/permissions read from the package itself
-    Info {
-        /// path to .hap (default: newest output/*-signed.hap)
-        path: Option<std::path::PathBuf>,
     },
 }
 

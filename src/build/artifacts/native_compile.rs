@@ -466,8 +466,10 @@ pub(crate) fn build_direct(
         })?;
         run(&profile.clangxx, &argv, module_dir, "link", &so)?;
 
-        // A prebuilt `.so` is a runtime dependency too; place it next to the target so the
-        // package walker picks it up. `.a` files stay link-only.
+        // A prebuilt `.so` is a runtime dependency too: copy it next to the target and
+        // return it as a built lib, otherwise `copy_built` only ships the target `.so` and
+        // the package loses the library it links against. `.a` files stay link-only.
+        let mut prebuilt_sos = Vec::new();
         for file in &prebuilt {
             if file.extension().is_some_and(|ext| ext == "so") {
                 let dest = abi_dir.join(file.file_name().unwrap());
@@ -475,6 +477,11 @@ pub(crate) fn build_direct(
                     std::fs::copy(file, &dest)
                         .map_err(|e| format!("copy {}: {e}", file.display()))?;
                 }
+                // The reference strips every `.so` it packages, prebuilt ones included.
+                if options.strip_or_default() {
+                    strip_one(sdk_root, &dest)?;
+                }
+                prebuilt_sos.push(dest);
             }
         }
 
@@ -499,6 +506,12 @@ pub(crate) fn build_direct(
             abi: profile.abi.as_str().to_string(),
             path: final_path,
         });
+        for path in prebuilt_sos {
+            built.push(BuiltLib {
+                abi: profile.abi.as_str().to_string(),
+                path,
+            });
+        }
     }
     Ok(built)
 }
@@ -908,5 +921,73 @@ mod tests {
         for abi in ["arm64-v8a", "armeabi-v7a", "x86_64"] {
             assert_eq!(Abi::parse(abi).unwrap().as_str(), abi);
         }
+    }
+
+    fn flags_profile() -> SdkNativeProfile {
+        SdkNativeProfile {
+            abi: Abi::Arm64V8a,
+            sysroot: PathBuf::new(),
+            clang: PathBuf::new(),
+            clangxx: PathBuf::new(),
+            llvm_strip: PathBuf::new(),
+            common_cflags: &["-D__MUSL__"],
+            debug_cflags: &["-O0", "-g"],
+            release_cflags: &["-O2", "-DNDEBUG"],
+            common_ldflags: &["-Wl,--no-undefined"],
+            hms_include: None,
+        }
+    }
+
+    #[test]
+    fn release_flags_replace_debug_flags_and_user_flags_stay_last() {
+        let profile = flags_profile();
+        let argv = compile_argv(CompileSpec {
+            profile: &profile,
+            source: Path::new("a.cpp"),
+            object: Path::new("a.o"),
+            includes: &[],
+            user_flags: &["-O3".to_string()],
+            defines: &[],
+            cxx_std: Some("c++17"),
+            target: "x",
+            build_type: "Release",
+        });
+        assert!(argv.iter().any(|f| f == "-O2"), "{argv:?}");
+        assert!(argv.iter().any(|f| f == "-DNDEBUG"), "{argv:?}");
+        assert!(!argv.iter().any(|f| f == "-O0"), "{argv:?}");
+        let release = argv.iter().position(|f| f == "-O2").unwrap();
+        let user = argv.iter().position(|f| f == "-O3").unwrap();
+        assert!(user > release, "user flags must be last: {argv:?}");
+    }
+
+    #[test]
+    fn link_argv_carries_lib_dirs_prebuilt_and_stl() {
+        let profile = flags_profile();
+        let argv = link_argv(LinkSpec {
+            profile: &profile,
+            target: "x",
+            out: Path::new("libx.so"),
+            objects: &[PathBuf::from("a.o")],
+            lib_dirs: &[PathBuf::from("prebuilt")],
+            prebuilt: &[PathBuf::from("prebuilt/libshared.so")],
+            libs: &["helper".to_string()],
+            stl: "none",
+            module_dir: Path::new("."),
+        })
+        .unwrap();
+        assert!(argv.iter().any(|f| f == "-Lprebuilt"), "{argv:?}");
+        assert!(
+            argv.iter().any(|f| f == "prebuilt/libshared.so"),
+            "{argv:?}"
+        );
+        assert!(argv.iter().any(|f| f == "-lhelper"), "{argv:?}");
+        assert!(argv.iter().any(|f| f == "-nostdlib++"), "{argv:?}");
+        assert!(argv.iter().any(|f| f == "-lm"), "{argv:?}");
+        let lib = argv.iter().position(|f| f == "-lhelper").unwrap();
+        let stl = argv.iter().position(|f| f == "-nostdlib++").unwrap();
+        assert!(
+            stl > lib,
+            "stl flags must follow the project libs: {argv:?}"
+        );
     }
 }

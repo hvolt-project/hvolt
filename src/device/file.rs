@@ -24,10 +24,9 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use super::hdc_proto::{
-    new_channel_id, put_str, put_uint, HdcConn, PayloadProtect, ProtoReader, ProtoValue, RecvError,
-    CMD_FILE_BEGIN, CMD_FILE_CHECK, CMD_FILE_DATA, CMD_FILE_FINISH, CMD_FILE_INIT,
-    CMD_KERNEL_CHANNEL_CLOSE, CMD_KERNEL_ECHO, CMD_KERNEL_WAKEUP_SLAVETASK, FILE_CHUNK,
-    FILE_PACKAGE_HEAD, V_CODE,
+    new_channel_id, put_str, put_uint, HdcConn, PayloadProtect, RecvError, CMD_FILE_BEGIN,
+    CMD_FILE_CHECK, CMD_FILE_DATA, CMD_FILE_FINISH, CMD_FILE_INIT, CMD_KERNEL_CHANNEL_CLOSE,
+    CMD_KERNEL_ECHO, CMD_KERNEL_WAKEUP_SLAVETASK, FILE_CHUNK, FILE_PACKAGE_HEAD, V_CODE,
 };
 
 /// Silence allowed while waiting for the device to open the transfer.
@@ -124,6 +123,11 @@ fn frame(channel: u32, command: u16) -> PayloadProtect {
 
 /// A device path travels inside the daemon's command line and its `TransferConfig`, so it must
 /// be non-empty and free of NUL and of the double quote that splits that command line.
+/// The path rule the directory walker shares with the single-file transfer.
+pub(crate) fn validate_remote_path(remote: &str) -> Result<(), FileError> {
+    validate_remote(remote)
+}
+
 fn validate_remote(remote: &str) -> Result<(), FileError> {
     if remote.is_empty() {
         return Err(FileError::InvalidArgument("empty device path".to_string()));
@@ -294,11 +298,40 @@ fn await_check(conn: &mut HdcConn, channel: u32) -> Result<u64, FileError> {
     }
 }
 
+/// Read one protobuf varint, `None` when the slice ends first (zero padding is not an error).
+fn header_varint(buf: &[u8], mut pos: usize) -> Option<(u64, usize)> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = *buf.get(pos)?;
+        pos += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some((value, pos));
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+}
+
 fn parse_config_size(payload: &[u8]) -> Result<u64, FileError> {
-    let mut reader = ProtoReader::new(payload);
+    let mut pos = 0;
     let mut size = None;
-    while let Some((field, value)) = reader.next_field().map_err(FileError::Protocol)? {
-        if let (1, ProtoValue::Uint(value)) = (field, value) {
+    while pos < payload.len() {
+        let Some((key, next)) = header_varint(payload, pos) else {
+            break;
+        };
+        let (field, wire) = (key >> 3, key & 7);
+        if wire != 0 || field == 0 {
+            break;
+        }
+        let Some((value, next)) = header_varint(payload, next) else {
+            break;
+        };
+        pos = next;
+        if field == 1 {
             size = Some(value);
             break;
         }
@@ -306,7 +339,6 @@ fn parse_config_size(payload: &[u8]) -> Result<u64, FileError> {
     size.ok_or_else(|| FileError::Protocol("transfer config carries no file size".to_string()))
 }
 
-/// Read up to `buf.len()` bytes, tolerating short reads.
 fn read_chunk(file: &mut File, buf: &mut [u8]) -> Result<usize, FileError> {
     let mut filled = 0usize;
     while filled < buf.len() {
@@ -484,17 +516,31 @@ fn parse_data(payload: &[u8]) -> Result<(u64, &[u8]), FileError> {
             payload.len()
         )));
     }
-    let mut reader = ProtoReader::new(&payload[..FILE_PACKAGE_HEAD]);
+    let header = &payload[..FILE_PACKAGE_HEAD];
     let mut index = 0u64;
     let mut compress = 0u8;
     let mut compress_size = 0u32;
     let mut uncompress_size = 0u32;
-    while let Some((field, value)) = reader.next_field().map_err(FileError::Protocol)? {
-        match (field, value) {
-            (1, ProtoValue::Uint(value)) => index = value,
-            (2, ProtoValue::Uint(value)) => compress = value as u8,
-            (3, ProtoValue::Uint(value)) => compress_size = value as u32,
-            (4, ProtoValue::Uint(value)) => uncompress_size = value as u32,
+    let mut pos = 0;
+    // The 64-byte header is zero-padded: a zero pad byte is key 0, so the walk stops at the pad
+    // instead of running off the end of the buffer (large files reach a pad boundary mid-varint).
+    while pos < header.len() {
+        let Some((key, next)) = header_varint(header, pos) else {
+            break;
+        };
+        let (field, wire) = (key >> 3, key & 7);
+        if wire != 0 || field == 0 || field > 4 {
+            break;
+        }
+        let Some((value, next)) = header_varint(header, next) else {
+            break;
+        };
+        pos = next;
+        match field {
+            1 => index = value,
+            2 => compress = value as u8,
+            3 => compress_size = value as u32,
+            4 => uncompress_size = value as u32,
             _ => {}
         }
     }

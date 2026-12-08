@@ -380,6 +380,15 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     let mut libs_by_out: std::collections::BTreeMap<std::path::PathBuf, Vec<std::path::PathBuf>> =
         std::collections::BTreeMap::new();
     libs_by_out.insert(primary_out.clone(), produced.clone());
+    // Standalone native deps all land in the primary package; remember whether any of them
+    // needs the shared C++ runtime before deciding to inject `libc++_shared.so`.
+    let standalone_shared_stl = native.iter().any(|(_, cfg)| {
+        cfg.native
+            .as_ref()
+            .map(|o| o.uses_shared_stl())
+            .unwrap_or(true)
+    });
+
     // 2) native libs, per package: a package carries only the `.so` files its own module ships,
     //    so a project without native code produces no `libs/` at all
     //    (`.scratch/multi-module/truth/entry/contents.txt` has none, while hvolt 26.0.0-9
@@ -426,8 +435,10 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
         // not: the plain ArkTS project's `entry-default-unsigned.hap` carries no `.so`. The legacy
         // chain injected the C++ runtime unconditionally and the hello-world baseline recorded
         // it; that baseline belongs to the old behaviour, not to the reference.
+        let package_had_built = !built.is_empty();
+        let package_had_prebuilt = !prebuilt.is_empty();
         let has_native =
-            !built.is_empty() || !prebuilt.is_empty() || (index == 0 && !produced.is_empty());
+            package_had_built || package_had_prebuilt || (index == 0 && !produced.is_empty());
         let mut files = libs_by_out.remove(&package.out_dir).unwrap_or_default();
         files.extend(built);
         files.extend(prebuilt);
@@ -437,7 +448,23 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
         let already_carries_runtime = files
             .iter()
             .any(|f| f.file_name().is_some_and(|n| n == "libc++_shared.so"));
-        if has_native && !already_carries_runtime {
+        // A `stl = "c++_static"` or `"none"` module must not pull `libc++_shared.so` into
+        // the package. The legacy/CMake path has no `[native]` declaration and keeps the
+        // historical shared default.
+        let inline_shared_stl = package.native.as_ref().map(|o| o.uses_shared_stl());
+        let standalone_contributes = index == 0 && !produced.is_empty();
+        let needs_shared_stl = match inline_shared_stl {
+            Some(shared) => shared || (standalone_contributes && standalone_shared_stl),
+            // No `[native]` on this package: a legacy inline CMake target or a prebuilt
+            // tree keeps the shared default, while a standalone `stl = "none"` module
+            // does not. A mix needs the runtime for the legacy/prebuilt part.
+            None => {
+                package_had_built
+                    || package_had_prebuilt
+                    || (standalone_contributes && standalone_shared_stl)
+            }
+        };
+        if has_native && needs_shared_stl && !already_carries_runtime {
             if let Some(runtime) = crate::build::artifacts::native_compile::cxx_runtime(&sdk_root) {
                 let abi_dir = libs_dir.join("arm64-v8a");
                 std::fs::create_dir_all(&abi_dir)
@@ -667,6 +694,18 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     // cleared first.
     let _ = std::fs::remove_dir_all(&ts_root);
     std::fs::create_dir_all(&ts_root).map_err(|e| format!("mkdir {}: {}", ts_root.display(), e))?;
+    // Clean the staging tree on every exit path (success or `?`), not only on the next run:
+    // an empty `hvolt-ets-<pid>` left under the process temp dir accumulates. `HVOLT_KEEP_TS`
+    // keeps the old debugging behaviour.
+    struct TempEtsRoot(std::path::PathBuf);
+    impl Drop for TempEtsRoot {
+        fn drop(&mut self) {
+            if std::env::var_os("HVOLT_KEEP_TS").is_none() {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+    let _temp_ets_root = TempEtsRoot(ts_root.clone());
     // One abc per package, at each package's own `ets/modules.abc`.
     let mut abc_paths: Vec<std::path::PathBuf> = Vec::new();
     for package in &planned {
@@ -1439,7 +1478,7 @@ pub fn find_signed_packages(
     Ok(packages)
 }
 
-/// The newest signed HAP, for callers that inspect one package (`hvolt hap info`, localSign
+/// The newest signed HAP, for callers that inspect one package (localSign
 /// verification) and never install a bundle.
 pub fn find_signed_hap(project_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let mut packages = find_signed_packages(project_dir)?;

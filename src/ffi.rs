@@ -95,6 +95,7 @@ pub unsafe extern "C" fn hvolt_run(argv_json: *const c_char, cwd: *const c_char)
                     format!("bad argv json: {error}"),
                     crate::ffi::report::take(),
                     started.elapsed(),
+                    None,
                 );
                 return leak(text);
             }
@@ -107,7 +108,7 @@ pub unsafe extern "C" fn hvolt_run(argv_json: *const c_char, cwd: *const c_char)
         Some(CStr::from_ptr(cwd).to_string_lossy().to_string())
     };
 
-    let (code, output) = run_captured(&argv, cwd.as_deref());
+    let (code, terminal, output) = run_captured(&argv, cwd.as_deref());
     crate::ffi::trace(&format!("ffi:captured code={code} bytes={}", output.len()));
     let json = finish(
         &argv,
@@ -115,6 +116,7 @@ pub unsafe extern "C" fn hvolt_run(argv_json: *const c_char, cwd: *const c_char)
         output,
         crate::ffi::report::take(),
         started.elapsed(),
+        terminal,
     );
     crate::ffi::trace(&format!("ffi:json bytes={}", json.len()));
     leak(json)
@@ -160,8 +162,9 @@ fn finish(
     output: String,
     report: crate::ffi::report::Report,
     elapsed: std::time::Duration,
+    terminal: Option<Error>,
 ) -> String {
-    let mut envelope = Envelope::new(command_of(argv)).with_duration_ms(elapsed_ms(elapsed));
+    let mut envelope = Envelope::new(command_id(argv)).with_duration_ms(elapsed_ms(elapsed));
     for stage in report.stages {
         envelope = envelope.with_stage(stage);
     }
@@ -172,7 +175,10 @@ fn finish(
     for artifact in report.artifacts {
         envelope = envelope.with_artifact(artifact);
     }
-    if let Some(error) = boundary_error(code) {
+    // A device leaf hands its terminal verdict straight through `dispatch`; the boundary
+    // statuses (clap rejection, panic) stay classified here. The two never mix, so the code
+    // the process would exit with and the envelope's `exit_code` are the same fact.
+    if let Some(error) = terminal.or_else(|| boundary_error(code)) {
         envelope = envelope.fail(error);
     }
     result_json(&RunResult {
@@ -197,14 +203,24 @@ fn attach_build_diagnostics(mut envelope: Envelope) -> Envelope {
     envelope
 }
 
-/// The command a call names, as the identifier the result object carries.
+/// The registered command a call names, as the dotted id the result object carries.
 ///
-/// The FFI surface receives a raw argv, not a parsed command: mapping
-/// `["device","shell","ls"]` to `device.shell` needs the registry's leaf table and belongs to
-/// the registry wiring batch. Until then the identifier is the first element, which is the
-/// domain or root command the caller asked for.
-fn command_of(argv: &[String]) -> &str {
-    argv.first().map(String::as_str).unwrap_or_default()
+/// The boundary receives a raw argv, not a parsed command, and the arguments after the command
+/// belong to it (`device shell -d ADDR ls -l /`). The id is therefore the longest leading run of
+/// arguments whose dotted join is a registered path: `device.file.push` wins over any shorter
+/// candidate, a flag can never extend a match past the command it belongs to, and a positional
+/// that happens to continue a path is what makes the longer id the right answer.
+///
+/// A command the registry does not know falls back to its first argument — the value the envelope
+/// carried before the mapping existed — and an empty argv names nothing.
+fn command_id(argv: &[String]) -> String {
+    for take in (1..=argv.len()).rev() {
+        let candidate = argv[..take].join(".");
+        if crate::support::registry::spec(&candidate).is_some() {
+            return candidate;
+        }
+    }
+    argv.first().cloned().unwrap_or_default()
 }
 
 /// The terminal failure a non-zero boundary status means.
@@ -322,40 +338,46 @@ fn install_panic_trace() {
     });
 }
 
-fn run_captured(argv: &[String], cwd: Option<&str>) -> (i32, String) {
+fn run_captured(argv: &[String], cwd: Option<&str>) -> (i32, Option<Error>, String) {
     let saved_cwd = std::env::current_dir().ok();
     if let Some(dir) = cwd {
         if let Err(e) = std::env::set_current_dir(dir) {
-            return (-1, format!("chdir {dir}: {e}"));
+            return (-1, None, format!("chdir {dir}: {e}"));
         }
     }
 
     let redir = crate::ffi::redirect::Capture::start();
     // A panic in a command must not abort the host app: it unwinds to here and
-    // becomes an ordinary failure result (the `ohos` profile builds with unwind).
-    let code =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch(argv))).unwrap_or(-1);
+    // becomes an ordinary boundary failure (the `ohos` profile builds with unwind), which
+    // `boundary_error` classifies as `HVOLT.INTERNAL` exactly as before.
+    let (code, terminal) =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch(argv)))
+            .unwrap_or((-1, None));
     let output = redir.map(|c| c.finish()).unwrap_or_default();
 
     if let Some(dir) = saved_cwd {
         let _ = std::env::set_current_dir(dir);
     }
-    (code, output)
+    (code, terminal, output)
 }
 
-fn dispatch(argv: &[String]) -> i32 {
+/// Parse the argv, run the command and report both the boundary status and the command's own
+/// terminal error, so a device leaf's verdict reaches the envelope instead of ending the
+/// process behind the embedder's back.
+fn dispatch(argv: &[String]) -> (i32, Option<Error>) {
     use clap::Parser;
     let mut full = vec!["hvolt".to_string()];
     full.extend(argv.iter().cloned());
     match crate::support::cli::Args::try_parse_from(full) {
-        Ok(args) => {
-            crate::cli::dispatch(args.command);
-            0
-        }
+        Ok(args) => match crate::cli::dispatch(args.command) {
+            Ok(()) => (0, None),
+            Err(error) => (error.exit_code(), Some(error)),
+        },
         Err(e) => {
             // clap prints help/usage to stdout on --help and to stderr on error.
             print!("{e}");
-            e.exit_code()
+            let code = e.exit_code();
+            (code, boundary_error(code))
         }
     }
 }
@@ -418,7 +440,7 @@ mod tests {
         assert_eq!(value["code"], 0);
         assert_eq!(value["ok"], true);
         assert_eq!(value["exit_code"], 0);
-        assert_eq!(value["command"], "skill");
+        assert_eq!(value["command"], "skill.list");
         assert!(value["duration_ms"].is_u64());
         assert_eq!(value["data"], serde_json::Value::Null);
         assert!(value["output"].is_string());
@@ -479,6 +501,7 @@ mod tests {
             String::new(),
             crate::ffi::report::Report::default(),
             std::time::Duration::ZERO,
+            None,
         );
         let value: serde_json::Value = serde_json::from_str(&text).expect("json");
         let findings = value["diagnostics"].as_array().expect("array");
@@ -486,6 +509,66 @@ mod tests {
         assert_eq!(findings[0]["code"], "BUILD.CONFIG.MISSING");
         assert_eq!(findings[0]["stage"], "resolve");
         assert_eq!(findings[0]["severity"], "error");
+    }
+
+    #[test]
+    fn the_command_id_is_the_registered_path_the_argv_names() {
+        assert_eq!(
+            super::command_id(
+                &[
+                    "device",
+                    "file",
+                    "push",
+                    "out/x.hap",
+                    "/data/local/tmp/x.hap"
+                ]
+                .map(String::from)
+            ),
+            "device.file.push"
+        );
+        assert_eq!(
+            super::command_id(
+                &["device", "shell", "-d", "192.0.2.1:8710", "ls", "-l"].map(String::from)
+            ),
+            "device.shell"
+        );
+        assert_eq!(
+            super::command_id(&["skill", "show", "hvolt-skill"].map(String::from)),
+            "skill.show"
+        );
+        assert_eq!(
+            super::command_id(&["build", "--product", "phone"].map(String::from)),
+            "build"
+        );
+    }
+
+    #[test]
+    fn an_unregistered_command_keeps_its_first_argument() {
+        assert_eq!(
+            super::command_id(&["definitely-not-a-subcommand"].map(String::from)),
+            "definitely-not-a-subcommand"
+        );
+        assert_eq!(super::command_id(&[]), "");
+    }
+
+    #[test]
+    fn a_recorded_artifact_reaches_the_envelope() {
+        crate::ffi::report::reset();
+        crate::ffi::report::artifact("build/default/entry-default-signed.hap", 48213);
+        let text = super::finish(
+            &[],
+            0,
+            String::new(),
+            crate::ffi::report::take(),
+            std::time::Duration::ZERO,
+            None,
+        );
+        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(
+            value["artifacts"],
+            serde_json::json!([{"path": "build/default/entry-default-signed.hap", "bytes": 48213}])
+        );
+        assert_eq!(value["ok"], true);
     }
 
     #[test]
@@ -506,6 +589,16 @@ mod tests {
             crate::build::diagnostics::result_diagnostics().is_empty(),
             "the run clears the build record at its entry"
         );
+    }
+
+    #[test]
+    fn a_run_does_not_inherit_the_previous_artifacts() {
+        let _serial = serial();
+
+        crate::ffi::report::reset();
+        crate::ffi::report::artifact("build/from-an-earlier-run.hap", 1);
+        let value = run("[\"--version\"]");
+        assert_eq!(value["artifacts"], serde_json::json!([]));
     }
 
     #[test]
@@ -656,5 +749,32 @@ mod tests {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    /// A device leaf hands its terminal verdict through `dispatch`, so the status the process
+    /// would exit with and the envelope's `exit_code`/`error` are one fact, never two.
+    #[test]
+    fn a_terminal_error_becomes_the_envelope_failure() {
+        let error = crate::support::result::Error::new(
+            crate::support::result::Code::new("DEVICE.NOT_CONFIGURED").expect("registered family"),
+            "no device configured",
+        );
+        let text = super::finish(
+            &["device".to_string(), "shell".to_string()],
+            error.exit_code(),
+            String::new(),
+            crate::ffi::report::Report::default(),
+            std::time::Duration::ZERO,
+            Some(error),
+        );
+        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["code"], 3);
+        assert_eq!(value["exit_code"], 3);
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["error"]["code"], "DEVICE.NOT_CONFIGURED");
+        assert_eq!(value["error"]["stage"], "resolve");
     }
 }

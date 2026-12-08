@@ -71,7 +71,6 @@ pub fn start(params_json: &str) -> Result<u64, String> {
         domain: clean(&params.domain),
         bundle: params.bundle.clone(),
         keyword: params.keywords.clone(),
-        follow: true,
         crash: false,
         tail: None,
     };

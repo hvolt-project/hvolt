@@ -78,6 +78,11 @@ pub fn diagnostic(diagnostic: Diagnostic) {
 }
 
 /// Record one file the command wrote.
+///
+/// This is the entry the pack batch calls, once per produced package, with the path as it should
+/// appear in the result and the size of the file after its final write. `finish` attaches every
+/// recorded artifact to the envelope, on success and on failure alike, so a command that produced
+/// two of three packages still reports the two.
 pub fn artifact(path: &str, bytes: u64) {
     with(|report| report.artifacts.push(Artifact::new(path, bytes)))
 }

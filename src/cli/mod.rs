@@ -24,10 +24,28 @@ pub(crate) mod sign;
 
 use crate::support::cli::Command;
 use crate::support::cli::DepsCommand;
+use crate::support::result::Error;
 
-/// Hand one parsed subcommand to its family module; each handler owns its exit codes.
-pub(crate) fn dispatch(command: Command) {
+/// Hand one parsed subcommand to its family module.
+///
+/// The device leaves answer with the contract's `Error`, so the CLI face and the embedder
+/// agree on the terminal status from one verdict; every other family keeps its own exit path
+/// (the remaining `cli_exit` callsites retire with their own batches).
+pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
     match command {
+        Command::Device { action } => device::device_dispatch(action),
+        other => {
+            legacy(other);
+            Ok(())
+        }
+    }
+}
+
+/// The families that still own their exit codes.
+fn legacy(command: Command) {
+    match command {
+        // Handled in `dispatch`: the device leaves answer with the contract's `Error`.
+        Command::Device { .. } => {}
         Command::Deps { action } => match action {
             DepsCommand::List => deps::list(),
             DepsCommand::Verify => deps::verify(),
@@ -135,18 +153,11 @@ pub(crate) fn dispatch(command: Command) {
             page,
             res_table,
         } => build::compile_ets(input, out, bundle, module, page, res_table),
-        Command::Exec {
-            addr,
-            shell,
-            put,
-            install,
-        } => device::exec(addr, shell, put, install),
         Command::Run {
             device,
             device_flag,
         } => deploy::run(device, device_flag),
         Command::Emulator { action } => device::emulator(action),
-        Command::Device { action } => device::device(action),
         Command::Screenshot {
             out,
             device,
@@ -154,41 +165,6 @@ pub(crate) fn dispatch(command: Command) {
         } => device::screenshot(out, device.or(device_pos)),
         Command::Start { target, device } => device::start(target, device),
         Command::Ui { action } => device::ui(action),
-        Command::Log {
-            level,
-            bundle,
-            tag,
-            domain,
-            keyword,
-            crash,
-            follow,
-            tail,
-            device,
-            device_pos,
-        } => device::log(
-            level,
-            bundle,
-            tag,
-            domain,
-            keyword,
-            crash,
-            follow,
-            tail,
-            device.or(device_pos),
-        ),
-        Command::FaultLog {
-            bundle,
-            name,
-            list,
-            out,
-            device,
-        } => device::faultlog(
-            bundle.as_deref(),
-            name.as_deref(),
-            list,
-            out.as_deref(),
-            device.as_deref(),
-        ),
         Command::Uninstall { bundle, device } => deploy::uninstall(bundle, device),
         Command::Doctor { product } => project::doctor(product),
         Command::ExportReport { ts_root } => project::export_report(ts_root),
@@ -199,7 +175,6 @@ pub(crate) fn dispatch(command: Command) {
             size_limit,
         } => project::check(package, size_limit),
         Command::Lsp { stdio, sdk } => project::lsp(stdio, sdk),
-        Command::Hap { sub } => deploy::hap(sub),
         Command::Clean => project::clean(),
         Command::Sdk { action } => sdk::sdk(action),
         Command::Agc { action } => agc::agc(action),

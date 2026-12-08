@@ -207,6 +207,12 @@ pub const CODES: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        prefix: "DEVICE.FILE.PARTIAL",
+        stage: Stage::Remote,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    CodeSpec {
         prefix: "DEVICE.FILE",
         stage: Stage::Transport,
         exit: Exit::Transport,

@@ -98,33 +98,12 @@ pub struct LogOpts {
     pub domain: Option<String>, // hilog -D, comma list up to 5
     pub bundle: Option<String>, // client-side column match, + device pid filter when running
     pub keyword: Vec<String>,   // first goes to hilog -e regex, rest ANDed client-side
-    pub follow: bool,
     pub crash: bool,
     pub tail: Option<usize>,
 }
 
 /// The command a follower should run: hilog without `-x` keeps printing instead of
 /// dumping and exiting, which is what makes a real stream possible at all.
-/// The legacy `hvolt log` surface: one dump of the kept lines, or a polling follower.
-pub fn log(o: &LogOpts, device: Option<&str>) -> Result<(), String> {
-    if o.follow {
-        let mut seen: std::collections::HashSet<String> = Default::default();
-        loop {
-            let kept = log_lines(o, device)?;
-            for l in kept {
-                if seen.insert(l.clone()) {
-                    println!("{}", l);
-                }
-            }
-            std::thread::sleep(Duration::from_secs(2));
-        }
-    }
-    for l in log_lines(o, device)? {
-        println!("{}", l);
-    }
-    Ok(())
-}
-
 pub fn stream_command(o: &LogOpts, device: Option<&str>) -> Result<String, String> {
     let pid = match o.bundle.as_deref() {
         Some(bundle) => Some(resolve_pid(bundle, device)?),
@@ -133,18 +112,6 @@ pub fn stream_command(o: &LogOpts, device: Option<&str>) -> Result<String, Strin
     let filter = filter_of(o);
     let argv = crate::device::log::hilog_follow_argv(&filter, pid.and_then(|pid| pid.parse().ok()));
     crate::device::shell::quote_argv(&argv).map_err(|e| e.to_string())
-}
-
-/// One dump of the matching lines, newest last. The embedder's streaming reader calls
-/// this on a timer, so the filtering and the tail limit live in `device::log` rather than
-/// in the printing path.
-pub fn log_lines(o: &LogOpts, device: Option<&str>) -> Result<Vec<String>, String> {
-    let filter = filter_of(o);
-    let addr = target_addr_for(device)?;
-    let mut conn = open_conn(&addr, crate::device::log::LOG_IDLE)?;
-    let run = crate::device::log::run(&mut conn, &filter, crate::device::log::LOG_IDLE)
-        .map_err(|e| e.to_string())?;
-    Ok(run.entries.into_iter().map(|entry| entry.raw).collect())
 }
 
 /// The typed filter behind the legacy options object.
@@ -192,20 +159,6 @@ pub(crate) fn resolve_pid(bundle: &str, device: Option<&str>) -> Result<String, 
 
 // ─── file transfer ─────────────────────────────────────────────────
 
-/// Push one local file to `remote` on an explicit address.
-pub(crate) fn push_at(
-    addr: &str,
-    local: &Path,
-    remote: &str,
-    bundle: Option<&str>,
-    idle: Duration,
-) -> Result<TransferReport, String> {
-    let mut conn = open_conn(addr, idle)?;
-    let options = file::PushOptions { bundle };
-    let mut progress = |_sent: u64, _total: u64| {};
-    file::push(&mut conn, local, remote, &options, &mut progress).map_err(String::from)
-}
-
 /// Pull one device file into `local` from an explicit address.
 pub(crate) fn pull_at(
     addr: &str,
@@ -216,69 +169,6 @@ pub(crate) fn pull_at(
     let mut conn = open_conn(addr, idle)?;
     let mut progress = |_sent: u64, _total: u64| {};
     file::pull(&mut conn, remote, local, &mut progress).map_err(String::from)
-}
-
-// ─── fault logs ────────────────────────────────────────────────────
-
-/// HiviewDFX keeps crash records here; the shell user is not allowed to read the directory
-/// on retail builds, while the daemon behind file_recv is. So the names come from the
-/// uploader that announces every record in hilog, and the bytes come from the file channel.
-pub fn faultlog(
-    bundle: Option<&str>,
-    name: Option<&str>,
-    list: bool,
-    out: Option<&Path>,
-    device: Option<&str>,
-) -> Result<(), String> {
-    use crate::device::fault::{self, FaultFilter, FaultTarget, FAULT_IDLE};
-    let addr = target_addr_for(device)?;
-    let mut conn = open_conn(&addr, FAULT_IDLE)?;
-    let backend = fault::probe(&mut conn, FAULT_IDLE).map_err(|e| e.to_string())?;
-    let filter = FaultFilter {
-        process: bundle.map(String::from),
-        ..FaultFilter::default()
-    };
-    if list {
-        let records =
-            fault::list(&mut conn, backend, &filter, FAULT_IDLE).map_err(|e| e.to_string())?;
-        if records.is_empty() {
-            return Err("no fault record on the device".to_string());
-        }
-        for record in &records {
-            println!(
-                "{}",
-                record
-                    .record_id
-                    .as_deref()
-                    .or(record.name.as_deref())
-                    .unwrap_or("-")
-            );
-        }
-        return Ok(());
-    }
-    let target = match name {
-        Some(name) => FaultTarget::parse(name).map_err(|e| e.to_string())?,
-        None => FaultTarget::Latest,
-    };
-    match out {
-        Some(path) => {
-            let report = fault::export(&mut conn, backend, &target, &filter, path, FAULT_IDLE)
-                .map_err(|e| e.to_string())?;
-            println!(
-                "✓ {} ({} bytes, {}, sha256 {})",
-                path.display(),
-                report.bytes,
-                report.bytes_from,
-                report.sha256
-            );
-        }
-        None => {
-            let (_record, body) = fault::show(&mut conn, backend, &target, &filter, FAULT_IDLE)
-                .map_err(|e| e.to_string())?;
-            print!("{body}");
-        }
-    }
-    Ok(())
 }
 
 // ─── ui capture (screenshot + layout dump) ─────────────────────────

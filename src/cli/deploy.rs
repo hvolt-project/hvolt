@@ -1,5 +1,4 @@
-// Deploy: push, run, uninstall and HAP introspection after a build.
-use crate::support::cli::HapCommand;
+// Deploy: push, run and uninstall after a build.
 use std::path::PathBuf;
 
 pub(crate) fn push(device: Option<String>, device_flag: Option<String>, hap: Option<PathBuf>) {
@@ -30,30 +29,6 @@ pub(crate) fn uninstall(bundle: Option<String>, device: Option<String>) {
     if let Err(e) = crate::device::devtools::uninstall(&b, device.as_deref()) {
         eprintln!("✗ {}", e);
         crate::support::cli_exit(1);
-    }
-}
-
-pub(crate) fn hap(sub: HapCommand) {
-    match sub {
-        crate::support::cli::HapCommand::Info { path } => {
-            let p = match path {
-                Some(p) => p,
-                None => crate::project::check::find_signed_hap(std::path::Path::new("."))
-                    .unwrap_or_else(|e| {
-                        eprintln!("✗ {}", e);
-                        crate::support::cli_exit(1);
-                    }),
-            };
-            match crate::project::hap::hap_info(&p) {
-                Ok(text) => {
-                    println!("{}", text);
-                }
-                Err(e) => {
-                    eprintln!("✗ {}", e);
-                    crate::support::cli_exit(1);
-                }
-            }
-        }
     }
 }
 
