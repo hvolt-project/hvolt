@@ -697,6 +697,27 @@ pub enum DevAction {
     List,
     /// Connect to a device via TCP
     Connect { addr: String },
+    /// System information: model, OS, ABI, memory, storage - each field with its source
+    Info {
+        /// Answer with the result envelope instead of the human summary
+        #[arg(long)]
+        json: bool,
+        /// Target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
+    },
+    /// List the device process table (read-only; nothing is signalled)
+    Process {
+        /// Keep only rows whose pid or command line contains this (case-insensitive)
+        #[arg(long)]
+        filter: Option<String>,
+        /// Answer with the result envelope instead of the table
+        #[arg(long)]
+        json: bool,
+        /// Target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
+    },
     /// Run one command on the device (argument boundaries preserved)
     Shell {
         /// Command and its arguments; each element stays one argument

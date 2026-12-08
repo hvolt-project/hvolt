@@ -355,6 +355,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "系统信息",
         capabilities: &["DEV-13"],
         target_scope: TargetScope::Device,
+        data: Some("device.info.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "info", "--json"],
+            why: "型号/OS/ABI/内存逐字段带来源；拿不到的字段进 missing 并给原因",
+        }],
         ..UNTESTED
     },
     CommandSpec {
@@ -404,6 +410,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "进程管理",
         capabilities: &["DEV-18", "DEV-28"],
         target_scope: TargetScope::Device,
+        data: Some("device.process.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "process", "--json", "--filter", "render"],
+            why: "只读列出进程表；pid/user/stat/rss/vsz/args 结构化",
+        }],
         ..UNTESTED
     },
     CommandSpec {

@@ -1,4 +1,5 @@
 //! artifacts
+pub(crate) mod app_pack;
 pub(crate) mod assemble_hap;
 pub(crate) mod export_check;
 pub(crate) mod hap_pack;
@@ -14,5 +15,6 @@ pub mod res_ids;
 pub(crate) mod res_index;
 pub(crate) mod res_index_build;
 pub(crate) mod res_index_write;
+pub(crate) mod res_pack;
 pub(crate) mod rpcid_sc;
 pub(crate) mod syscap;

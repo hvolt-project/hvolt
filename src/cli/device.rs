@@ -80,6 +80,12 @@ pub(crate) fn device_dispatch(action: DevAction) -> Result<(), Error> {
             crate::device::registry::connect(&addr);
             Ok(())
         }
+        crate::support::cli::DevAction::Info { json, device } => info(json, device),
+        crate::support::cli::DevAction::Process {
+            filter,
+            json,
+            device,
+        } => process(json, filter, device),
         crate::support::cli::DevAction::Shell { argv, json, device } => shell(argv, json, device),
         crate::support::cli::DevAction::File { action } => match action {
             crate::support::cli::DeviceFileAction::Push {
@@ -280,6 +286,168 @@ pub(crate) fn shell_data(run: &crate::device::shell::ShellRun) -> serde_json::Va
         "output_bytes": run.output.len(),
         "trailing_after_exit": run.trailing_after_exit,
     })
+}
+
+// ─── device.info ───────────────────────────────────────────────────
+
+/// `hvolt device info`: real device fields, each naming the command that answered it.
+pub(crate) fn info(json: bool, device: Option<String>) -> Result<(), Error> {
+    let started = std::time::Instant::now();
+    let (addr, mut conn) = open_session(device.as_deref(), crate::device::info::INFO_IDLE)?;
+    let serial = if addr.contains(':') {
+        None
+    } else {
+        Some(addr.clone())
+    };
+    match crate::device::info::collect(&mut conn, serial.as_deref(), crate::device::info::INFO_IDLE)
+    {
+        Ok(report) => {
+            let envelope = Envelope::new("device.info")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(info_data(&report));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                for field in &report.fields {
+                    println!("{:<22} {}", field.key, field.value);
+                }
+                for missing in &report.missing {
+                    eprintln!("✗ {:<20} {}", missing.key, missing.reason);
+                }
+            }
+            Ok(())
+        }
+        Err(error) => Err(fail_with(info_error(error), "device.info", &started, json)),
+    }
+}
+
+pub(crate) fn info_data(report: &crate::device::info::InfoReport) -> serde_json::Value {
+    let fields: Vec<serde_json::Value> = report
+        .fields
+        .iter()
+        .map(|field| {
+            serde_json::json!({
+                "key": field.key,
+                "value": field.value,
+                "source": field.source,
+            })
+        })
+        .collect();
+    let missing: Vec<serde_json::Value> = report
+        .missing
+        .iter()
+        .map(|entry| serde_json::json!({"key": entry.key, "reason": entry.reason}))
+        .collect();
+    serde_json::json!({
+        "model": report.model,
+        "brand": report.brand,
+        "name": report.name,
+        "os_version": report.os_version,
+        "api_version": report.api_version,
+        "abi": report.abi,
+        "build_type": report.build_type,
+        "kernel": report.kernel,
+        "arch": report.arch,
+        "serial": report.serial,
+        "cores": report.cores,
+        "uptime": report.uptime,
+        "uptime_s": report.uptime_s,
+        "memory_total_kb": report.memory_total_kb,
+        "memory_available_kb": report.memory_available_kb,
+        "storage_total_kb": report.storage_total_kb,
+        "storage_used_kb": report.storage_used_kb,
+        "storage_available_kb": report.storage_available_kb,
+        "fields": fields,
+        "missing": missing,
+        "count": report.fields.len(),
+        "missing_count": report.missing.len(),
+    })
+}
+
+fn info_error(error: crate::device::info::InfoError) -> Error {
+    use crate::device::info::InfoError;
+    let text = match &error {
+        InfoError::Transport(_) => "DEVICE.TRANSPORT",
+        InfoError::Remote(_) => "DEVICE.REMOTE",
+        InfoError::Permission(_) => "DEVICE.PERMISSION",
+    };
+    Error::new(code(text), error.to_string())
+}
+
+// ─── device.process ────────────────────────────────────────────────
+
+/// `hvolt device process`: the device process table, read-only.
+pub(crate) fn process(
+    json: bool,
+    filter: Option<String>,
+    device: Option<String>,
+) -> Result<(), Error> {
+    let started = std::time::Instant::now();
+    let (_, mut conn) = open_session(device.as_deref(), crate::device::process::PROCESS_IDLE)?;
+    match crate::device::process::list(&mut conn, crate::device::process::PROCESS_IDLE) {
+        Ok(mut entries) => {
+            if let Some(filter) = filter.as_deref() {
+                entries = crate::device::process::filter_entries(entries, filter);
+            }
+            let envelope = Envelope::new("device.process")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(process_data(&entries));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!(
+                    "{:<8} {:<10} {:<6} {:>9}  ARGS",
+                    "PID", "USER", "STAT", "RSS(kB)"
+                );
+                for entry in &entries {
+                    println!(
+                        "{:<8} {:<10} {:<6} {:>9}  {}",
+                        entry.pid, entry.user, entry.stat, entry.rss_kb, entry.args
+                    );
+                }
+                eprintln!("{} processes", entries.len());
+            }
+            Ok(())
+        }
+        Err(error) => Err(fail_with(
+            process_error(error),
+            "device.process",
+            &started,
+            json,
+        )),
+    }
+}
+
+pub(crate) fn process_data(entries: &[crate::device::process::ProcessEntry]) -> serde_json::Value {
+    let processes: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "pid": entry.pid,
+                "ppid": entry.ppid,
+                "user": entry.user,
+                "stat": entry.stat,
+                "rss_kb": entry.rss_kb,
+                "vsz_kb": entry.vsz_kb,
+                "args": entry.args,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "count": processes.len(),
+        "processes": processes,
+    })
+}
+
+fn process_error(error: crate::device::process::ProcessError) -> Error {
+    use crate::device::process::ProcessError;
+    let text = match &error {
+        ProcessError::Transport(_) => "DEVICE.TRANSPORT",
+        ProcessError::Remote(_) => "DEVICE.REMOTE",
+        ProcessError::Permission(_) => "DEVICE.PERMISSION",
+        ProcessError::Protocol(_) => "DEVICE.REMOTE",
+    };
+    Error::new(code(text), error.to_string())
 }
 
 // ─── device.log ────────────────────────────────────────────────────

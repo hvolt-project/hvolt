@@ -5,7 +5,9 @@ pub(crate) mod fault;
 pub(crate) mod file;
 pub(crate) mod file_dir;
 pub(crate) mod hdc_proto;
+pub(crate) mod info;
 pub(crate) mod log;
+pub(crate) mod process;
 pub(crate) mod registry;
 pub(crate) mod shell;
 pub(crate) mod stream;
@@ -17,6 +19,8 @@ pub(crate) mod usb;
 mod fake_daemon;
 #[cfg(test)]
 mod file_dir_tests;
+#[cfg(test)]
+mod infoproc_tests;
 #[cfg(test)]
 mod logfault_tests;
 #[cfg(test)]

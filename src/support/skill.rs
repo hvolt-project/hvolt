@@ -383,11 +383,102 @@ mod payload_tests {
                 // Owned by the log/fault batch: it upgrades those rows and adds the
                 // producers; until then its rows are handed off here, not silently skipped.
                 "device.log" | "device.fault" => continue,
+                // The device payloads are built by the producers the CLI adapter calls, so the
+                // test cannot drift from what a real invocation prints.
+                "device.info" => crate::cli::device::info_data(&sample_info()),
+                "device.process" => crate::cli::device::process_data(&sample_processes()),
                 other => panic!("{other}: a supported command without a payload builder"),
             };
             registry_schema::validate(&payload, &registry_schema::render(shape))
                 .unwrap_or_else(|problems| panic!("{}: {problems:?}", row.path));
         }
+    }
+
+    /// A realistic `device info` report: real field names, one field per source group, and no
+    /// missing entries (the missing list is exercised by the info module's own tests).
+    fn sample_info() -> crate::device::info::InfoReport {
+        use crate::device::info::{InfoField, InfoReport};
+        let pairs: &[(&str, &str, &str)] = &[
+            ("model", "PLR-AL00", "param get"),
+            ("brand", "HUAWEI", "param get"),
+            ("name", "HUAWEI Mate 70 Pro", "param get"),
+            (
+                "os_version",
+                "PLR-AL00 7.0.0.111(SP12C00E111R4P3log)",
+                "param get",
+            ),
+            ("api_version", "26", "param get"),
+            ("abi", "arm64-v8a", "param get"),
+            ("build_type", "default", "param get"),
+            ("kernel", "HongMeng Kernel 1.13.0", "uname -r"),
+            ("arch", "aarch64", "uname -m"),
+            ("cores", "8", "nproc"),
+            ("memory_total_kb", "15838256", "/proc/meminfo"),
+            ("memory_available_kb", "6072320", "/proc/meminfo"),
+            ("storage_total_kb", "473143296", "df -k /data"),
+            ("storage_used_kb", "115887480", "df -k /data"),
+            ("storage_available_kb", "357124744", "df -k /data"),
+            (
+                "uptime",
+                "23:22:47 up 5 days,  4:19,  0 users, load average: 12.82",
+                "uptime",
+            ),
+        ];
+        let fields = pairs
+            .iter()
+            .map(|(key, value, source)| InfoField {
+                key: (*key).to_string(),
+                value: (*value).to_string(),
+                source: (*source).to_string(),
+            })
+            .collect();
+        InfoReport {
+            fields,
+            missing: Vec::new(),
+            model: Some("PLR-AL00".into()),
+            brand: Some("HUAWEI".into()),
+            name: Some("HUAWEI Mate 70 Pro".into()),
+            os_version: Some("PLR-AL00 7.0.0.111(SP12C00E111R4P3log)".into()),
+            api_version: Some("26".into()),
+            abi: Some("arm64-v8a".into()),
+            build_type: Some("default".into()),
+            kernel: Some("HongMeng Kernel 1.13.0".into()),
+            arch: Some("aarch64".into()),
+            serial: Some("3DK0124929000096".into()),
+            cores: Some(8),
+            uptime: Some("23:22:47 up 5 days,  4:19,  0 users, load average: 12.82".into()),
+            uptime_s: Some(448_140),
+            memory_total_kb: Some(15_838_256),
+            memory_available_kb: Some(6_072_320),
+            storage_total_kb: Some(473_143_296),
+            storage_used_kb: Some(115_887_480),
+            storage_available_kb: Some(357_124_744),
+        }
+    }
+
+    /// A realistic two-row process table: the init row and a bracketed kernel-managed row.
+    fn sample_processes() -> Vec<crate::device::process::ProcessEntry> {
+        use crate::device::process::ProcessEntry;
+        vec![
+            ProcessEntry {
+                pid: 1,
+                ppid: 0,
+                user: "root".into(),
+                stat: "Ss".into(),
+                rss_kb: 6820,
+                vsz_kb: 2_168_916,
+                args: "init --second-stage 2752954".into(),
+            },
+            ProcessEntry {
+                pid: 2,
+                ppid: 0,
+                user: "root".into(),
+                stat: "SsL".into(),
+                rss_kb: 186_992,
+                vsz_kb: 35_148_960,
+                args: "[sysmgr-main]".into(),
+            },
+        ]
     }
 
     /// A payload with an undeclared key is drift: the rendered schema must reject it.
