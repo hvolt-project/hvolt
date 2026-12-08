@@ -1,3 +1,0 @@
-ERROR 10605008 ets/pages/Index.ets:3:3 Use explicit types instead of "any", "unknown" (arkts-no-any-unknown)
-ERROR 10905328 ets/pages/Index.ets:3:10 The property 'value' must specify a type.
-WARN - -:-:- For details about ArkTS syntax errors, see FAQs

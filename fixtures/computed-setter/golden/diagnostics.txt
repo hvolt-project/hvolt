@@ -1,1 +1,0 @@
-ERROR 10905130 ets/pages/Index.ets:10:3 A property decorated by '@Computed' cannot define a set method.

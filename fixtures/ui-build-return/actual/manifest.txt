@@ -1,5 +1,0 @@
-module.json
-pack.info
-pkgContextInfo.json
-resources.index
-diagnostics.txt

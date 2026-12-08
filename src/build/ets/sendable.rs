@@ -769,18 +769,9 @@ pub(crate) fn inject_concurrent_edits(
 /// The text form of the mask facts: `"use sendable"` / `"use concurrent"` written into the
 /// body that reads them, the way `es2abc` expects.
 ///
-/// The AIM printer writes the prologue from `DirectiveFlags` on the AIM currency
-/// (`build/lower/aim_stage.rs::print_file`), so this is only the path for the moments where no
-/// AIM print happens: `HVOLT_AIM=off` (the overall bypass), the text currency's fallback when
-/// the lowering refuses a file, and the inject-as-oracle test that holds the printer's rebuild
-/// to the old spelling.
+/// The AIM printer writes the prologue from `DirectiveFlags`; this text path remains for
+/// staged/source-map output and for the directive edit tests.
 ///
-/// It is the old `inject_sendable` + `inject_concurrent` pair in the old order, so the oracle
-/// can compare its output against the printer's byte for byte.
-pub(crate) fn apply_directives(source: &str, facts: &SendableFacts) -> String {
-    apply_directives_with_edits(source, facts).0
-}
-
 /// [`apply_directives`] with the edit list of each of its two transforms, in the order they
 /// apply: `[sendable (input = source), concurrent (input = sendable's output)]`. The staging
 /// needs them to map the AIM's lowered offsets onto the staged text (D11-6b's `SpanMap`).

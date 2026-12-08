@@ -67,3 +67,12 @@ __pycache__/
 # Backup copies and stray objects.
 *.bak-*
 *.o
+
+# Local-only verification and development assets (never published).
+/fixtures
+/tests
+/scripts/
+/grammar/
+/tools/
+/examples/
+/.vscode/

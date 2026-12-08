@@ -406,6 +406,7 @@ pub(crate) fn statement_spans(tree: &SyntaxTree) -> Vec<(usize, usize)> {
 /// `export type` clauses, empty exports and empty statements is erased by the
 /// reference compiler, so it leaves no record in the abc. Anything else keeps the
 /// module.
+#[cfg(test)]
 pub(crate) fn has_runtime_code(tree: &SyntaxTree) -> bool {
     for item in tree.body() {
         let erased = match item.kind() {
@@ -432,6 +433,7 @@ pub(crate) fn has_runtime_code(tree: &SyntaxTree) -> bool {
 }
 
 /// An expression statement whose whole expression is one string literal.
+#[cfg(test)]
 fn is_string_statement(item: &Item) -> bool {
     let Some(expression) = item
         .raw_node()
@@ -451,6 +453,7 @@ fn is_string_statement(item: &Item) -> bool {
 }
 
 /// A statement that writes nothing but its terminator (`;`).
+#[cfg(test)]
 fn is_empty_statement(item: &Item) -> bool {
     item.text()
         .chars()

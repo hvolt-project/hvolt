@@ -1,1 +1,0 @@
-ERROR 10905223 ets/pages/Index.ets:6:7 When the component 'Toggle' set 'type' as 'Switch', it can't have any child.

@@ -1,1 +1,0 @@
-ERROR 10905104 ets/pages/Index.ets:4:3 Static methods in custom components cannot be decorated by '@LocalBuilder'.

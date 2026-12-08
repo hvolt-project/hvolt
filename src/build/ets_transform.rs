@@ -1945,20 +1945,6 @@ pub(crate) fn resource_calls(text: &str) -> Option<Vec<ResourceCall>> {
     Some(calls)
 }
 
-/// Whether the module declares anything a running program can observe.
-///
-/// Decided on the tree, not by scanning for `{`/`;`: a body made only of `interface` / `type`
-/// aliases, `import type` lines, `export type` clauses and empty exports is erased by the
-/// reference compiler, so it leaves no record in the abc.  Anything else — a function, a
-/// `const`, a class, a non-type import — keeps the module.
-///
-/// `None` means the text does not parse; the caller must then keep the module rather than
-/// drop a record the runtime will ask for.
-pub(crate) fn has_runtime_code(text: &str) -> Option<bool> {
-    let tree = typed_tree(text)?;
-    Some(crate::syntax::query::assembly::has_runtime_code(&tree))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

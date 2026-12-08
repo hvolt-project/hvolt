@@ -1,2 +1,0 @@
-ERROR 10905324 ets/pages/Index.ets:19:18 The 'regular' property 'value' in the custom component 'PropInV2' cannot be initialized here (forbidden to specify).
-ERROR 10905339 ets/pages/Index.ets:3:4 The '@Prop' decorator can only be used in a 'struct' decorated with '@Component'.

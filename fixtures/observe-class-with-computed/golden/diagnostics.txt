@@ -1,1 +1,0 @@
-ERROR 10905343 ets/pages/Index.ets:5:4 The '@Computed' can decorate only member 'method' within a 'class' decorated with '@ObservedV2'.

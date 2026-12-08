@@ -1254,7 +1254,6 @@ struct Page {
         .expect("the fixture lowers")
         {
             crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => nodes,
-            other => panic!("expected direct AIM, got text: {}", other.text()),
         };
         let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
         lowering

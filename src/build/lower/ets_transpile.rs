@@ -41,7 +41,6 @@ pub struct RouteInfo<'a> {
 }
 
 /// What a transpile hands the assembler: the file as AIM nodes (P6.2's currency) or the printed
-/// text (the pre-P6.2 return value, behind `HVOLT_AIM_CURRENCY=ts`).
 ///
 /// The two variants are the same contract at different points: `Transpiled::text` prints the
 /// nodes with the one printer the output format is defined by, so a difference between the two
@@ -56,9 +55,6 @@ pub enum Transpiled {
         /// hands them to the writer without the opened-coordinate text patch.
         direct: bool,
     },
-    /// The transpiled text: the AIM stage is off, the currency is `ts`, or the file is outside
-    /// the lowering's slice.
-    Text(String),
 }
 
 impl Transpiled {
@@ -72,7 +68,6 @@ impl Transpiled {
             Transpiled::Aim { nodes, source, .. } => {
                 crate::build::lower::aim_stage::print_aim(&source, &nodes)
             }
-            Transpiled::Text(text) => text,
         }
     }
 }
@@ -84,8 +79,6 @@ impl Transpiled {
 pub fn transpile(source: &str, opts: &TranspileOptions) -> Result<Transpiled, String> {
     let (written, facts) = prepare(source)?;
     // The last step of the transpile: hand the TypeScript to AIM. From P6.2 on the currency is
-    // the `AimFile` itself, printed by the assembler; `HVOLT_AIM_CURRENCY=ts` keeps the pre-P6.2
-    // return value (the printed text), the new rollback path. `HVOLT_AIM=off` bypasses the stage.
     // R7C: a component file is constructed straight from its typed tree; the nodes go to the
     // writer with no staged text and no text emitter.
     let detected = crate::build::lower::ui_syntax::route::detect(&written);
@@ -116,7 +109,6 @@ pub fn transpile(source: &str, opts: &TranspileOptions) -> Result<Transpiled, St
             source,
             direct,
         }),
-        crate::build::lower::ets_plain::PlainFile::Text(text) => Ok(Transpiled::Text(text)),
     }
 }
 
@@ -382,10 +374,6 @@ struct TypeArgPage {
         // against the hvigor golden (171/0), which erases types the same way.
         let nodes = match transpile(src, &opts).expect("transpile") {
             Transpiled::Aim { nodes, .. } => nodes,
-            other => panic!(
-                "the component route must be the one taken: {}",
-                other.text()
-            ),
         };
         let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
         lowering

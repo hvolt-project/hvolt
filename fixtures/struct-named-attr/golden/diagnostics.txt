@@ -1,1 +1,0 @@
-ERROR 10905228 ets/pages/Index.ets:2:7 The struct 'fontSize' cannot have the same name as the built-in attribute 'fontSize'.

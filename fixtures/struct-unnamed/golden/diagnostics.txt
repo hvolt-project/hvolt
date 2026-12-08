@@ -1,5 +1,0 @@
-ERROR 10905232 ets/pages/Index.ets:1:1 A struct must have a name.
-ERROR 10905238 ets/pages/Index.ets:1:1 A struct declaration without the 'default' modifier must have a name.
-ERROR 10905337 ets/pages/Index.ets:1:2 The '@Entry' decorator can only be used with 'struct'.
-ERROR 10905337 ets/pages/Index.ets:2:2 The '@Component' decorator can only be used with 'struct'.
-ERROR 10905402 ets/pages/Index.ets:-:- A page configured in 'main_pages.json or build-profile.json5' must have one and only one '@Entry' decorator.

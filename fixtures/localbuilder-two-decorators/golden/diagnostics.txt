@@ -1,1 +1,0 @@
-ERROR 10905125 ets/pages/Index.ets:4:3 The member property or method can not be decorated by multiple decorators.

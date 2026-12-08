@@ -1749,17 +1749,16 @@ pub(crate) fn custom_dialog_builder(
 
 /// The same arrow as AIM: the construction `judgment 4` moved into the pass, so the pass stops
 /// reading [`custom_dialog_builder`]'s text back through the front end
-/// (`aim::pass::assembly::lowered_generated_expression`).
 ///
 /// Every statement and every argument is the node the text arm writes: `new <Cmp>(this, params,
 /// undefined, -1, () => {}, { page, line, col })`, `setController(this.<owner>)`,
 /// `ViewPU.create(jsDialog)`, the `paramsLambda` arrow, and its `paramsGenerator_` assignment.
 /// The owner's comment block is the printer's trivia and has no AIM slot, so it stays with the
 /// text arm — a byte-level difference the gate measures as none (comments are not code).
-#[allow(dead_code)] // ⑦-U 过渡：R7C 接生产前只由等价门禁调用（ROWAN-R7C.md 登记）
 pub(crate) fn custom_dialog_builder_aim(
     component: &str,
     params: aim::Expression,
+    lambda_params: aim::Expression,
     controller: ControllerOwner<'_>,
     page: &str,
     line: usize,
@@ -1817,7 +1816,7 @@ pub(crate) fn custom_dialog_builder_aim(
             return_type_facts: aim::TypeFacts::none(),
             body: aim::ArrowBody::Block(aim_block(vec![aim::Statement::Return(
                 aim::ReturnStatement {
-                    argument: Some(params),
+                    argument: Some(lambda_params),
                     span,
                 },
             )])),
@@ -3767,6 +3766,7 @@ mod dialog_equivalence {
             let text_arm = module_of(expression_of(&text));
             let direct = custom_dialog_builder_aim(
                 component,
+                expression_of(params_text),
                 expression_of(params_text),
                 ControllerOwner {
                     name: "dialogController",

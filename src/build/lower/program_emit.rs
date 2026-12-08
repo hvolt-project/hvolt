@@ -107,20 +107,28 @@ pub(crate) struct StagedFile {
 impl StagedFile {
     /// A staged file whose carriers its staged path decides.
     fn staged(record: impl Into<String>, path: &str, text: impl Into<String>) -> StagedFile {
+        let text = text.into();
         let language = if path.ends_with(".js") || path.contains("generated/r/") {
             3
         } else {
             4
         };
         let source_file = path.split_once('/').map(|(_, rest)| rest).unwrap_or(path);
-        StagedFile {
+        let staged = StagedFile {
             record: record.into(),
-            text: text.into(),
+            text,
             language,
             source_file: String::from(source_file),
             aim: None,
             span_map: None,
-        }
+        };
+        #[cfg(test)]
+        let staged = {
+            let mut with_aim = staged;
+            with_aim.aim = lower_staged_text(&with_aim.text);
+            with_aim
+        };
+        staged
     }
 }
 
@@ -152,8 +160,6 @@ pub(crate) struct Emission {
     pub(crate) referenced: usize,
     /// The module's lowering report (bodies, degrade reasons, skipped declarations).
     pub(crate) report: LowerReport,
-    /// Staged files whose text did not parse; they are not in the program.
-    pub(crate) skipped: usize,
 }
 
 impl Emission {
@@ -166,6 +172,7 @@ impl Emission {
 /// Why an emission did not happen. `emit_package` hands it back to the build as its error text.
 #[derive(Debug)]
 pub(crate) enum EmitError {
+    MissingAim(String),
     Lower(LowerError),
     Write(WriteError),
 }
@@ -173,6 +180,7 @@ pub(crate) enum EmitError {
 impl fmt::Display for EmitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            EmitError::MissingAim(record) => write!(f, "no AIM for staged record {record}"),
             EmitError::Lower(error) => write!(f, "lowering: {error}"),
             EmitError::Write(error) => write!(f, "writing: {error}"),
         }
@@ -305,8 +313,10 @@ fn staged_files_in(
             .replace('\\', "/");
         let record = record_name(ts_root, &path, entry_module, packages);
         let mut staged_file = StagedFile::staged(record, &rel, text);
-        staged_file.aim = entry.map(|entry| entry.aim.clone());
-        staged_file.span_map = entry.and_then(|entry| entry.span_map.clone());
+        if let Some(entry) = entry {
+            staged_file.aim = Some(entry.aim.clone());
+            staged_file.span_map = entry.span_map.clone();
+        }
         out.push(staged_file);
     }
     out
@@ -372,27 +382,12 @@ pub(crate) fn emit_sources(
     debug: bool,
 ) -> Result<Emission, EmitError> {
     let mut lowering = ProgramLowering::new();
-    let mut skipped = 0usize;
-    // The records that reached the program: only they carry a language and, in a debug build,
-    // text, because a record the writer does not hold has no class or method to tag.
     let mut reached: Vec<&StagedFile> = Vec::new();
     for file in files {
-        // A file the staging already lowered hands its AIM over: the writer does not re-parse
-        // the text (PR batch -- AIM direct). Everything else is staged as text only.
-        let lowered_now;
-        let file_aim = match &file.aim {
-            Some(aim) => aim,
-            None => match aim_file(&file.text) {
-                Some(aim) => {
-                    lowered_now = aim;
-                    &lowered_now
-                }
-                None => {
-                    skipped += 1;
-                    continue;
-                }
-            },
-        };
+        let file_aim = file
+            .aim
+            .as_ref()
+            .ok_or_else(|| EmitError::MissingAim(file.record.clone()))?;
         lowering
             .push(file_aim, &file.record)
             .map_err(EmitError::Lower)?;
@@ -426,11 +421,10 @@ pub(crate) fn emit_sources(
     let items = item_count(&program);
     Ok(Emission {
         bytes,
-        records: files.len() - skipped,
+        records: files.len(),
         items,
         referenced,
         report: lowered.report,
-        skipped,
     })
 }
 
@@ -486,19 +480,6 @@ pub(crate) fn emit_package_with(
     }
     let emission =
         emit_sources(&files, version, debug).map_err(|error| format!("aim2abc: {error}"))?;
-    if emission.skipped > 0 {
-        let unreadable: Vec<&str> = files
-            .iter()
-            .filter(|file| file.aim.is_none() && aim_file(&file.text).is_none())
-            .map(|file| file.record.as_str())
-            .collect();
-        return Err(format!(
-            "aim2abc: {} staged source(s) of package {} do not parse: {}",
-            emission.skipped,
-            scope.name,
-            unreadable.join(", ")
-        ));
-    }
     std::fs::write(out_abc, &emission.bytes)
         .map_err(|error| format!("write {}: {error}", out_abc.display()))?;
     Ok(emission)
@@ -538,7 +519,6 @@ mod tests {
         let emission =
             emit_sources(&files, product_bc_version(), true).expect("the module writes once");
         assert_eq!(emission.records, 2);
-        assert_eq!(emission.skipped, 0);
         assert!(emission.items > 0, "the container created items");
         let file = AbcFile::parse(&emission.bytes).expect("the writer's own bytes parse");
         let names: Vec<String> = file
@@ -626,10 +606,11 @@ mod tests {
                 .map(|file| file.record.as_str())
                 .collect::<Vec<_>>()
         );
-        let emission = emit_sources(&files, product_bc_version(), true)
-            .expect("the readable files still write");
-        assert_eq!(emission.records, 2);
-        assert_eq!(emission.skipped, 1);
+        assert!(
+            emit_sources(&files, product_bc_version(), true).is_err(),
+            "a staged file without AIM is an error"
+        );
+        std::fs::remove_file(page.join("Broken.ts")).expect("remove the broken probe");
         // Two packages over one staged tree: each program carries its own module tree only.
         let staged_modules = vec![String::from("entry"), String::from("shared")];
         let entry_scope = Scope {
@@ -651,8 +632,8 @@ mod tests {
             staged_files_in(&root, "entry", Some(&shared_scope), &Default::default());
         assert_eq!(
             entry_files.len(),
-            2,
-            "the entry package owns two staged files"
+            1,
+            "the entry package owns its readable staged file"
         );
         assert!(
             entry_files
@@ -674,7 +655,6 @@ mod tests {
         let shared_program = emit_sources(&shared_files, product_bc_version(), true)
             .expect("the shared package writes");
         assert_eq!(entry_program.records, 1);
-        assert_eq!(entry_program.skipped, 1);
         assert_eq!(shared_program.records, 1);
         let names: Vec<String> = AbcFile::parse(&shared_program.bytes)
             .expect("the shared program parses")
@@ -745,7 +725,6 @@ mod tests {
         let emission = emit_package(&root, &scope, &out, product_bc_version(), true)
             .expect("the package writes");
         assert_eq!(emission.records, 2);
-        assert_eq!(emission.skipped, 0);
         let bytes = std::fs::read(&out).expect("read the written abc");
         assert_eq!(bytes, emission.bytes);
         let file = AbcFile::parse(&bytes).expect("the written abc parses");
@@ -864,7 +843,6 @@ mod direct_only_tests {
         let emission = emit_package_with(&root, &scope, &out, version, true, &direct)
             .expect("the direct module writes");
         assert_eq!(emission.records, 1);
-        assert_eq!(emission.skipped, 0);
         let file = AbcFile::parse(&emission.bytes).expect("the written abc parses");
         let names: Vec<String> = file
             .class_items()

@@ -2017,7 +2017,6 @@ pub fn assemble_packages(
                     // The transpile's currency is AIM (`Transpiled::Aim`), and the nodes are the
                     // settled file: P1..P6 ran on them. The text is what the assembly pass
                     // rewrites and stages; the nodes travel beside it so the writer can take them
-                    // without a second lowering (`D11-6a`). `HVOLT_AIM_CURRENCY=ts` returns the
                     // text already (the rollback path), and then there are no nodes to carry.
                     match transpiled {
                         crate::build::lower::ets_transpile::Transpiled::Aim {
@@ -2034,10 +2033,6 @@ pub fn assemble_packages(
                                 );
                             check_lowered(rel, &src, &lowered);
                             (lowered, Some((nodes, source, stages)), direct)
-                        }
-                        crate::build::lower::ets_transpile::Transpiled::Text(text) => {
-                            check_lowered(rel, &src, &text);
-                            (text, None, false)
                         }
                     }
                 }
@@ -2062,10 +2057,6 @@ pub fn assemble_packages(
                                 );
                             check_lowered(rel, &src, &lowered);
                             (lowered, Some((nodes, source, stages)), direct)
-                        }
-                        crate::build::lower::ets_plain::PlainFile::Text(text) => {
-                            check_lowered(rel, &src, &text);
-                            (text, None, false)
                         }
                     }
                 }
@@ -2356,6 +2347,18 @@ pub fn assemble_packages(
             // nodes from the plan alone, at the offset the staged file has them at. That is what
             // keeps the plan sufficient for D11-6c-2, where the staged text is retired.
             for plan in &mut dialog_plans {
+                if let Some(params_offset) = plan.params_offsets.first().copied() {
+                    let params_start = plan.final_start + params_offset;
+                    let params_end = params_start + plan.params_text.len();
+                    plan.resource_indices = resource_plans
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, resource)| {
+                            resource.start >= params_start && resource.end <= params_end
+                        })
+                        .map(|(index, _)| index)
+                        .collect();
+                }
                 let mut inner: Vec<(usize, usize, String)> = Vec::new();
                 for (start, end, text) in &rewrite_stages[5] {
                     if *start >= plan.final_start
@@ -2370,6 +2373,9 @@ pub fn assemble_packages(
                 }
                 if !inner.is_empty() {
                     plan.replacement = apply_replacements(&plan.replacement, &inner);
+                    for offset in &mut plan.params_offsets {
+                        *offset = shift_position(&inner, *offset);
+                    }
                 }
                 plan.final_start = shift_position(&rewrite_stages[5], plan.final_start);
             }
@@ -2384,7 +2390,6 @@ pub fn assemble_packages(
             // file the transforms could not be carried for (the re-read and the lowering's
             // statement list disagree) falls back to the second lowering, and is counted so the
             // fallback cannot hide.
-            let second = || crate::build::lower::program_emit::lower_staged_text(&content);
             let direct: Option<(
                 crate::aim::node::AimFile,
                 Option<crate::aim::backend::abc::writer::SpanMap>,
@@ -2413,7 +2418,12 @@ pub fn assemble_packages(
                             print_count,
                         ) {
                             Some((aim, span_map)) => Some((aim, Some(span_map))),
-                            None => second().map(|aim| (aim, None)),
+                            None => {
+                                return Err(format!(
+                                    "{}: AIM statement settlement failed",
+                                    f.display()
+                                ))
+                            }
                         }
                     };
                     match patched {
@@ -2434,9 +2444,7 @@ pub fn assemble_packages(
                                 crate::aim::pass::assembly::settle_reroot(&mut aim);
                             }
                             if !rewrite_stages[2].is_empty() {
-                                crate::aim::pass::assembly::settle_empty_file(
-                                    &mut aim, &content, base,
-                                );
+                                crate::aim::pass::assembly::settle_empty_file(&mut aim, base);
                             }
                             if !rewrite_stages[3].is_empty() {
                                 crate::aim::pass::assembly::settle_dynamic_imports(
@@ -2451,6 +2459,8 @@ pub fn assemble_packages(
                                     &dialog_plans,
                                     base,
                                     &content_of,
+                                    &resource_plans,
+                                    &content_offset_of(&stages, stages.len() - 1),
                                 );
                             }
                             if !resource_plans.is_empty() {
@@ -2467,7 +2477,7 @@ pub fn assemble_packages(
                         None => None,
                     }
                 }
-                None => second().map(|aim| (aim, None)),
+                None => return Err(format!("{}: no AIM produced", f.display())),
             };
             // The reference erases a module that declares nothing but types: it has no record in
             // the abc and no source map (`fixtures/import-type-audit`). D11-6c-1 asks the tree
@@ -2475,7 +2485,7 @@ pub fn assemble_packages(
             // read); the text answer remains the fallback for a file without AIM.
             let has_runtime = match &direct {
                 Some((aim, _)) => crate::aim::pass::assembly::has_runtime_code(aim),
-                None => crate::build::ets_transform::has_runtime_code(&content) != Some(true),
+                None => return Err(format!("{}: no AIM produced", f.display())),
             };
             if !has_runtime {
                 continue;
@@ -2518,8 +2528,7 @@ pub fn assemble_packages(
             // it after a failed parse, with or without a file on disk.
             let lowered_direct = match direct {
                 Some((aim, span_map)) => Some((aim, span_map)),
-                None => crate::build::lower::program_emit::lower_staged_text(&content)
-                    .map(|aim| (aim, None)),
+                None => return Err(format!("{}: no AIM produced", f.display())),
             };
             staged_text.insert(dest.clone(), content.clone());
             project_files.push(dest.clone());
@@ -2750,13 +2759,12 @@ pub fn assemble_packages(
             &direct_aim,
         )?;
         println!(
-            "ABC-WHOLE records={} items={} referenced={} bodies={} skipped={} bytes={} \
+            "ABC-WHOLE records={} items={} referenced={} bodies={} bytes={} \
              package={} package_count={} out={}",
             emission.records,
             emission.items,
             emission.referenced,
             emission.bodies(),
-            emission.skipped,
             emission.bytes.len(),
             package.entry_module,
             scope.count,
@@ -3340,6 +3348,14 @@ fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogSt
                     site.component
                 ),
                 component: site.component.clone(),
+                params_text: params.clone(),
+                params_offsets: Vec::new(),
+                resource_indices: Vec::new(),
+                link_fields: meta.link_fields.clone(),
+                controller: None,
+                page: String::new(),
+                line: 0,
+                column: 0,
             });
             continue;
         };
@@ -3354,6 +3370,14 @@ fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogSt
                 final_start: controller.close,
                 replacement: ", this".to_string(),
                 component: String::new(),
+                params_text: String::new(),
+                params_offsets: Vec::new(),
+                resource_indices: Vec::new(),
+                link_fields: Vec::new(),
+                controller: None,
+                page: String::new(),
+                line: 0,
+                column: 0,
             });
             owner_written.insert(controller.close);
         }
@@ -3366,6 +3390,14 @@ fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogSt
                 final_start: site.start,
                 replacement: format!("{}({params})", site.component),
                 component: site.component.clone(),
+                params_text: params.clone(),
+                params_offsets: Vec::new(),
+                resource_indices: Vec::new(),
+                link_fields: meta.link_fields.clone(),
+                controller: None,
+                page: String::new(),
+                line: 0,
+                column: 0,
             });
             continue;
         }
@@ -3413,6 +3445,14 @@ fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogSt
                 "            ",
             ),
             component: site.component.clone(),
+            params_text: params.clone(),
+            params_offsets: Vec::new(),
+            resource_indices: Vec::new(),
+            link_fields: meta.link_fields.clone(),
+            controller: Some(field.clone()),
+            page: page.clone(),
+            line,
+            column,
         });
     }
     // The owner argument is not a property of the builder: the reference appends it to every
@@ -3437,6 +3477,14 @@ fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogSt
             final_start: controller.close,
             replacement: ", this".to_string(),
             component: String::new(),
+            params_text: String::new(),
+            params_offsets: Vec::new(),
+            resource_indices: Vec::new(),
+            link_fields: Vec::new(),
+            controller: None,
+            page: String::new(),
+            line: 0,
+            column: 0,
         });
     }
     // The text this stage writes is these replacements applied in offset order
@@ -3447,6 +3495,15 @@ fn rewrite_dialog_builders_edits(content: &str, source: &str) -> Option<DialogSt
     for plan in &mut plans {
         plan.final_start = (plan.start as i64 + delta).max(0) as usize;
         delta += plan.replacement.len() as i64 - (plan.end as i64 - plan.start as i64);
+    }
+    for plan in &mut plans {
+        if plan.kind != DialogPlanKind::ControllerOwner {
+            plan.params_offsets = plan
+                .replacement
+                .match_indices(&plan.params_text)
+                .map(|(offset, _)| offset)
+                .collect();
+        }
     }
     let edits: Vec<(usize, usize, String)> = plans
         .iter()
@@ -3868,17 +3925,9 @@ fn project_const_enums_from_aim(
             let (nodes, text) = match transpiled {
                 crate::build::lower::ets_transpile::Transpiled::Aim { nodes, source, .. } => {
                     (nodes, source)
-                }
-                // The text currency (the rollback path) or a lowering refusal: the nodes are
-                // asked for directly, because the table is a fact about the source, not about
-                // which currency the build asked for.
-                crate::build::lower::ets_transpile::Transpiled::Text(text) => {
-                    let facts = crate::build::ets::sendable::SendableFacts::default();
-                    let Ok(nodes) = crate::build::lower::aim_stage::aim_file(&text, &facts) else {
-                        continue;
-                    };
-                    (nodes, text)
-                }
+                } // The text currency (the rollback path) or a lowering refusal: the nodes are
+                  // asked for directly, because the table is a fact about the source, not about
+                  // which currency the build asked for.
             };
             lowered.push((nodes, text));
         }
@@ -4902,16 +4951,16 @@ fn stage_package(
         let content = rewrite_package_imports(&content, package, rel);
         // D11-6c-2: the staged package source is kept in memory. The writer takes the nodes it
         // would have lowered from the file; the text is what the later package walks read.
-        if let Some(aim) = crate::build::lower::program_emit::lower_staged_text(&content) {
-            direct_aim.insert(
-                dest.clone(),
-                crate::build::lower::program_emit::DirectFile {
-                    aim,
-                    text: debug.then(|| content.clone()),
-                    span_map: None,
-                },
-            );
-        }
+        let aim = crate::build::lower::program_emit::lower_staged_text(&content)
+            .ok_or_else(|| format!("package source {} does not lower to AIM", dest.display()))?;
+        direct_aim.insert(
+            dest.clone(),
+            crate::build::lower::program_emit::DirectFile {
+                aim,
+                text: debug.then(|| content.clone()),
+                span_map: None,
+            },
+        );
         staged_text.insert(dest, content);
         crate::build::compile::component_index::restore_source(previous_source);
     }

@@ -1,1 +1,0 @@
-ERROR 10905316 ets/pages/Index.ets:19:7 The property 'value' in the custom component 'LinkChildMissing' is missing (mandatory to specify).

@@ -1,1 +1,0 @@
-ERROR 10905326 ets/pages/Index.ets:3:3 When a variable decorated with '@Once', it must also be decorated with '@Param'.

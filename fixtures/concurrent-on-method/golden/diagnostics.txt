@@ -1,1 +1,0 @@
-ERROR 10905123 ets/pages/Index.ets:1:15 '@Concurrent' can not be used on method, please use it on function declaration.

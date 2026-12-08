@@ -1,1 +1,0 @@
-ERROR 10905345 ets/pages/Index.ets:4:4 The '@Track' decorator can decorate only member variables of a class.

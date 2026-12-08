@@ -1191,6 +1191,14 @@ pub(crate) struct DialogPlan {
     pub(crate) replacement: String,
     /// The component the AIM `Call` must name; empty for the owner insertion.
     pub(crate) component: String,
+    pub(crate) link_fields: Vec<String>,
+    pub(crate) params_text: String,
+    pub(crate) params_offsets: Vec<usize>,
+    pub(crate) resource_indices: Vec<usize>,
+    pub(crate) controller: Option<String>,
+    pub(crate) page: String,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
 }
 
 /// What the dialog stage decided for one site.
@@ -1208,47 +1216,202 @@ pub(crate) enum DialogPlanKind {
     ControllerOwner,
 }
 
-/// The node the text pass generated for one plan, read back by the shared front end.
-///
-/// The text is the plan's **own** text — the fragment the staged file carries at `at`, with the
-/// rewrites that land inside it (`$r` literals in a builder's parameters) already applied — so the
-/// nodes cannot say anything the staged text does not, and the plan stays sufficient when
-/// D11-6c-2 retires that text. The dialog arrow is five generated statements
-/// (`custom_dialog_builder`): a hand-written second copy of them would be the drift the design
-/// forbids, and reading them back with [`crate::build::lower::staged_text`] is the same engine the
-/// staged text is lowered with (D11-6b's rule for a rewritten statement).
-///
-/// The filler is `base + at` bytes long, so **every** span the front end reports — statement and
-/// block spans included, not only the expression ones — is already the staged file's own offset:
-/// no arithmetic after the lowering, and no node family the span shifter would have to know.
-fn lowered_generated_expression(text: &str, base: u32, at: usize) -> Option<aim::Expression> {
-    let start = base as usize + at;
-    let mut synthetic = String::with_capacity(start + text.len());
-    synthetic.push_str(&" ".repeat(start));
-    synthetic.push_str(text);
-    let file = crate::build::lower::staged_text::lower(&synthetic)?;
-    // Every variant the dialog stage writes is one expression (`new …`, a component call, the
-    // builder arrow), so the fragment's statement carries it whole.
-    match file.statements.into_iter().next()? {
-        aim::Statement::Expression(statement) => Some(statement.expression),
-        _ => None,
-    }
+fn dialog_backstore(name: &str, span: AimSpan) -> aim::Expression {
+    aim::Expression::StaticMember(aim::StaticMemberExpression {
+        object: Box::new(aim::Expression::This(aim::ThisExpression { span })),
+        property: format!("__{name}"),
+        optional: false,
+        span,
+    })
 }
 
-/// Replace every planned dialog site with the node the text pass generated for it.
-///
-/// A builder site is found by the same coordinate rule [`settle_resources`] uses: the plan's
-/// `anchor` is in the coordinates [`content_offset`] answers for a node span, so the pass and the
-/// text pass meet on one number. The controller's owner is a second argument on the `new`
-/// expression the plan's `anchor` names, and it is applied whether or not the builder inside was
-/// a component this stage rewrites (`builder: this.SomeMethod` takes the owner all the same).
-///
-/// Answers how many sites the pass touched (the `edits` reading).
+fn dialog_params(call: &aim::CallExpression, links: &[String]) -> Option<aim::Expression> {
+    let mut params = match call.arguments.first() {
+        None => aim::Expression::Object(aim::ObjectExpression {
+            properties: Vec::new(),
+            span: call.span,
+        }),
+        Some(aim::Argument::Expression(expression)) => expression.clone(),
+        Some(aim::Argument::Spread(_)) => return None,
+    };
+    if let aim::Expression::Object(object) = &mut params {
+        for property in &mut object.properties {
+            let Some(key) = property.key.clone() else {
+                continue;
+            };
+            if !links.contains(&key) {
+                continue;
+            }
+            let field = match property.value.as_ref() {
+                Some(aim::Expression::Identifier(identifier)) => {
+                    identifier.name.trim_start_matches("$").to_string()
+                }
+                Some(aim::Expression::StaticMember(member)) => {
+                    member.property.trim_start_matches("$").to_string()
+                }
+                _ => key.clone(),
+            };
+            property.value = Some(dialog_backstore(&field, property.span));
+            property.shorthand = false;
+        }
+    }
+    Some(params)
+}
+
+fn dialog_construction(plan: &DialogPlan, params: aim::Expression) -> aim::Expression {
+    let span = span_of(&params);
+    aim::Expression::New(aim::NewExpression {
+        callee: Box::new(aim::Expression::Identifier(aim::Identifier {
+            name: plan.component.clone(),
+            span,
+        })),
+        arguments: vec![
+            aim::Expression::This(aim::ThisExpression { span }),
+            params,
+            aim::Expression::Identifier(aim::Identifier {
+                name: "undefined".to_string(),
+                span,
+            }),
+            aim::Expression::Unary(aim::UnaryExpression {
+                operator: "-".to_string(),
+                argument: Box::new(aim::Expression::Numeric(aim::NumericLiteral {
+                    raw: "1".to_string(),
+                    span,
+                })),
+                span,
+            }),
+            aim::Expression::Arrow(aim::ArrowFunctionExpression {
+                params: Vec::new(),
+                return_type_facts: aim::TypeFacts::none(),
+                body: aim::ArrowBody::Block(aim::Block {
+                    directives: Vec::new(),
+                    statements: Vec::new(),
+                    span,
+                }),
+                is_async: false,
+                span,
+            }),
+            aim::Expression::Object(aim::ObjectExpression {
+                properties: Vec::new(),
+                span,
+            }),
+        ],
+        span,
+    })
+}
+
+fn positioned_dialog_params(
+    params: &aim::Expression,
+    plan: &DialogPlan,
+    base: u32,
+    occurrence: usize,
+) -> aim::Expression {
+    let mut positioned = params.clone();
+    let target = base as i64 + plan.final_start as i64 + occurrence as i64;
+    let delta = target - span_of(params).start as i64;
+    shift_expression_spans(&mut positioned, delta);
+    positioned
+}
+
+fn settle_dialog_param_resources(
+    params: &mut aim::Expression,
+    plan: &DialogPlan,
+    resource_plans: &[crate::build::compile::ets_resources::ResourcePlan],
+    base: u32,
+    resource_content_of: &dyn Fn(u32) -> u32,
+) {
+    let mut used = std::collections::BTreeSet::new();
+    walk_expression(params, &mut |expression| {
+        let aim::Expression::Call(call) = expression else {
+            return;
+        };
+        let aim::Expression::Identifier(callee) = call.callee.as_ref() else {
+            return;
+        };
+        if callee.name != "$r" && callee.name != "$rawfile" {
+            return;
+        }
+        let first = match call.arguments.first() {
+            Some(aim::Argument::Expression(aim::Expression::String(literal))) => {
+                Some(literal.value.clone())
+            }
+            _ => None,
+        };
+        let candidate = plan
+            .resource_indices
+            .iter()
+            .enumerate()
+            .find(|(position, index)| {
+                if used.contains(position) {
+                    return false;
+                }
+                let resource = &resource_plans[**index];
+                resource.callee == callee.name
+                    && resource.first_string == first
+                    && resource.kind.is_some()
+            });
+        let Some((position, index)) = candidate else {
+            return;
+        };
+        let resource = &resource_plans[*index];
+        let Some(object) = resource_object(resource, &call.arguments, base, resource_content_of)
+        else {
+            return;
+        };
+        used.insert(position);
+        *expression = object;
+    });
+}
+
+fn generated_dialog_node(
+    plan: &DialogPlan,
+    call: &aim::CallExpression,
+    base: u32,
+    resource_plans: &[crate::build::compile::ets_resources::ResourcePlan],
+    resource_content_of: &dyn Fn(u32) -> u32,
+) -> Option<aim::Expression> {
+    let mut params = dialog_params(call, &plan.link_fields)?;
+    settle_dialog_param_resources(&mut params, plan, resource_plans, base, resource_content_of);
+    let first = *plan.params_offsets.first()?;
+    let construction_params = positioned_dialog_params(&params, plan, base, first);
+    let mut node = match plan.kind {
+        DialogPlanKind::Construction => dialog_construction(plan, construction_params),
+        DialogPlanKind::ComponentCall => {
+            let mut rewritten = call.clone();
+            rewritten.arguments = vec![aim::Argument::Expression(construction_params)];
+            aim::Expression::Call(rewritten)
+        }
+        DialogPlanKind::DialogBuilder => {
+            let controller = plan.controller.as_deref()?;
+            let second = *plan.params_offsets.get(1)?;
+            let lambda_params = positioned_dialog_params(&params, plan, base, second);
+            crate::build::stage::process_ui_syntax::custom_dialog_builder_aim(
+                &plan.component,
+                construction_params,
+                lambda_params,
+                crate::build::stage::process_ui_syntax::ControllerOwner {
+                    name: controller,
+                    comments: &[],
+                },
+                &plan.page,
+                plan.line,
+                plan.column,
+            )
+        }
+        DialogPlanKind::ControllerOwner => return None,
+    };
+    let at = base.saturating_add(plan.final_start as u32);
+    set_span_of(&mut node, AimSpan::new(at, at));
+    Some(node)
+}
+
 pub(crate) fn settle_dialog_builders(
     file: &mut aim::AimFile,
     plans: &[DialogPlan],
     base: u32,
     content_of: &dyn Fn(u32) -> u32,
+    resource_plans: &[crate::build::compile::ets_resources::ResourcePlan],
+    resource_content_of: &dyn Fn(u32) -> u32,
 ) -> usize {
     if plans.is_empty() {
         return 0;
@@ -1291,7 +1454,8 @@ pub(crate) fn settle_dialog_builders(
         if plan.kind == DialogPlanKind::ControllerOwner || plan.component != callee.name {
             return;
         }
-        let Some(node) = lowered_generated_expression(&plan.replacement, base, plan.final_start)
+        let Some(node) =
+            generated_dialog_node(plan, call, base, resource_plans, resource_content_of)
         else {
             return;
         };
@@ -1301,23 +1465,17 @@ pub(crate) fn settle_dialog_builders(
     edits
 }
 
-/// Replace a file the empty-file clause rewrote with the statements of the text it wrote.
-///
-/// The clause replaces the whole file (`export {};`), so every statement comes from the rewritten
-/// text: the shared front end reads it and the pass takes its statement list whole — the statement
-/// carry D11-6b did for a touched statement, done here without the writer re-reading the staged
-/// file. The spans the front end reports are `base + staged offset`, which the writer's `SpanMap`
-/// resolves onto the staged text.
-pub(crate) fn settle_empty_file(file: &mut aim::AimFile, content: &str, base: u32) -> usize {
-    let mut synthetic = String::with_capacity(base as usize + content.len());
-    synthetic.push_str(&" ".repeat(base as usize));
-    synthetic.push_str(content);
-    let Some(rewritten) = crate::build::lower::staged_text::lower(&synthetic) else {
-        return 0;
-    };
-    let count = rewritten.statements.len();
-    file.statements = rewritten.statements;
-    count
+pub(crate) fn settle_empty_file(file: &mut aim::AimFile, base: u32) -> usize {
+    file.statements = vec![aim::Statement::ModuleDeclaration(
+        aim::ModuleDeclaration::ExportNamed(aim::ExportNamedDeclaration {
+            declaration: None,
+            specifiers: Vec::new(),
+            source: None,
+            type_only: false,
+            span: AimSpan::new(base, base + 9),
+        }),
+    )];
+    1
 }
 
 #[cfg(test)]
@@ -1341,8 +1499,16 @@ mod dialog_settle_tests {
             final_start: call_start as usize,
             replacement: "() => { let jsDialog = 1; }".to_string(),
             component: "ProbeDialog".to_string(),
+            link_fields: Vec::new(),
+            params_text: "{}".to_string(),
+            params_offsets: vec![0, 0],
+            resource_indices: Vec::new(),
+            controller: Some("dialog".to_string()),
+            page: "entry/src/main/ets/pages/Index.ets".to_string(),
+            line: 1,
+            column: 1,
         };
-        let edits = settle_dialog_builders(&mut file, &[plan], 0, &|o| o);
+        let edits = settle_dialog_builders(&mut file, &[plan], 0, &|o| o, &[], &|o| o);
         assert_eq!(
             edits, 1,
             "the constructor-body builder call must be settled"

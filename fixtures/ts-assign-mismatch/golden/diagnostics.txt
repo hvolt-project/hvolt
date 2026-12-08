@@ -1,1 +1,0 @@
-ERROR 10505001 ets/pages/Index.ets:3:9 Type 'string' is not assignable to type 'number'.

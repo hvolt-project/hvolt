@@ -1,1 +1,0 @@
-ERROR 10905332 ets/pages/Index.ets:6:15 Invalid resource file parameter. Enter a value in the format of 'xxx.yyy.zzz'.

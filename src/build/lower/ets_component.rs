@@ -891,7 +891,6 @@ fn the_route_sends_a_helper_only_file_here() {
     let nodes = match crate::build::lower::ets_transpile::transpile(src, &opts).expect("transpile")
     {
         crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => nodes,
-        other => panic!("expected direct AIM, got text: {}", other.text()),
     };
     let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
     lowering

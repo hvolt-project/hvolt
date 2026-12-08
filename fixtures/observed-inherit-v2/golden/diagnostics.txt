@@ -1,1 +1,0 @@
-ERROR 10905224 ets/pages/Index.ets:6:1 A class decorated by '@Observed' cannot inherit from a class decorated by '@ObservedV2'.

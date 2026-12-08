@@ -1,1 +1,0 @@
-ERROR 10905344 ets/pages/Index.ets:3:4 '@Track' cannot be used with classes decorated by '@ObservedV2.' Use the '@Trace' decorator instead.

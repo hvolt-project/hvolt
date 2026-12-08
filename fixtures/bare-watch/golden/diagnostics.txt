@@ -1,1 +1,0 @@
-ERROR 10905310 ets/pages/Index.ets:4:22 Regular variable 'value' can not be decorated with '@Watch'.

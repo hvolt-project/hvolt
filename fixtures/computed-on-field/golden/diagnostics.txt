@@ -1,3 +1,0 @@
-ERROR 10505001 ets/pages/Index.ets:3:3 Decorator function return type is 'void | TypedPropertyDescriptor<unknown>' but is expected to be 'void' or 'any'. Type 'TypedPropertyDescriptor<unknown>' is not assignable to type 'void'.
-ERROR 10505001 ets/pages/Index.ets:3:3 Unable to resolve signature of property decorator when called as an expression.
-ERROR 10905116 ets/pages/Index.ets:3:3 '@Computed' can only decorate 'GetAccessor'.

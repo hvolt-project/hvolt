@@ -77,9 +77,6 @@ fn expand(source: &str, builders: &[String]) -> Option<crate::aim::node::AimFile
     };
     match transpile(source, &opts).ok()? {
         crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => Some(nodes),
-        crate::build::lower::ets_transpile::Transpiled::Text(text) => {
-            crate::build::lower::staged_text::lower(&text)
-        }
     }
 }
 

@@ -31,12 +31,10 @@ use crate::build::ets::sendable::{self, SendableFacts};
 /// Default is `check`: the build routes every file through AIM and reports any file whose
 /// round-trip is not byte-identical. `HVOLT_AIM=trace` adds a per-file line, `HVOLT_AIM=off`
 /// bypasses the layer, and `HVOLT_AIM=1` routes without reporting.
-fn mode() -> Option<String> {
-    match Switch::AimMode.value() {
-        Some(value) if value == "off" || value == "0" => None,
-        Some(value) => Some(value),
-        None => Some("check".to_string()),
-    }
+fn mode() -> String {
+    Switch::AimMode
+        .value()
+        .unwrap_or_else(|| "check".to_string())
 }
 
 /// Which syntax base the round trip parses with: `crate::syntax`'s tree is the only one left.
@@ -101,38 +99,6 @@ fn lower(source: &str, base: Base) -> Result<crate::aim::node::AimFile, String> 
             ))
         }
     }
-}
-
-/// Lower `source` into AIM and print it back: the text currency (`HVOLT_AIM_CURRENCY=ts`), kept
-/// byte for byte so the pre-P6.2 return value survives behind the switch.
-fn roundtrip(source: &str, base: Base, facts: &SendableFacts) -> Result<(String, bool), String> {
-    // The printer is retired from the production path (PR batch): the text currency is the
-    // text the lowering read, with the prologue the directive flags name written back. The
-    // lowering still runs -- it is where a refused file and the flags come from -- but nothing
-    // is printed.
-    let mut rebuilt = lower_with_facts(source, base, facts)?;
-    // The same order `print_aim` uses: the settled members and enum values are released as
-    // text first, then the directive prologue is written. The flag says whether the release
-    // edited anything, which is what keeps the round-trip report quiet for those files.
-    let (rewritten, settled) = settled_text(source, &mut rebuilt);
-    let seen = text_directive_facts(&mut rebuilt);
-    Ok((
-        crate::build::ets::sendable::apply_directives(&rewritten, &seen),
-        settled,
-    ))
-}
-
-/// Lower, then settle the directive flags from the masks' name lists.
-///
-/// Population A of the flag producers (`PASS12-DESIGN.md` §1.2): the transpile path erased the
-/// decorator before the parser saw it, so the fact travels as the mask's name list and is
-/// matched against the declaration by name — the same names `inject_sendable` matched. The
-/// settling itself is P1 (`aim::pass::directives::run`), the first AIM→AIM pass; this function
-/// keeps only the wiring: lower, run the passes in their data order (P1, then P2, which reads
-/// the class flag P1 settles), say what they edited.
-fn lower_with_facts(source: &str, base: Base, facts: &SendableFacts) -> Result<AimFile, String> {
-    let file = lower(source, base)?;
-    settle(file, source, facts)
 }
 
 /// The pass chain on a file that is already AIM.
@@ -298,42 +264,6 @@ fn lower_typed(source: &str) -> Result<crate::aim::node::AimFile, String> {
     Ok(file)
 }
 
-/// What the transpile hands its caller: the AIM nodes (the P6.2 currency) or the printed text
-/// (the pre-P6.2 return value).
-///
-/// `HVOLT_AIM_CURRENCY=ts` restores the text currency; a file the lowering refuses falls back to
-/// text whatever the currency says, because the transpiled text is always good enough to compile.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Currency {
-    Aim,
-    Text,
-}
-
-/// The switch that selects the currency: `HVOLT_AIM_CURRENCY=aim|ts`. Unset means `aim`.
-pub(crate) const CURRENCY_ENV: &str = "HVOLT_AIM_CURRENCY";
-
-/// The currency `HVOLT_AIM_CURRENCY` names, or `Aim` when it is unset.
-///
-/// A misspelled value is an error rather than a silent default, the rule `base_from` follows.
-fn currency_from(value: Option<&str>) -> Result<Currency, String> {
-    match value {
-        None | Some("aim") => Ok(Currency::Aim),
-        Some("ts") => Ok(Currency::Text),
-        Some(other) => Err(format!("{CURRENCY_ENV}={other} is not a currency (aim|ts)")),
-    }
-}
-
-/// The currency for the current process.
-fn currency() -> Currency {
-    match currency_from(std::env::var(CURRENCY_ENV).ok().as_deref()) {
-        Ok(currency) => currency,
-        Err(message) => {
-            eprintln!("AIM: {message}; using aim");
-            Currency::Aim
-        }
-    }
-}
-
 thread_local! {
     /// The staged text's release: the edit lists P2/P3/P4/P5 measured on the settled file, built
     /// by [`lower_with_facts`] and applied once by [`settled_text`].
@@ -401,12 +331,6 @@ fn take_import_values() -> Option<Option<std::collections::HashSet<String>>> {
     IMPORT_VALUES.with(|cell| cell.borrow_mut().take())
 }
 
-/// Whether this build hands AIM to its caller: the stage runs (`HVOLT_AIM` is not `off`) and the
-/// currency is AIM.
-pub(crate) fn wants_aim() -> bool {
-    mode().is_some() && currency() == Currency::Aim
-}
-
 /// Lower `source` to AIM without printing it: the AIM currency's entry point.
 ///
 /// Containment is the same as `through_aim`'s: an unimplemented node calls `todo!()`, which must
@@ -422,7 +346,7 @@ pub(crate) fn aim_file(source: &str, facts: &SendableFacts) -> Result<AimFile, S
     let result = aim_file_from_nodes(lowered?, source, facts);
     // `trace` names the currency so a build log says which return path it took, not only the
     // bytes: the text currency's line comes later, from `through_aim`'s own print.
-    if result.is_ok() && mode().as_deref() == Some("trace") {
+    if result.is_ok() && mode() == "trace" {
         eprintln!("AIM: lowered to nodes ({} base, aim currency)", base.name());
     }
     result
@@ -482,23 +406,6 @@ pub(crate) fn print_aim_with_edits(source: &str, file: &AimFile) -> (String, sen
     stages.extend(prologue_edits);
     report_roundtrip(source, &printed, &seen, settled);
     (printed, stages)
-}
-
-/// Release the AIM-settled facts the staged text still needs: P2's optional members, P3's enum
-/// values and P4's `const enum` literals.
-///
-/// All three renderers measure positions on the same `source`, so the edit lists are merged and
-/// applied **once**. Applying one renderer's output to another's edit list would leave the later
-/// list pointing into a text it did not measure (`D11-2-ENUM-MEMBERS.md` §2.3).
-fn settled_text(source: &str, _file: &mut AimFile) -> (String, bool) {
-    // The tables are the ones the pass chain measured (`set_text_release`): P2's optional members,
-    // P3's enum values, P4's `const enum` literals and P5's two arms. All four are measured on the
-    // same `source`, so they are applied **once** -- applying one renderer's output to another's
-    // edit list would leave the later list pointing into a text it did not measure
-    // (`D11-2-ENUM-MEMBERS.md` §2.3) -- and they are measured before P5 deletes anything.
-    let edits = take_text_release();
-    let settled = !edits.is_empty();
-    (sendable::apply_edits(source, disjoint(edits)), settled)
 }
 
 /// Drop the edits an earlier one already covers.
@@ -631,9 +538,7 @@ fn class_needs_text_directive(class: &ClassDeclaration) -> bool {
 /// Report a printed file the way `HVOLT_AIM` asks: `trace` logs sizes, `check` reports a
 /// difference, `1` stays quiet.
 fn report_roundtrip(source: &str, printed: &str, rebuilt: &SendableFacts, settled: bool) {
-    let Some(mode) = mode() else {
-        return;
-    };
+    let mode = mode();
     match mode.as_str() {
         "trace" => eprintln!("AIM: {} -> {} bytes", source.len(), printed.len()),
         // The build doubles as the gate: a file the fixture corpus never showed would otherwise
@@ -667,38 +572,5 @@ fn report_roundtrip(source: &str, printed: &str, rebuilt: &SendableFacts, settle
             }
         }
         _ => {}
-    }
-}
-
-/// Take `source` through AIM when the bridge is enabled (the text currency).
-pub(crate) fn through_aim(source: String, facts: &SendableFacts) -> String {
-    if mode().is_none() {
-        // `HVOLT_AIM=off` bypasses the stage, not the directive: `es2abc` still needs the
-        // prologue, so the text path writes it the way it always has.
-        return sendable::apply_directives(&source, facts);
-    }
-    let base = base();
-    // Lowering an unimplemented node calls `todo!()`, which would take the build down over the
-    // intermediate layer. Contain it: the transpiled text is always good enough to compile.
-    // The containment needs `panic = "unwind"`; `[profile.release]` sets it, because under
-    // `panic = "abort"` (the pre-P6.1 setting) nothing is caught and the process dies.
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        roundtrip(&source, base, facts)
-    }));
-    let result = match result {
-        Ok(result) => result,
-        Err(_) => Err(format!("unsupported node ({} base)", base.name())),
-    };
-    match result {
-        Ok((printed, settled)) => {
-            report_roundtrip(&source, &printed, facts, settled);
-            printed
-        }
-        // The printer is what writes the prologue on this currency; this path never reached
-        // it, so the text keeps the old writer.
-        Err(error) => {
-            eprintln!("AIM: kept the transpiled text ({error})");
-            sendable::apply_directives(&source, facts)
-        }
     }
 }

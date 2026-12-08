@@ -1,1 +1,0 @@
-ERROR 10905229 ets/pages/Index.ets:3:7 The struct 'BadBoth' can not be decorated with '@ComponentV2' and '@Component', '@Reusable', '@CustomDialog' at the same time.

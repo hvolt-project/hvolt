@@ -1,1 +1,0 @@
-ERROR 10905343 ets/pages/Index.ets:8:4 The '@Trace' can decorate only member 'variables' within a 'class' decorated with '@ObservedV2'.

@@ -2964,7 +2964,6 @@ fn an_implicit_constructor_sendable_class_carries_its_field_type_buffer() {
     };
     let file = match crate::build::lower::ets_transpile::transpile(src, &opts).expect("transpile") {
         crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => nodes,
-        other => panic!("expected aim: {}", other.text()),
     };
     let mut found = false;
     for stmt in &file.statements {

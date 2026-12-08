@@ -1,2 +1,0 @@
-ERROR 10905312 ets/pages/Index.ets:4:3 The inner decorator '@State' cannot be used together with custom decorator.
-ERROR 10905338 ets/pages/Index.ets:4:11 The '@Local' decorator can only be used in a 'struct' decorated with '@ComponentV2'.

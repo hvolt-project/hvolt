@@ -29,9 +29,6 @@ pub(crate) enum PlainFile {
         source: String,
         direct: bool,
     },
-    /// The lowered text: the AIM stage is off, the currency is `ts`, or the file is outside the
-    /// lowering's slice.
-    Text(String),
 }
 
 impl PlainFile {
@@ -41,7 +38,6 @@ impl PlainFile {
             PlainFile::Aim { nodes, source, .. } => {
                 crate::build::lower::aim_stage::print_aim(&source, &nodes)
             }
-            PlainFile::Text(text) => text,
         }
     }
 }
@@ -51,7 +47,6 @@ impl PlainFile {
 ///
 /// The directive prologue is written where `es2abc` reads it: `aim_stage::print_aim` rebuilds
 /// `"use sendable"` / `"use concurrent"` from the flags, so this route never injects the directive
-/// as text. `HVOLT_AIM=off` and `HVOLT_AIM_CURRENCY=ts` keep the old text writer
 /// (`sendable::apply_directives`) as the rollback path, exactly as the transpile route does.
 pub(crate) fn lower_to_aim(
     src: &str,
@@ -82,24 +77,12 @@ pub(crate) fn lower_to_aim(
     // pass chain -- P3's values, P4's `const enum` literals and P5's JavaScript half -- out of
     // every plain `.ts` module. `fixtures/probe-tsnocheck-ts`'s `helper.ts` is exactly that file
     // shape (`D11-4-JS-HALF.md` §1.3/§5).
-    Ok(if crate::build::lower::aim_stage::wants_aim() {
-        match crate::build::lower::aim_stage::aim_file(&opened, &facts) {
-            Ok(nodes) => PlainFile::Aim {
-                nodes,
-                source: opened,
-                direct: false,
-            },
-            // The text is always good enough to compile, and the reason is named on stderr. The
-            // AIM print would have written the prologue, so this path keeps the text writer.
-            Err(reason) => {
-                eprintln!("AIM: kept the lowered text ({reason})");
-                PlainFile::Text(crate::build::ets::sendable::apply_directives(
-                    &opened, &facts,
-                ))
-            }
-        }
-    } else {
-        PlainFile::Text(crate::build::lower::aim_stage::through_aim(opened, &facts))
+    let nodes = crate::build::lower::aim_stage::aim_file(&opened, &facts)
+        .map_err(|reason| format!("plain module does not lower to AIM: {reason}"))?;
+    Ok(PlainFile::Aim {
+        nodes,
+        source: opened,
+        direct: false,
     })
 }
 

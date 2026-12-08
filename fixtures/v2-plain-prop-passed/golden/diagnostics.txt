@@ -1,1 +1,0 @@
-ERROR 10905324 ets/pages/Index.ets:19:26 The 'regular' property 'plain' in the custom component 'PlainChildPassed' cannot be initialized here (forbidden to specify).
