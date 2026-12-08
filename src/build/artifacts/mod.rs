@@ -3,6 +3,7 @@ pub(crate) mod app_pack;
 pub(crate) mod assemble_hap;
 pub(crate) mod export_check;
 pub(crate) mod hap_pack;
+pub(crate) mod hnp_pack;
 pub(crate) mod id_check;
 pub(crate) mod insight_intent;
 pub(crate) mod module_check;

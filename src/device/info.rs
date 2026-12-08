@@ -426,6 +426,50 @@ fn push_field(report: &mut InfoReport, key: &str, value: &str, source: &str) {
     });
 }
 
+/// The payload `device info` answers with; the CLI prints it, the diag archive stores it.
+pub(crate) fn report_json(report: &InfoReport) -> serde_json::Value {
+    let fields: Vec<serde_json::Value> = report
+        .fields
+        .iter()
+        .map(|field| {
+            serde_json::json!({
+                "key": field.key,
+                "value": field.value,
+                "source": field.source,
+            })
+        })
+        .collect();
+    let missing: Vec<serde_json::Value> = report
+        .missing
+        .iter()
+        .map(|entry| serde_json::json!({"key": entry.key, "reason": entry.reason}))
+        .collect();
+    serde_json::json!({
+        "model": report.model,
+        "brand": report.brand,
+        "name": report.name,
+        "os_version": report.os_version,
+        "api_version": report.api_version,
+        "abi": report.abi,
+        "build_type": report.build_type,
+        "kernel": report.kernel,
+        "arch": report.arch,
+        "serial": report.serial,
+        "cores": report.cores,
+        "uptime": report.uptime,
+        "uptime_s": report.uptime_s,
+        "memory_total_kb": report.memory_total_kb,
+        "memory_available_kb": report.memory_available_kb,
+        "storage_total_kb": report.storage_total_kb,
+        "storage_used_kb": report.storage_used_kb,
+        "storage_available_kb": report.storage_available_kb,
+        "fields": fields,
+        "missing": missing,
+        "count": report.fields.len(),
+        "missing_count": report.missing.len(),
+    })
+}
+
 /// `df -k /data` row: Filesystem 1K-blocks Used Available Use% Mounted on.
 pub(crate) fn parse_df(text: &str) -> Option<(u64, u64, u64)> {
     for line in text.lines() {

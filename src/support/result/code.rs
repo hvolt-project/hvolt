@@ -189,6 +189,12 @@ pub const CODES: &[CodeSpec] = &[
         retryable: true,
     },
     CodeSpec {
+        prefix: "DEVICE.DIAG",
+        stage: Stage::Remote,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    CodeSpec {
         prefix: "DEVICE.FAULT",
         stage: Stage::Remote,
         exit: Exit::Failed,

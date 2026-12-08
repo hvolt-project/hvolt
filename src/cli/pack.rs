@@ -14,12 +14,18 @@
 //   * a project with an `EntryCard/` directory at its root gets the card resource package
 //     `build/pack.res` (`res_pack`), which the app carries at its root.
 //
-// What pack does not do: HNP/HQF/APPQF/patch containers, encryption, SO deduplication, and
-// the atomic-service size limits. Those are named later slices, not silent partial output.
+// A `[[app.hnp]]` declaration adds a native software package: `build/<name>.hnp` is assembled
+// from the declared source tree and the built native libs of the named modules (`hnp_pack`),
+// following `hnpcli pack`. The package is standalone; embedding it into a HAP
+// (`--hnp-path`) is a later slice.
+//
+// What pack does not do: HNP installation/running/signing, HAP embedding for HNP,
+// HQF/APPQF/patch containers, encryption, SO deduplication, and the atomic-service size limits.
+// Those are named later slices, not silent partial output.
 
 use std::path::{Path, PathBuf};
 
-use crate::build::artifacts::{app_pack, hap_pack, res_pack};
+use crate::build::artifacts::{app_pack, hap_pack, hnp_pack, res_pack};
 
 /// `hvolt pack`: reassemble the declared packages from build/ without recompiling.
 pub(crate) fn pack(product: Option<String>) {
@@ -149,6 +155,7 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
         .unwrap_or_else(|| declared.default_product_name().to_string());
     let app_config = declared.with_product(&product_name)?;
     let app = &app_config.app;
+    let hnp = hnp_pack::declarations(&root_toml)?;
     let (modules, _) = crate::translator::discover_modules(project, &app_config)?;
 
     // Name what is missing instead of guessing around it.
@@ -189,6 +196,16 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
         }
     }
 
+    // Validate every HNP declaration before writing any package: a bad source or a module
+    // without native output must not leave half a build directory behind.
+    if !hnp.is_empty() {
+        let roots: Vec<(String, PathBuf)> = plans
+            .iter()
+            .map(|plan| (plan.name.clone(), plan.out_dir.join("libs")))
+            .collect();
+        hnp_pack::check(&hnp, project, &roots)?;
+    }
+
     let build_dir = project.join("build");
     let mut packed: Vec<(PlannedPack, PathBuf)> = Vec::with_capacity(plans.len());
     for plan in plans {
@@ -212,6 +229,20 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
     } else {
         None
     };
+
+    // Native software packages: the payload tree plus the built libs of the named modules,
+    // zipped the way `hnpcli pack` writes a `.hnp`.
+    for declaration in &hnp {
+        let roots: Vec<PathBuf> = declaration
+            .modules
+            .iter()
+            .map(|module| module_lib_root(module, &packed))
+            .collect::<Result<_, String>>()?;
+        let out = build_dir.join(format!("{}.hnp", declaration.name));
+        hnp_pack::pack(declaration, project, &roots, &out)?;
+        record_artifact(&out);
+        println!("✓ packed {}", out.display());
+    }
 
     // Signing rides the build's own implementation: the declared materials through `sign_app`,
     // exactly the call `hvolt build` makes. `sign_app` signs every unsigned package in build/,
@@ -303,6 +334,24 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
         bytes,
         sha256,
     })
+}
+
+/// The `libs/` directory of one declared module's build output.
+///
+/// The HNP payload copies `<out_dir>/libs/<abi>/*.so`; a module that produces no package or has
+/// no native libs is named in the error instead of yielding an empty `libs/` tree.
+fn module_lib_root(module: &str, packed: &[(PlannedPack, PathBuf)]) -> Result<PathBuf, String> {
+    let Some((plan, _)) = packed.iter().find(|(plan, _)| plan.name == module) else {
+        return Err(format!(
+            "[app.hnp]: module '{module}' produces no package (declared: {})",
+            packed
+                .iter()
+                .map(|(plan, _)| plan.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    };
+    Ok(plan.out_dir.join("libs"))
 }
 
 /// Assemble `<name>-<product>-unsigned.app` from the built packages and the app-level
@@ -512,6 +561,39 @@ mod tests {
         assert_eq!(app_name(&app), "demo");
         app.name.clear();
         assert_eq!(app_name(&app), "com.example.demo");
+    }
+
+    #[test]
+    fn an_hnp_module_resolves_to_its_built_lib_directory() {
+        let packed = vec![
+            (
+                PlannedPack {
+                    name: "entry".to_string(),
+                    is_hsp: false,
+                    out_dir: PathBuf::from("build/hvolt-out"),
+                },
+                PathBuf::from("build/entry-unsigned.hap"),
+            ),
+            (
+                PlannedPack {
+                    name: "shared".to_string(),
+                    is_hsp: true,
+                    out_dir: PathBuf::from("build/hvolt-out/shared"),
+                },
+                PathBuf::from("build/shared-unsigned.hsp"),
+            ),
+        ];
+        assert_eq!(
+            module_lib_root("entry", &packed).unwrap(),
+            Path::new("build/hvolt-out/libs")
+        );
+        assert_eq!(
+            module_lib_root("shared", &packed).unwrap(),
+            Path::new("build/hvolt-out/shared/libs")
+        );
+        let error = module_lib_root("missing", &packed).unwrap_err();
+        assert!(error.contains("missing"), "{error}");
+        assert!(error.contains("entry, shared"), "{error}");
     }
 
     #[test]

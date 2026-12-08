@@ -387,6 +387,7 @@ mod payload_tests {
                 // test cannot drift from what a real invocation prints.
                 "device.info" => crate::cli::device::info_data(&sample_info()),
                 "device.process" => crate::cli::device::process_data(&sample_processes()),
+                "device.diag" => crate::cli::device::diag_data(&sample_diag()),
                 other => panic!("{other}: a supported command without a payload builder"),
             };
             registry_schema::validate(&payload, &registry_schema::render(shape))
@@ -479,6 +480,38 @@ mod payload_tests {
                 args: "[sysmgr-main]".into(),
             },
         ]
+    }
+
+    /// A realistic diagnostic report: six sections, one truncation, one failed section left out on
+    /// purpose (the sample covers the shape, not the failure path).
+    fn sample_diag() -> crate::device::diag::DiagReport {
+        use crate::device::diag::{DiagLimits, DiagReport, DiagSection};
+        let limits = DiagLimits::default();
+        let section = |name: &str, bytes: u64| DiagSection {
+            name: name.to_string(),
+            bytes,
+            sha256: DIGEST.to_string(),
+            truncated: false,
+            reason: None,
+        };
+        DiagReport {
+            path: std::path::PathBuf::from("hvolt-diag-3DK0124929000096-20261209T004500Z.tar"),
+            bytes: 48_213,
+            sha256: DIGEST.to_string(),
+            serial: Some("3DK0124929000096".to_string()),
+            created_at: 1_797_000_000,
+            created_at_utc: "2026-12-09T00:45:00Z".to_string(),
+            sections: vec![
+                section("manifest.json", 1_024),
+                section("device-info.json", 1_840),
+                section("processes.json", 24_310),
+                section("log.txt", 18_004),
+                section("params.json", 1_118),
+                section("files.json", 1_917),
+            ],
+            failed: Vec::new(),
+            limits,
+        }
     }
 
     /// A payload with an undeclared key is drift: the rendered schema must reject it.

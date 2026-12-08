@@ -368,6 +368,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "系统信息与日志的一键诊断归档",
         capabilities: &["DEV-08"],
         target_scope: TargetScope::Device,
+        data: Some("device.diag.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "diag", "-o", "diag.tar"],
+            why: "固定 allowlist 参数 + info/进程/日志/故障元数据；失败段进 manifest，归档原子落盘",
+        }],
         ..UNTESTED
     },
     CommandSpec {

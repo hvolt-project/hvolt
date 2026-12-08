@@ -140,6 +140,28 @@ pub(crate) fn parse_ps(text: &str) -> Result<Vec<ProcessEntry>, ProcessError> {
     Ok(entries)
 }
 
+/// The payload `device process` answers with; the CLI prints it, the diag archive stores it.
+pub(crate) fn report_json(entries: &[ProcessEntry]) -> serde_json::Value {
+    let processes: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "pid": entry.pid,
+                "ppid": entry.ppid,
+                "user": entry.user,
+                "stat": entry.stat,
+                "rss_kb": entry.rss_kb,
+                "vsz_kb": entry.vsz_kb,
+                "args": entry.args,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "count": processes.len(),
+        "processes": processes,
+    })
+}
+
 /// Keep the rows whose pid or command line matches `needle` (case-insensitive).
 pub(crate) fn filter_entries(entries: Vec<ProcessEntry>, needle: &str) -> Vec<ProcessEntry> {
     let needle = needle.to_lowercase();

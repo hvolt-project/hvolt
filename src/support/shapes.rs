@@ -319,6 +319,67 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.diag.section",
+        doc: "诊断归档里的一个成员与它的摘要",
+        fields: &[
+            field("name", Ty::Str, Presence::Required, "成员名"),
+            field("bytes", Ty::UInt, Presence::Required, "字节数"),
+            field("sha256", Ty::Str, Presence::Required, "成员内容摘要"),
+            field(
+                "truncated",
+                Ty::Bool,
+                Presence::Required,
+                "是否因上限被截断",
+            ),
+            field("reason", Ty::Str, Presence::Nullable, "截断原因"),
+        ],
+    },
+    Shape {
+        id: "device.diag.failure",
+        doc: "诊断归档里失败的一段与原因",
+        fields: &[
+            field("section", Ty::Str, Presence::Required, "段名"),
+            field("reason", Ty::Str, Presence::Required, "失败原因"),
+        ],
+    },
+    Shape {
+        id: "device.diag.data",
+        doc: "`device.diag` 的结果载荷：归档路径、摘要、成员清单与失败清单",
+        fields: &[
+            field("path", Ty::Str, Presence::Required, "归档路径"),
+            field("bytes", Ty::UInt, Presence::Required, "归档字节数"),
+            field("sha256", Ty::Str, Presence::Required, "归档摘要"),
+            field("serial", Ty::Str, Presence::Nullable, "设备序列号"),
+            field(
+                "created_at",
+                Ty::UInt,
+                Presence::Required,
+                "创建时刻（unix 秒）",
+            ),
+            field(
+                "created_at_utc",
+                Ty::Str,
+                Presence::Required,
+                "创建时刻（UTC）",
+            ),
+            field(
+                "sections",
+                Ty::RefList("device.diag.section"),
+                Presence::Required,
+                "成员清单",
+            ),
+            field(
+                "failed",
+                Ty::RefList("device.diag.failure"),
+                Presence::Required,
+                "失败段",
+            ),
+            field("count", Ty::UInt, Presence::Required, "成员数"),
+            field("failed_count", Ty::UInt, Presence::Required, "失败段数"),
+            field("limits", Ty::Obj, Presence::Required, "本次使用的上限"),
+        ],
+    },
+    Shape {
         id: "device.info.field",
         doc: "`device info` 的一个真实字段与产出它的命令",
         fields: &[

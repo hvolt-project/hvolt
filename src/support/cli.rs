@@ -718,6 +718,24 @@ pub enum DevAction {
         #[arg(short = 'd', long)]
         device: Option<String>,
     },
+    /// One reproducible read-only diagnostic archive (manifest, info, process, log, params, faults)
+    Diag {
+        /// Output path (default: hvolt-diag-<serial>-<utc>.tar)
+        #[arg(short = 'o', long)]
+        out: Option<String>,
+        /// Cap the log snapshot at this many bytes
+        #[arg(long)]
+        max_log_bytes: Option<usize>,
+        /// Ask the device for at most this many log lines
+        #[arg(long)]
+        max_log_lines: Option<usize>,
+        /// Answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// Target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
+    },
     /// Run one command on the device (argument boundaries preserved)
     Shell {
         /// Command and its arguments; each element stays one argument

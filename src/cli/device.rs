@@ -80,6 +80,13 @@ pub(crate) fn device_dispatch(action: DevAction) -> Result<(), Error> {
             crate::device::registry::connect(&addr);
             Ok(())
         }
+        crate::support::cli::DevAction::Diag {
+            out,
+            max_log_bytes,
+            max_log_lines,
+            json,
+            device,
+        } => diag(out, max_log_bytes, max_log_lines, json, device),
         crate::support::cli::DevAction::Info { json, device } => info(json, device),
         crate::support::cli::DevAction::Process {
             filter,
@@ -322,46 +329,7 @@ pub(crate) fn info(json: bool, device: Option<String>) -> Result<(), Error> {
 }
 
 pub(crate) fn info_data(report: &crate::device::info::InfoReport) -> serde_json::Value {
-    let fields: Vec<serde_json::Value> = report
-        .fields
-        .iter()
-        .map(|field| {
-            serde_json::json!({
-                "key": field.key,
-                "value": field.value,
-                "source": field.source,
-            })
-        })
-        .collect();
-    let missing: Vec<serde_json::Value> = report
-        .missing
-        .iter()
-        .map(|entry| serde_json::json!({"key": entry.key, "reason": entry.reason}))
-        .collect();
-    serde_json::json!({
-        "model": report.model,
-        "brand": report.brand,
-        "name": report.name,
-        "os_version": report.os_version,
-        "api_version": report.api_version,
-        "abi": report.abi,
-        "build_type": report.build_type,
-        "kernel": report.kernel,
-        "arch": report.arch,
-        "serial": report.serial,
-        "cores": report.cores,
-        "uptime": report.uptime,
-        "uptime_s": report.uptime_s,
-        "memory_total_kb": report.memory_total_kb,
-        "memory_available_kb": report.memory_available_kb,
-        "storage_total_kb": report.storage_total_kb,
-        "storage_used_kb": report.storage_used_kb,
-        "storage_available_kb": report.storage_available_kb,
-        "fields": fields,
-        "missing": missing,
-        "count": report.fields.len(),
-        "missing_count": report.missing.len(),
-    })
+    crate::device::info::report_json(report)
 }
 
 fn info_error(error: crate::device::info::InfoError) -> Error {
@@ -419,24 +387,7 @@ pub(crate) fn process(
 }
 
 pub(crate) fn process_data(entries: &[crate::device::process::ProcessEntry]) -> serde_json::Value {
-    let processes: Vec<serde_json::Value> = entries
-        .iter()
-        .map(|entry| {
-            serde_json::json!({
-                "pid": entry.pid,
-                "ppid": entry.ppid,
-                "user": entry.user,
-                "stat": entry.stat,
-                "rss_kb": entry.rss_kb,
-                "vsz_kb": entry.vsz_kb,
-                "args": entry.args,
-            })
-        })
-        .collect();
-    serde_json::json!({
-        "count": processes.len(),
-        "processes": processes,
-    })
+    crate::device::process::report_json(entries)
 }
 
 fn process_error(error: crate::device::process::ProcessError) -> Error {
@@ -446,6 +397,134 @@ fn process_error(error: crate::device::process::ProcessError) -> Error {
         ProcessError::Remote(_) => "DEVICE.REMOTE",
         ProcessError::Permission(_) => "DEVICE.PERMISSION",
         ProcessError::Protocol(_) => "DEVICE.REMOTE",
+    };
+    Error::new(code(text), error.to_string())
+}
+
+// ─── device.diag ───────────────────────────────────────────────────
+
+/// `hvolt device diag`: one read-only archive, atomically committed, failures in the manifest.
+pub(crate) fn diag(
+    out: Option<String>,
+    max_log_bytes: Option<usize>,
+    max_log_lines: Option<usize>,
+    json: bool,
+    device: Option<String>,
+) -> Result<(), Error> {
+    let started = std::time::Instant::now();
+    let (addr, mut conn) = open_session(device.as_deref(), crate::device::diag::DIAG_IDLE)?;
+    let serial = if addr.contains(':') {
+        None
+    } else {
+        Some(addr.clone())
+    };
+    let mut limits = crate::device::diag::DiagLimits::default();
+    if let Some(bytes) = max_log_bytes {
+        limits.max_log_bytes = bytes;
+    }
+    if let Some(lines) = max_log_lines {
+        limits.max_log_lines = lines;
+    }
+    let path = match out {
+        Some(path) => std::path::PathBuf::from(path),
+        None => default_diag_path(serial.as_deref()),
+    };
+    match crate::device::diag::run(
+        &mut conn,
+        serial.as_deref(),
+        &path,
+        limits,
+        crate::device::diag::DIAG_IDLE,
+    ) {
+        Ok(report) => {
+            let envelope = Envelope::new("device.diag")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(diag_data(&report));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!("✓ {} ({} bytes)", report.path.display(), report.bytes);
+                for section in &report.sections {
+                    let flag = if section.truncated {
+                        section.reason.as_deref().unwrap_or("truncated")
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "  {:<18} {:>9} B  {}{}",
+                        section.name, section.bytes, section.sha256, flag
+                    );
+                }
+                for failure in &report.failed {
+                    eprintln!("✗ {:<18} {}", failure.section, failure.reason);
+                }
+            }
+            Ok(())
+        }
+        Err(error) => Err(fail_with(diag_error(error), "device.diag", &started, json)),
+    }
+}
+
+fn default_diag_path(serial: Option<&str>) -> std::path::PathBuf {
+    let stamp = crate::device::diag::utc_string(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0),
+    )
+    .replace([':', '-'], "");
+    std::path::PathBuf::from(format!(
+        "hvolt-diag-{}-{stamp}.tar",
+        serial.unwrap_or("device")
+    ))
+}
+
+pub(crate) fn diag_data(report: &crate::device::diag::DiagReport) -> serde_json::Value {
+    let sections: Vec<serde_json::Value> = report
+        .sections
+        .iter()
+        .map(|section| {
+            serde_json::json!({
+                "name": section.name,
+                "bytes": section.bytes,
+                "sha256": section.sha256,
+                "truncated": section.truncated,
+                "reason": section.reason,
+            })
+        })
+        .collect();
+    let failed: Vec<serde_json::Value> = report
+        .failed
+        .iter()
+        .map(|failure| serde_json::json!({"section": failure.section, "reason": failure.reason}))
+        .collect();
+    serde_json::json!({
+        "path": report.path.display().to_string(),
+        "bytes": report.bytes,
+        "sha256": report.sha256,
+        "serial": report.serial,
+        "created_at": report.created_at,
+        "created_at_utc": report.created_at_utc,
+        "sections": sections,
+        "failed": failed,
+        "count": report.sections.len(),
+        "failed_count": report.failed.len(),
+        "limits": {
+            "max_log_bytes": report.limits.max_log_bytes,
+            "max_log_lines": report.limits.max_log_lines,
+            "max_processes": report.limits.max_processes,
+            "max_fault_records": report.limits.max_fault_records,
+            "max_archive_bytes": report.limits.max_archive_bytes,
+        },
+    })
+}
+
+fn diag_error(error: crate::device::diag::DiagError) -> Error {
+    use crate::device::diag::DiagError;
+    let text = match &error {
+        DiagError::Io(_) => "IO",
+        DiagError::Usage(_) => "CLI.USAGE",
+        DiagError::Archive(_) => "DEVICE.DIAG",
     };
     Error::new(code(text), error.to_string())
 }
