@@ -257,18 +257,11 @@ pub(crate) struct ProgramLowering {
     report: LowerReport,
     /// Records pushed so far: one per source file.
     records: usize,
-    /// The module declares a `@Sendable` class: every class implicit constructor is a sendable
-    /// method (`SetFunctionKind` `IsMethod` -> NONE), a module-wide fact the reference knows
-    /// before it compiles any single record.
-    module_sendable: bool,
 }
 
 impl ProgramLowering {
-    pub(crate) fn new(module_sendable: bool) -> ProgramLowering {
-        ProgramLowering {
-            module_sendable,
-            ..ProgramLowering::default()
-        }
+    pub(crate) fn new() -> ProgramLowering {
+        ProgramLowering::default()
     }
 
     /// Lower one source file's record into this module.
@@ -281,12 +274,7 @@ impl ProgramLowering {
         file: &aim::AimFile,
         record: &str,
     ) -> Result<LowerReport, LowerError> {
-        let report = super::record::lower_record_into(
-            &mut self.program,
-            file,
-            record,
-            self.module_sendable,
-        )?;
+        let report = super::record::lower_record_into(&mut self.program, file, record)?;
         self.report.absorb(report.clone());
         self.report.literal_arrays = self.program.literals.len();
         self.records += 1;
@@ -323,10 +311,7 @@ where
     I: IntoIterator<Item = (&'a aim::AimFile, &'a str)>,
 {
     let pairs: Vec<(&aim::AimFile, &str)> = files.into_iter().collect();
-    let module_sendable = pairs
-        .iter()
-        .any(|(file, _)| super::record::file_has_sendable(file));
-    let mut lowering = ProgramLowering::new(module_sendable);
+    let mut lowering = ProgramLowering::new();
     for (file, record) in pairs {
         lowering.push(file, record)?;
     }

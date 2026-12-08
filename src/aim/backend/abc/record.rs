@@ -73,7 +73,7 @@ const MODULE_ENTRY: &str = "func_main_0";
 /// `moduleRecordIdx` from the imports and exports.
 pub(crate) fn lower_record(file: &aim::AimFile, record: &str) -> Result<Lowered, LowerError> {
     let mut program = SkeletonProgram::new();
-    let report = lower_record_into(&mut program, file, record, file_has_sendable(file))?;
+    let report = lower_record_into(&mut program, file, record)?;
     Ok(Lowered { program, report })
 }
 
@@ -397,7 +397,6 @@ pub(crate) fn lower_record_into(
     program: &mut SkeletonProgram,
     file: &aim::AimFile,
     record: &str,
-    module_sendable: bool,
 ) -> Result<LowerReport, LowerError> {
     let mut report = LowerReport::default();
 
@@ -526,7 +525,7 @@ pub(crate) fn lower_record_into(
     // (`VariableEnvScope classEnvScope`, `:384-385`) then its buffers
     // (`CreateClassPublicBuffer`, `:402`; sendable: field-type then public, `:633-681`)
     // (`ir/base/classDefinition.cpp:130-220`) -> `func_main_0`'s own entry env last.
-    let sources = flattened_sources(file, record, &mut report, module_sendable);
+    let sources = flattened_sources(file, record, &mut report);
     let filed_names: Vec<String> = sources
         .iter()
         .map(|source| {
@@ -1928,33 +1927,21 @@ fn kind_function(
     KIND_FUNCTION | if sendable { KIND_SENDABLE_FUNCTION } else { 0 }
 }
 
-/// Whether a file declares any `@Sendable` class (the module-wide sendable regime fact).
-pub(crate) fn file_has_sendable(file: &aim::AimFile) -> bool {
-    file.statements.iter().any(|statement| match statement {
-        aim::Statement::Declaration(aim::Declaration::Class(class)) => class.directives.sendable,
-        aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::ExportDefault(export)) => {
-            matches!(&export.declaration, aim::ExportDefaultDeclarationKind::Class(class) if class.directives.sendable)
-        }
-        _ => false,
-    })
-}
-
 pub(crate) fn flattened_sources<'a>(
     file: &'a aim::AimFile,
     record: &str,
     report: &mut LowerReport,
-    module_sendable: bool,
 ) -> Vec<FlatMethod<'a>> {
     let mut methods: Vec<FlatMethod<'a>> = Vec::new();
     for statement in &file.statements {
         match statement {
             aim::Statement::Declaration(declaration) => {
-                declaration_methods(declaration, &mut methods, report, module_sendable);
+                declaration_methods(declaration, &mut methods, report);
             }
             aim::Statement::ModuleDeclaration(module) => match module {
                 aim::ModuleDeclaration::ExportNamed(export) => {
                     if let Some(declaration) = &export.declaration {
-                        declaration_methods(declaration, &mut methods, report, module_sendable);
+                        declaration_methods(declaration, &mut methods, report);
                     } else {
                         for _ in &export.specifiers {
                             count(report, "export-binding");
@@ -1963,7 +1950,7 @@ pub(crate) fn flattened_sources<'a>(
                 }
                 aim::ModuleDeclaration::ExportDefault(export) => match &export.declaration {
                     aim::ExportDefaultDeclarationKind::Class(class) => {
-                        class_methods(class, &class.name, &mut methods, report, module_sendable);
+                        class_methods(class, &class.name, &mut methods, report);
                     }
                     aim::ExportDefaultDeclarationKind::Function(function) => {
                         if mangle::function_is_bound(function) {
@@ -2057,7 +2044,6 @@ pub(crate) fn flattened_sources<'a>(
             None,
             &mut methods,
             report,
-            false,
         );
         if methods.len() > before {
             methods[before].expected_property_count = component_expected_property_count(component);
@@ -3264,7 +3250,7 @@ fn namespace_declaration_methods<'a>(
                     Some(function as *const aim::FunctionDeclaration as usize);
             }
         }
-        aim::Declaration::Class(class) => class_methods(class, &class.name, methods, report, false),
+        aim::Declaration::Class(class) => class_methods(class, &class.name, methods, report),
         aim::Declaration::Enum(declaration) => push_enum_source(declaration, methods, report),
         aim::Declaration::Namespace(inner) => push_namespace_source(inner, methods, report),
         // A TypeScript-only declaration owns no function: the binding is filed by the binder
@@ -3435,7 +3421,7 @@ fn push_closure<'a>(
             } else {
                 class.name.as_str()
             };
-            class_methods(class, scope_name, methods, report, false);
+            class_methods(class, scope_name, methods, report);
             return;
         }
     };
@@ -3507,7 +3493,6 @@ fn push_implicit_constructor<'a>(
     class: Option<&'a aim::ClassDeclaration>,
     methods: &mut Vec<FlatMethod<'a>>,
     report: &mut LowerReport,
-    module_sendable: bool,
 ) {
     if has_constructor {
         return;
@@ -3529,9 +3514,7 @@ fn push_implicit_constructor<'a>(
         // `SetFunctionKind` (`compiler/core/pandagen.cpp:52-105`): a `@Sendable` class's
         // implicit constructor is a sendable *method* (`IsMethod` -> `GetMethodKind` -> NONE),
         // while a regular class's implicit constructor is a constructor function (FUNCTION).
-        function_kind: if class.map(|c| c.directives.sendable).unwrap_or(false)
-            || (module_sendable && class.is_some())
-        {
+        function_kind: if class.map(|c| c.directives.sendable).unwrap_or(false) {
             KIND_NONE
         } else {
             KIND_FUNCTION
@@ -3663,7 +3646,6 @@ fn declaration_methods<'a>(
     declaration: &'a aim::Declaration,
     methods: &mut Vec<FlatMethod<'a>>,
     report: &mut LowerReport,
-    module_sendable: bool,
 ) {
     match declaration {
         aim::Declaration::Function(function) => {
@@ -3701,9 +3683,7 @@ fn declaration_methods<'a>(
                     Some(function as *const aim::FunctionDeclaration as usize);
             }
         }
-        aim::Declaration::Class(class) => {
-            class_methods(class, &class.name, methods, report, module_sendable)
-        }
+        aim::Declaration::Class(class) => class_methods(class, &class.name, methods, report),
         // A TypeScript-only declaration owns no function: see
         // `namespace_declaration_methods`.
         aim::Declaration::Interface(_) | aim::Declaration::TypeAlias(_) => {}
@@ -3735,7 +3715,6 @@ fn class_methods<'a>(
     scope_name: &str,
     methods: &mut Vec<FlatMethod<'a>>,
     report: &mut LowerReport,
-    module_sendable: bool,
 ) {
     // `ProcessNodeInStaticInitializer` binds the static initializer before the constructor and
     // before the members (`binder/binder.cpp:644`), so `mangle` registers it first and the
@@ -3797,12 +3776,9 @@ fn class_methods<'a>(
                 Some(class),
                 methods,
                 report,
-                module_sendable,
             );
-            // `GetExpectedPropertyCount` (`compiler/core/pandagen.cpp:117-138`): a regular
-            // constructor carries its class count; a `@Sendable` class's implicit constructor is
-            // a method (`IsMethod` branch -> zero), so it takes no
-            // `_ESExpectedPropertyCountAnnotation`.
+            // The same-version hvigor harvest carries only the slot-number annotation on a
+            // sendable implicit constructor; retain the established zero expected count.
             if methods.len() > before && !class.directives.sendable {
                 methods[before].expected_property_count = class_expected_property_count(class);
             }

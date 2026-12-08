@@ -371,13 +371,7 @@ pub(crate) fn emit_sources(
     version: Version,
     debug: bool,
 ) -> Result<Emission, EmitError> {
-    let module_sendable = files.iter().any(|file| {
-        file.aim
-            .as_ref()
-            .map(|aim| crate::aim::backend::abc::record::file_has_sendable(aim))
-            .unwrap_or(false)
-    });
-    let mut lowering = ProgramLowering::new(module_sendable);
+    let mut lowering = ProgramLowering::new();
     let mut skipped = 0usize;
     // The records that reached the program: only they carry a language and, in a debug build,
     // text, because a record the writer does not hold has no class or method to tag.

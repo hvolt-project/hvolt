@@ -114,6 +114,8 @@ pub(crate) fn attribute_chain(
 /// needs the same payloads as nodes, which is what this struct is.
 #[derive(Clone)]
 pub(crate) struct DeclarativeDeclaration {
+    /// Owning struct for a member; None for a top-level function.
+    pub(crate) owner: Option<String>,
     /// The declaration's name (`ets::Builder::name` / `ets::ExtendFn::name`).
     pub(crate) name: String,
     /// Where the declaration starts in the **source**: its first decorator's offset, i.e. the
@@ -189,6 +191,7 @@ pub(crate) fn declarative_declarations(source: &str) -> Vec<DeclarativeDeclarati
                 &block,
                 DeclarativeParts {
                     name,
+                    owner: entry.name().map(str::to_string),
                     start,
                     exported: false,
                     params_text,
@@ -288,6 +291,7 @@ fn declaration_of_item(
         &block,
         DeclarativeParts {
             name,
+            owner: None,
             start,
             exported,
             params_text,
@@ -300,6 +304,7 @@ fn declaration_of_item(
 /// declaration (`clippy::too_many_arguments` and §5.6 both want it that way).
 struct DeclarativeParts {
     name: String,
+    owner: Option<String>,
     start: usize,
     exported: bool,
     params_text: String,
@@ -317,6 +322,7 @@ fn declarative_body(
     match kind {
         DeclarativeKind::Builder => DeclarativeDeclaration {
             name: parts.name,
+            owner: parts.owner,
             start: parts.start,
             exported: parts.exported,
             params_text: parts.params_text,
@@ -326,6 +332,7 @@ fn declarative_body(
         },
         DeclarativeKind::Chain => DeclarativeDeclaration {
             name: parts.name,
+            owner: parts.owner,
             start: parts.start,
             exported: parts.exported,
             params_text: parts.params_text,

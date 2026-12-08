@@ -1595,6 +1595,9 @@ mod retire_verify {
         let Ok(binary) = std::env::var("HVOLT_BIN") else {
             panic!("RETIRE HVOLT_BIN is required (the product build under test)");
         };
+        let fixtures_root = std::env::var_os("HVOLT_RETIRE_FIXTURES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("fixtures"));
         let jobs: usize = std::env::var("HVOLT_RETIRE_JOBS")
             .ok()
             .and_then(|value| value.parse().ok())
@@ -1604,7 +1607,7 @@ mod retire_verify {
         fs::create_dir_all(&abc_dir).expect("create abc dir");
         let work = out_root.join("work");
         fs::create_dir_all(&work).expect("create work dir");
-        let mut dirs: Vec<PathBuf> = fs::read_dir("fixtures")
+        let mut dirs: Vec<PathBuf> = fs::read_dir(&fixtures_root)
             .expect("fixtures dir")
             .flatten()
             .map(|entry| entry.path())

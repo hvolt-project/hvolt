@@ -3,252 +3,259 @@
 # ====================
 # LITERALS
 
-0 0x84a6 { 10 [ string:"id", i32:16777229, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-1 0x8414 { 10 [ string:"id", i32:16777217, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-10 0x86c8 { 2 [ string:"message", null_value:0, ]}
-100 0x853f { 10 [ string:"id", i32:16777248, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-101 0x90aa { 10 [ string:"id", i32:16777236, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-102 0x90dd { 4 [ string:"url", null_value:0, string:"name", null_value:0, ]}
-103 0x7ede { 12 [ string:"title", null_value:0, string:"titleFontSize", null_value:0, string:"icons", null_value:0, string:"iconSize", null_value:0, string:"onFClick", null_value:0, string:"onSClick", null_value:0, ]}
-104 0x7ce9 { 9 [ i32:4, string:"deepRenderFunction", i32:0, string:"index", i32:1, string:"item", i32:2, string:"itemCreation", i32:3, ]}
-105 0x86b2 { 4 [ string:"reset", method:#~@8>#reset, method_affiliate:0, i32:1, ]}
-106 0x92f8 { 3 [ i32:1, string:"item", i32:0, ]}
-107 0x78c7 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-108 0x7f3f { 10 [ string:"id", i32:125831440, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-109 0x941f { 4 [ string:"scrollForward", null_value:0, string:"scrollBackward", null_value:0, ]}
-11 0x95ac { 3 [ i32:1, string:"this", i32:0, ]}
-110 0x7b3c { 2 [ string:"overflow", null_value:0, ]}
-111 0x78fa { 10 [ string:"id", i32:16777230, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-112 0x7c04 { 4 [ string:"top", i32:10, string:"bottom", i32:10, ]}
-113 0x7968 { 3 [ i32:1, string:"this", i32:0, ]}
-114 0x7763 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-115 0x88bc { 19 [ string:"setInitiallyProvidedValue", method:#~@14>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@14>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@14>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@14>#aboutToBeDeleted, method_affiliate:0, string:"initialRender", method:#~@14>#initialRender, method_affiliate:0, string:"rerender", method:#~@14>#rerender, method_affiliate:0, i32:6, ]}
-116 0x1ae0 
-117 0x8152 { 10 [ string:"id", i32:16777245, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-118 0x910f { 10 [ string:"id", i32:16777236, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-119 0x740d { 41 [ string:"SubscriptionInfo", string:"ConfigData", string:"AppConfig", string:"UIConfig", string:"EventHub", string:"isON", string:"customAnimationUtil", string:"customVibrator", string:"SocketProxy", string:"ClashViewModel", string:"Xb_GetResourceStringHolder", string:"Xb_Share", string:"Xb_PreferenceUtil", string:"Xb_ToastUtil", string:"PopupBuilder", string:"CellularData", string:"initialRender", string:"Nothing", string:"TopBar", string:"RoundButton", string:"ConfigAdd", string:"ImportConfigFromURL", string:"ImportConfigFromFile", string:"QRCodeDialog", string:"CustomConfirmDialog", string:"ConfigurationPage", string:"onDisappear", string:"paramsLambda", string:"forEachItemGenFunction", string:"itemCreation2", string:"builder", string:"deepRenderFunction", string:"configListLongPressCtxMenus", string:"FloatAddButton", string:"configListLongPressCtxMenuBuilder", string:"ConfigAddBindSheetBuilder", string:"LoadingBuilder", string:"SortBuilder", string:"aboutToAppear", string:"loadConfig", string:"exportConfig", ]}
-12 0x827c { 3 [ i32:1, string:"this", i32:0, ]}
-120 0x82e6 { 10 [ string:"id", i32:125831521, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-121 0x7c1c { 10 [ string:"id", i32:16777246, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-122 0x77e2 { 10 [ string:"id", i32:125831600, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-123 0x850c { 10 [ string:"id", i32:16777216, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-124 0x8585 { 3 [ i32:1, string:"tip", i32:0, ]}
-126 0x797b { 2 [ string:"Icon2", null_value:0, ]}
-127 0x89ca { 16 [ string:"setInitiallyProvidedValue", method:#~@18>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@18>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@18>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@18>#aboutToBeDeleted, method_affiliate:0, string:"setController", method:#~@18>#setController, method_affiliate:1, i32:5, ]}
-128 0x8a91 { 95 [ i32:47, string:"ProfileType", i32:0, string:"SocketProxy", i32:1, string:"AppConfig", i32:2, string:"UIConfig", i32:3, string:"isON", i32:4, string:"NewConfigData", i32:5, string:"TAB_CONTENT_TITLE_SYMBOL_FONT_SIZE", i32:6, string:"CustomConfirmDialog", i32:7, string:"Xb_ToastUtil", i32:8, string:"BIND_SHEET_CONTAINER_HEIGHT", i32:9, string:"componentName", i32:10, string:"Xb_PreferenceUtil", i32:11, string:"TAB_CONTENT_TITLE_HEIGHT", i32:12, string:"TopBar", i32:13, string:"getResourceString", i32:14, string:"TAB_CONTENT_TITLE_FONT_SIZE", i32:15, string:"Nothing", i32:16, string:"LIST_SPACE", i32:17, string:"TabContentTitleMargin", i32:18, string:"CONTENT_END_OFFSET_150", i32:19, string:"ListLanes", i32:20, string:"ListGutter", i32:21, string:"customAnimationUtil", i32:22, string:"BORDER_RADIUS_20", i32:23, string:"customVibrator", i32:24, string:"PopupBuilder", i32:25, string:"PopTips", i32:26, string:"LIST_ITEM_PADDING", i32:27, string:"convertTime", i32:28, string:"CellularData", i32:29, string:"EventHub", i32:30, string:"EventKey", i32:31, string:"RoundButton", i32:32, string:"Xb_TabBarVertical", i32:33, string:"icon_tertiary", i32:34, string:"ConfigAdd", i32:35, string:"QRCodeDialog", i32:36, string:"ImportConfigFromFile", i32:37, string:"ImportConfigFromURL", i32:38, string:"BIND_SHEET_TITLE_CONTAINER_HEIGHT", i32:39, string:"BIND_SHEET_DRAG_BAR_HEIGHT", i32:40, string:"NavigationListPadding", i32:41, string:"Xb_Share", i32:42, string:"ClashViewModel", i32:43, string:"APP_LINKING", i32:44, string:"Xb_GetResourceString", i32:45, string:"ConfigurationPage", i32:46, ]}
-129 0x93c8 { 4 [ string:"strokeWidth", null_value:0, string:"color", null_value:0, ]}
-13 0x8d90 { 3 [ i32:1, string:"this", i32:0, ]}
-130 0x18a7 { 2 [ string:"EntryAbility", string:"onWindowStageCreate", ]}
-131 0x8a51 { 12 [ string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", string:"pagePath", string:"pages/Index", string:"pageFullPath", string:"entry/src/main/ets/pages/Index", string:"integratedHsp", string:"false", string:"moduleType", string:"followWithHap", ]}
-132 0x7e78 { 10 [ string:"id", i32:16777245, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-133 0x7cc5 { 6 [ string:"builder", null_value:0, string:"onWillDismiss", u1:0, string:"autoCancel", u1:0, ]}
-134 0x7894 { 10 [ string:"id", i32:125831910, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-135 0x7d25 { 2 [ string:"space", null_value:0, ]}
-136 0x8703 { 1 [ i32:0, ]}
-137 0x7dcc { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-138 0x7f0c { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-139 0x81a8 { 4 [ string:"value", null_value:0, string:"changeEvent", null_value:0, ]}
-14 0x884c { 13 [ string:"setInitiallyProvidedValue", method:#~@13>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@13>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@13>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@13>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
-140 0x792d { 14 [ string:"utd", null_value:0, string:"content", null_value:0, string:"thumbnailUri", null_value:0, string:"title", null_value:0, string:"description", null_value:0, string:"label", string:"", string:"uri", string:"", ]}
-141 0x8fb5 { 2 [ string:"configData", null_value:0, ]}
-142 0x7bf6 { 2 [ string:"space", i32:2, ]}
-143 0x8950 { 13 [ string:"setInitiallyProvidedValue", method:#~@16>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@16>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@16>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@16>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
-144 0x7b09 { 10 [ string:"id", i32:125830983, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-145 0x7c5a { 10 [ string:"preview", null_value:0, string:"previewAnimationOptions", null_value:0, string:"placement", null_value:0, string:"aboutToAppear", null_value:0, string:"aboutToDisappear", null_value:0, ]}
-146 0x7a65 { 4 [ string:"value", null_value:0, string:"group", string:"configGroup", ]}
-147 0x8795 { 13 [ string:"setInitiallyProvidedValue", method:#~@f>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@f>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@f>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@f>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
-148 0x77c9 { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
-15 0x8598 { 2 [ string:"level", null_value:0, ]}
-150 0x9214 { 3 [ i32:1, string:"this", i32:0, ]}
-151 0x18f5 { 19 [ string:"onCreate", method:#~@0>#onCreate, method_affiliate:2, string:"onDestroy", method:#~@0>#onDestroy, method_affiliate:0, string:"onWindowStageCreate", method:#~@0>#onWindowStageCreate, method_affiliate:1, string:"onWindowStageDestroy", method:#~@0>#onWindowStageDestroy, method_affiliate:0, string:"onForeground", method:#~@0>#onForeground, method_affiliate:0, string:"onBackground", method:#~@0>#onBackground, method_affiliate:0, i32:6, ]}
-152 0x9362 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-153 0x75ff { 10 [ string:"id", i32:16777220, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-154 0x85a3 { 10 [ string:"id", i32:16777240, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-155 0x898d { 13 [ string:"setInitiallyProvidedValue", method:#~@17>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@17>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@17>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@17>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
-156 0x81c5 { 22 [ string:"detents", null_value:0, string:"backgroundColor", null_value:0, string:"showClose", null_value:0, string:"dragBar", u1:0, string:"preferType", null_value:0, string:"scrollSizeMode", null_value:0, string:"onWillAppear", null_value:0, string:"onWillDismiss", null_value:0, string:"onWillDisappear", null_value:0, string:"onDisappear", null_value:0, string:"onWillSpringBackWhenDismiss", null_value:0, ]}
-157 0x7c81 { 2 [ string:"scale", null_value:0, ]}
-158 0x8e47 { 10 [ string:"id", i32:16777246, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-159 0x767e { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-16 0x8447 { 12 [ string:"builder", null_value:0, string:"cancel", null_value:0, string:"autoCancel", u1:1, string:"alignment", null_value:0, string:"width", i32:328, string:"backgroundColor", null_value:0, ]}
-160 0x860b { 1 [ i32:0, ]}
-161 0x91e4 { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:902, string:"col", i32:7, ]}
-162 0x8dd6 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-163 0x76b1 { 10 [ string:"id", i32:16777241, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-164 0x955a { 10 [ string:"id", i32:16777249, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-165 0x7fd3 { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-166 0x764b { 10 [ string:"id", i32:125831551, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-167 0x7632 { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
-168 0x7aad { 2 [ string:"checkedBackgroundColor", null_value:0, ]}
-169 0x811f { 10 [ string:"id", i32:125831551, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-17 0x75cc { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-170 0x787b { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
-171 0x7bb8 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-172 0x7796 { 10 [ string:"id", i32:16777237, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-173 0x7afb { 2 [ string:"name", string:"CellularData", ]}
-174 0x7f72 { 10 [ string:"id", i32:125831551, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-175 0x7e21 { 2 [ string:"name", null_value:0, ]}
-176 0x8c7b { 10 [ string:"id", i32:16777233, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-177 0x85d6 { 8 [ string:"left", i32:14, string:"right", i32:14, string:"top", i32:5, string:"bottom", i32:5, ]}
-178 0x8d6f { 3 [ i32:1, string:"this", i32:0, ]}
-179 0x9011 { 2 [ string:"configData", null_value:0, ]}
-18 0x8fc0 { 2 [ string:"configData", null_value:0, ]}
-180 0x94a8 { 10 [ string:"id", i32:16777247, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-181 0x8f64 { 4 [ string:"left", null_value:0, string:"right", null_value:0, ]}
-182 0x9206 { 2 [ string:"name", string:"ConfigAdd", ]}
-183 0x8913 { 13 [ string:"setInitiallyProvidedValue", method:#~@15>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@15>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@15>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@15>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
-184 0x9057 { 10 [ string:"id", i32:16777231, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-185 0x7b47 { 10 [ string:"id", i32:16777242, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-186 0x8f06 { 4 [ string:"duration", null_value:0, string:"curve", null_value:0, ]}
-187 0x8656 { 1 [ i32:0, ]}
-188 0x8e3c { 2 [ string:"overflow", null_value:0, ]}
-189 0x8ec1 { 4 [ string:"left", null_value:0, string:"right", null_value:0, ]}
-19 0x7d42 { 4 [ string:"scrollForward", null_value:0, string:"scrollBackward", null_value:0, ]}
-190 0x7ac3 { 2 [ string:"info", null_value:0, ]}
-191 0x869c { 4 [ string:"vibratorTriggerOfHapticClockTimer", method:#~@7<#vibratorTriggerOfHapticClockTimer, method_affiliate:0, i32:0, ]}
-192 0x9275 { 10 [ string:"id", i32:16777228, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-193 0x82cd { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
-194 0x861d { 1 [ i32:0, ]}
-195 0x7bad { 2 [ string:"windowId", null_value:0, ]}
-196 0x9534 { 8 [ string:"radius", i32:15, string:"offsetY", i32:4, string:"color", null_value:0, string:"type", null_value:0, ]}
-197 0x7e5f { 2 [ string:"name", string:"Nothing", ]}
-198 0x87d2 { 13 [ string:"setInitiallyProvidedValue", method:#~@11>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@11>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@11>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@11>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
-199 0x829a { 10 [ string:"id", i32:16777224, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-2 0x8fed { 2 [ string:"configData", null_value:0, ]}
-20 0x7d30 { 4 [ string:"left", null_value:0, string:"right", null_value:0, ]}
-200 0x880f { 13 [ string:"setInitiallyProvidedValue", method:#~@12>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@12>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@12>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@12>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
-201 0x81ba { 2 [ string:"builder", null_value:0, ]}
-202 0x8249 { 10 [ string:"id", i32:16777243, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-203 0x8cd1 { 4 [ string:"message", null_value:0, string:"duration", i32:3000, ]}
-204 0x806c { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:442, string:"col", i32:11, ]}
-205 0x76e4 { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
-206 0x7986 { 10 [ string:"id", i32:125831481, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-207 0x93da { 10 [ string:"id", i32:125831013, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-208 0x84d9 { 10 [ string:"id", i32:16777228, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-209 0x8782 { 3 [ string:"", string:"", string:"", ]}
-21 0x90ef { 8 [ string:"theDialogTitle", null_value:0, string:"QRCodeParam", null_value:0, string:"confirm", null_value:0, string:"cancel", null_value:0, ]}
-210 0x8f56 { 2 [ string:"left", i32:5, ]}
-211 0x819a { 2 [ string:"name", string:"TopBar", ]}
-212 0x7d83 { 2 [ string:"name", null_value:0, ]}
-213 0x9142 { 4 [ string:"url", null_value:0, string:"name", null_value:0, ]}
-214 0x8398 { 10 [ string:"id", i32:125831520, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-215 0x7fa5 { 12 [ string:"title", null_value:0, string:"titleFontSize", null_value:0, string:"icons", null_value:0, string:"iconSize", null_value:0, string:"onFClick", null_value:0, string:"onSClick", null_value:0, ]}
-216 0x9154 { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:906, string:"col", i32:7, ]}
-218 0x8749 { 7 [ string:"putSync", method:#~@c<#putSync, method_affiliate:2, string:"save", method:#~@c<#save, method_affiliate:0, i32:0, ]}
-219 0x7beb { 2 [ string:"overflow", null_value:0, ]}
-22 0x7d54 { 4 [ string:"refreshing", null_value:0, string:"builder", null_value:0, ]}
-220 0x8faa { 2 [ string:"message", null_value:0, ]}
-221 0x7580 { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
-222 0x7d66 { 4 [ string:"value", null_value:0, string:"changeEvent", null_value:0, ]}
-223 0x92ed { 2 [ string:"message", null_value:0, ]}
-224 0x7c8c { 2 [ i32:1, f64:1.1, ]}
-225 0x8602 { 1 [ i32:0, ]}
-226 0x908a { 8 [ string:"theDialogTitle", null_value:0, string:"QRCodeParam", null_value:0, string:"confirm", null_value:0, string:"cancel", null_value:0, ]}
-227 0x7b7a { 10 [ string:"id", i32:125830983, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-228 0x8fcb { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:934, string:"col", i32:9, ]}
-229 0x8e7a { 9 [ i32:4, string:"deepRenderFunction", i32:0, string:"index", i32:1, string:"itemCreation", i32:2, string:"item", i32:3, ]}
-23 0x7a7a { 10 [ string:"id", i32:16777226, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-230 0x8626 { 10 [ string:"on", method:#~@4<#on, method_affiliate:2, string:"off", method:#~@4<#off, method_affiliate:1, string:"sendEvent", method:#~@4<#sendEvent, method_affiliate:1, i32:0, ]}
-231 0x9350 { 4 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, ]}
-232 0x950e { 2 [ string:"bottom", i32:20, ]}
-233 0x926c { 1 [ string:"#E6E54E36", ]}
-234 0x76fd { 10 [ string:"id", i32:125831499, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-235 0x7af0 { 2 [ string:"info", null_value:0, ]}
-236 0x8185 { 4 [ string:"x", i32:0, string:"y", null_value:0, ]}
-237 0x7d8e { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-238 0x8eab { 2 [ string:"space", null_value:0, ]}
-239 0x865f { 13 [ string:"isOpacity", method:#~@6<#isOpacity, method_affiliate:1, string:"isClickEffect", method:#~@6<#isClickEffect, method_affiliate:1, string:"isScaleTran", method:#~@6<#isScaleTran, method_affiliate:2, string:"getFloatButtonTransition", method:#~@6<#getFloatButtonTransition, method_affiliate:2, i32:0, ]}
-24 0x7e6d { 2 [ string:"alignContent", null_value:0, ]}
-240 0x79c4 { 10 [ string:"id", i32:125831481, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-241 0x9176 { 4 [ string:"theDialogTitle", null_value:0, string:"QRCodeParam", null_value:0, ]}
-242 0x8f4b { 2 [ string:"overflow", null_value:0, ]}
-243 0x8614 { 1 [ i32:0, ]}
-25 0x7730 { 10 [ string:"id", i32:16777255, string:"type", i32:20000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-26 0x7a19 { 2 [ string:"Icon2", null_value:0, ]}
-27 0x80ae { 2 [ string:"message", null_value:0, ]}
-28 0x9431 { 7 [ i32:3, string:"result", i32:0, string:"fileName", i32:1, string:"this", i32:2, ]}
-29 0x903e { 2 [ string:"configData", null_value:0, ]}
-3 0x7599 { 10 [ string:"id", i32:125831624, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-30 0x91cd { 1 [ string:"'文档|.yaml'", ]}
-31 0x8d3c { 10 [ string:"id", i32:16777225, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-32 0x7ace { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:500, string:"col", i32:27, ]}
-33 0x7d78 { 2 [ string:"message", null_value:0, ]}
-34 0x83fe { 2 [ string:"message", null_value:0, ]}
-35 0x8ff8 { 2 [ string:"name", string:"ImportConfigFromURL", ]}
-36 0x8d82 { 2 [ string:"message", string:"更新所有配置成功", ]}
-37 0x8ed3 { 10 [ string:"id", i32:16777238, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-38 0x92ba { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-39 0x92a8 { 4 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, ]}
-4 0x834c { 10 [ string:"id", i32:16777239, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-40 0x9006 { 2 [ string:"configData", null_value:0, ]}
-41 0x8f76 { 3 [ i32:1, string:"this", i32:0, ]}
-42 0x828f { 2 [ string:"message", null_value:0, ]}
-43 0x7cac { 2 [ string:"windowId", null_value:0, ]}
-44 0x8f97 { 3 [ i32:1, string:"this", i32:0, ]}
-45 0x9239 { 10 [ string:"id", i32:125831543, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-46 0x94db { 10 [ string:"id", i32:16777245, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-47 0x901c { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:931, string:"col", i32:9, ]}
-48 0x931d { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-49 0x930b { 4 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, ]}
-5 0x7cb7 { 2 [ string:"count", i32:1, ]}
-50 0x8f18 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-51 0x7dff { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:472, string:"col", i32:11, ]}
-52 0x7d1a { 2 [ string:"offsetRemain", null_value:0, ]}
-53 0x8ce6 { 10 [ string:"id", i32:16777232, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-54 0x7dc1 { 2 [ string:"name", null_value:0, ]}
-55 0x80ec { 10 [ string:"id", i32:125831440, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-56 0x7a57 { 2 [ string:"name", string:"RoundButton", ]}
-57 0x80b9 { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-58 0x7a24 { 10 [ string:"id", i32:125831481, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-59 0x91d6 { 2 [ string:"name", string:"QRCodeDialog", ]}
-6 0x8572 { 3 [ i32:1, string:"this", i32:0, ]}
-60 0x8478 { 12 [ string:"title", null_value:0, string:"cancelText", null_value:0, string:"confirmText", null_value:0, string:"cancelButtonBackgroundColor", null_value:0, string:"cancel", null_value:0, string:"confirm", null_value:0, ]}
-61 0x808e { 8 [ string:"title", null_value:0, string:"titleFontSize", null_value:0, string:"icons", null_value:0, string:"iconSize", null_value:0, ]}
-62 0x8d19 { 8 [ string:"duration", null_value:0, string:"iterations", i32:1, string:"playMode", null_value:0, string:"curve", null_value:0, ]}
-63 0x8cae { 8 [ string:"duration", null_value:0, string:"iterations", i32:1, string:"playMode", null_value:0, string:"curve", null_value:0, ]}
-64 0x9049 { 2 [ string:"name", string:"ImportConfigFromFile", ]}
-65 0x958d { 6 [ string:"bottom", null_value:0, string:"right", i32:15, string:"left", i32:15, ]}
-66 0x7572 { 2 [ string:"message", string:"当前设备暂不支持系统分享功能！", ]}
-67 0x194c { 3 [ i32:1, string:"DOMAIN", i32:0, ]}
-68 0x91bb { 4 [ string:"url", null_value:0, string:"name", null_value:0, ]}
-69 0x9188 { 10 [ string:"id", i32:16777236, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-7 0x7848 { 10 [ string:"id", i32:16777234, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-70 0x79b9 { 2 [ string:"Icon2", null_value:0, ]}
-71 0x940d { 4 [ string:"duration", null_value:0, string:"curve", null_value:0, ]}
-72 0x876c { 4 [ string:"showToast", method:#~@d<#showToast, method_affiliate:1, i32:0, ]}
-73 0x870c { 13 [ string:"inputInfo", method:#~@b<#inputInfo, method_affiliate:1, string:"sharePlant", method:#~@b<#sharePlant, method_affiliate:1, string:"immersiveListening", method:#~@b<#immersiveListening, method_affiliate:1, string:"immersiveDisablingListening", method:#~@b<#immersiveDisablingListening, method_affiliate:1, i32:0, ]}
-74 0x8319 { 10 [ string:"id", i32:125831041, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-75 0x8006 { 10 [ string:"id", i32:125831440, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-76 0x79f7 { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:634, string:"col", i32:13, ]}
-77 0x8216 { 10 [ string:"id", i32:16777245, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-78 0x7cde { 2 [ string:"builder", null_value:0, ]}
-79 0x7e2c { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-8 0x8c70 { 2 [ string:"message", null_value:0, ]}
-80 0x86d3 { 10 [ string:"updateProfileConfig", method:#~@9<#updateProfileConfig, method_affiliate:1, string:"loadConfig", method:#~@9<#loadConfig, method_affiliate:2, string:"deleteProfile", method:#~@9<#deleteProfile, method_affiliate:1, i32:0, ]}
-81 0x83cb { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-82 0x8f89 { 2 [ string:"bottom", i32:15, ]}
-83 0x7c9e { 2 [ string:"count", i32:2, ]}
-84 0x951c { 4 [ string:"width", i32:50, string:"height", i32:50, ]}
-85 0x9475 { 10 [ string:"id", i32:125831481, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-86 0x8a14 { 13 [ string:"setInitiallyProvidedValue", method:#~@19>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@19>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@19>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@19>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
-87 0x837f { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
-88 0x9395 { 10 [ string:"id", i32:16777246, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-89 0x9227 { 4 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, ]}
-9 0x8889 { 10 [ string:"id", i32:16777218, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-90 0x7eab { 10 [ string:"id", i32:16777244, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-91 0x7ab8 { 2 [ string:"info", null_value:0, ]}
-92 0x8da3 { 10 [ string:"id", i32:125831440, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-93 0x8eb6 { 2 [ string:"message", null_value:0, ]}
-94 0x8039 { 10 [ string:"id", i32:125831551, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-95 0x7c4f { 2 [ string:"builder", null_value:0, ]}
-96 0x8e09 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-97 0x8409 { 2 [ string:"message", null_value:0, ]}
-98 0x9458 { 5 [ i32:2, string:"data", i32:0, string:"this", i32:1, ]}
-99 0x7815 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-125 0x1ae4 { 0 [
+0 0x8699 { 10 [ string:"id", i32:16777239, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+1 0x8815 { 3 [ i32:1, string:"this", i32:0, ]}
+10 0x8eeb { 10 [ string:"id", i32:16777233, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+100 0x935f { 8 [ string:"theDialogTitle", null_value:0, string:"QRCodeParam", null_value:0, string:"confirm", null_value:0, string:"cancel", null_value:0, ]}
+101 0x7879 { 10 [ string:"id", i32:16777255, string:"type", i32:20000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+102 0x7e8b { 4 [ string:"scrollForward", null_value:0, string:"scrollBackward", null_value:0, ]}
+103 0x78ac { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+104 0x18db { 2 [ string:"EntryAbility", string:"onWindowStageCreate", ]}
+105 0x93b2 { 4 [ string:"url", null_value:0, string:"name", null_value:0, ]}
+106 0x795e { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+107 0x9079 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+108 0x90ac { 2 [ string:"overflow", null_value:0, ]}
+109 0x9046 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+11 0x8bfd { 2 [ string:"message", null_value:0, ]}
+110 0x83e3 { 10 [ string:"id", i32:16777224, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+111 0x7e9d { 4 [ string:"refreshing", null_value:0, string:"builder", null_value:0, ]}
+112 0x937f { 10 [ string:"id", i32:16777236, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+113 0x792b { 10 [ string:"id", i32:125831600, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+114 0x8718 { 10 [ string:"id", i32:16777240, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+115 0x7c90 { 10 [ string:"id", i32:16777242, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+116 0x9568 { 3 [ i32:1, string:"item", i32:0, ]}
+117 0x8088 { 10 [ string:"id", i32:125831440, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+118 0x9225 { 2 [ string:"configData", null_value:0, ]}
+119 0x82e3 { 2 [ string:"name", string:"TopBar", ]}
+12 0x89b9 { 10 [ string:"id", i32:16777218, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+120 0x77c7 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+121 0x8ab2 { 13 [ string:"setInitiallyProvidedValue", method:#~@12>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@12>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@12>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@12>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
+122 0x7bae { 4 [ string:"value", null_value:0, string:"group", string:"configGroup", ]}
+123 0x7912 { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
+124 0x7dd5 { 2 [ i32:1, f64:1.1, ]}
+125 0x7e00 { 2 [ string:"count", i32:1, ]}
+126 0x8ff2 { 2 [ string:"message", string:"更新所有配置成功", ]}
+127 0x9143 { 10 [ string:"id", i32:16777238, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+128 0x7991 { 10 [ string:"id", i32:16777234, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+129 0x7e32 { 9 [ i32:4, string:"deepRenderFunction", i32:0, string:"index", i32:1, string:"item", i32:2, string:"itemCreation", i32:3, ]}
+13 0x8884 { 2 [ string:"message", null_value:0, ]}
+131 0x1b14
+132 0x95d2 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+133 0x7794 { 10 [ string:"id", i32:125831551, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+134 0x8872 { 1 [ i32:0, ]}
+135 0x92fa { 8 [ string:"theDialogTitle", null_value:0, string:"QRCodeParam", null_value:0, string:"confirm", null_value:0, string:"cancel", null_value:0, ]}
+136 0x7d65 { 10 [ string:"id", i32:16777246, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+137 0x7c17 { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:500, string:"col", i32:27, ]}
+138 0x8416 { 12 [ string:"title", null_value:0, string:"cancelText", null_value:0, string:"confirmText", null_value:0, string:"cancelButtonBackgroundColor", null_value:0, string:"cancel", null_value:0, string:"confirm", null_value:0, ]}
+139 0x7ed7 { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+14 0x91bb { 2 [ string:"overflow", null_value:0, ]}
+140 0x79dd { 10 [ string:"id", i32:125831910, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+141 0x87e2 { 10 [ string:"id", i32:16777248, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+142 0x934d { 4 [ string:"url", null_value:0, string:"name", null_value:0, ]}
+143 0x7a10 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+144 0x83d8 { 2 [ string:"message", null_value:0, ]}
+145 0x76e2 { 10 [ string:"id", i32:125831624, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+146 0x9013 { 10 [ string:"id", i32:125831440, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+148 0x7fc1 { 10 [ string:"id", i32:16777245, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+149 0x7d98 { 2 [ string:"builder", null_value:0, ]}
+15 0x981c { 3 [ i32:1, string:"this", i32:0, ]}
+150 0x7de7 { 2 [ string:"count", i32:2, ]}
+151 0x79c4 { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
+152 0x9176 { 4 [ string:"duration", null_value:0, string:"curve", null_value:0, ]}
+153 0x92c7 { 10 [ string:"id", i32:16777231, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+154 0x829b { 10 [ string:"id", i32:16777245, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+155 0x7556 { 41 [ string:"SubscriptionInfo", string:"ConfigData", string:"AppConfig", string:"UIConfig", string:"EventHub", string:"isON", string:"customAnimationUtil", string:"customVibrator", string:"SocketProxy", string:"ClashViewModel", string:"Xb_GetResourceStringHolder", string:"Xb_Share", string:"Xb_PreferenceUtil", string:"Xb_ToastUtil", string:"PopupBuilder", string:"CellularData", string:"initialRender", string:"Nothing", string:"TopBar", string:"RoundButton", string:"ConfigAdd", string:"ImportConfigFromURL", string:"ImportConfigFromFile", string:"QRCodeDialog", string:"CustomConfirmDialog", string:"ConfigurationPage", string:"builder", string:"paramsLambda", string:"onDisappear", string:"forEachItemGenFunction", string:"itemCreation2", string:"deepRenderFunction", string:"configListLongPressCtxMenus", string:"FloatAddButton", string:"configListLongPressCtxMenuBuilder", string:"ConfigAddBindSheetBuilder", string:"LoadingBuilder", string:"SortBuilder", string:"aboutToAppear", string:"loadConfig", string:"exportConfig", ]}
+156 0x7748 { 10 [ string:"id", i32:16777220, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+157 0x931a { 10 [ string:"id", i32:16777236, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+158 0x9484 { 3 [ i32:1, string:"this", i32:0, ]}
+159 0x78df { 10 [ string:"id", i32:16777237, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+16 0x83c5 { 3 [ i32:1, string:"this", i32:0, ]}
+160 0x7715 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+161 0x7ecc { 2 [ string:"name", null_value:0, ]}
+162 0x7c85 { 2 [ string:"overflow", null_value:0, ]}
+163 0x8a38 { 13 [ string:"setInitiallyProvidedValue", method:#~@f>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@f>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@f>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@f>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
+164 0x7ab1 { 3 [ i32:1, string:"this", i32:0, ]}
+165 0x8bc0 { 13 [ string:"setInitiallyProvidedValue", method:#~@16>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@16>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@16>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@16>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
+166 0x883b { 2 [ string:"level", null_value:0, ]}
+167 0x8055 { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+168 0x82f1 { 4 [ string:"value", null_value:0, string:"changeEvent", null_value:0, ]}
+169 0x8f56 { 10 [ string:"id", i32:16777232, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+17 0x9230 { 2 [ string:"configData", null_value:0, ]}
+170 0x7a76 { 14 [ string:"utd", null_value:0, string:"content", null_value:0, string:"thumbnailUri", null_value:0, string:"title", null_value:0, string:"description", null_value:0, string:"label", string:"", string:"uri", string:"", ]}
+171 0x7d3f { 2 [ string:"space", i32:2, ]}
+172 0x7c0c { 2 [ string:"info", null_value:0, ]}
+174 0x7d34 { 2 [ string:"overflow", null_value:0, ]}
+175 0x8b2c { 19 [ string:"setInitiallyProvidedValue", method:#~@14>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@14>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@14>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@14>#aboutToBeDeleted, method_affiliate:0, string:"initialRender", method:#~@14>#initialRender, method_affiliate:0, string:"rerender", method:#~@14>#rerender, method_affiliate:0, i32:6, ]}
+176 0x8828 { 3 [ i32:1, string:"tip", i32:0, ]}
+177 0x8027 { 12 [ string:"title", null_value:0, string:"titleFontSize", null_value:0, string:"icons", null_value:0, string:"iconSize", null_value:0, string:"onFClick", null_value:0, string:"onSClick", null_value:0, ]}
+178 0x93e6 { 4 [ string:"theDialogTitle", null_value:0, string:"QRCodeParam", null_value:0, ]}
+179 0x7fb6 { 2 [ string:"alignContent", null_value:0, ]}
+18 0x7b6d { 10 [ string:"id", i32:125831481, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+180 0x7bc3 { 10 [ string:"id", i32:16777226, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+181 0x8633 { 10 [ string:"id", i32:125831521, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+182 0x96c8 { 5 [ i32:2, string:"data", i32:0, string:"this", i32:1, ]}
+183 0x8aef { 13 [ string:"setInitiallyProvidedValue", method:#~@13>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@13>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@13>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@13>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
+184 0x91f9 { 2 [ string:"bottom", i32:15, ]}
+185 0x80ee { 12 [ string:"title", null_value:0, string:"titleFontSize", null_value:0, string:"icons", null_value:0, string:"iconSize", null_value:0, string:"onFClick", null_value:0, string:"onSClick", null_value:0, ]}
+186 0x8a25 { 3 [ string:"", string:"", string:"", ]}
+187 0x7fa8 { 2 [ string:"name", string:"Nothing", ]}
+188 0x967d { 4 [ string:"duration", null_value:0, string:"curve", null_value:0, ]}
+189 0x8392 { 10 [ string:"id", i32:16777243, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+19 0x8202 { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+190 0x8943 { 10 [ string:"updateProfileConfig", method:#~@9<#updateProfileConfig, method_affiliate:1, string:"loadConfig", method:#~@9<#loadConfig, method_affiliate:2, string:"deleteProfile", method:#~@9<#deleteProfile, method_affiliate:1, i32:0, ]}
+191 0x89ec { 7 [ string:"putSync", method:#~@c<#putSync, method_affiliate:2, string:"save", method:#~@c<#save, method_affiliate:0, i32:0, ]}
+192 0x7846 { 10 [ string:"id", i32:125831499, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+193 0x7c39 { 2 [ string:"info", null_value:0, ]}
+194 0x82ce { 4 [ string:"x", i32:0, string:"y", null_value:0, ]}
+195 0x97ca { 10 [ string:"id", i32:16777249, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+196 0x977e { 2 [ string:"bottom", i32:20, ]}
+197 0x94dc { 1 [ string:"#E6E54E36", ]}
+198 0x7a43 { 10 [ string:"id", i32:16777230, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+199 0x9497 { 4 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, ]}
+2 0x8c08 { 13 [ string:"setInitiallyProvidedValue", method:#~@17>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@17>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@17>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@17>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
+20 0x7b62 { 2 [ string:"Icon2", null_value:0, ]}
+200 0x8a0f { 4 [ string:"showToast", method:#~@d<#showToast, method_affiliate:1, i32:0, ]}
+201 0x86cc { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
+202 0x7c44 { 2 [ string:"name", string:"CellularData", ]}
+203 0x921a { 2 [ string:"message", null_value:0, ]}
+204 0x955d { 2 [ string:"message", null_value:0, ]}
+205 0x1980 { 3 [ i32:1, string:"DOMAIN", i32:0, ]}
+206 0x968f { 4 [ string:"scrollForward", null_value:0, string:"scrollBackward", null_value:0, ]}
+207 0x8846 { 8 [ string:"left", i32:14, string:"right", i32:14, string:"top", i32:5, string:"bottom", i32:5, ]}
+208 0x7d01 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+209 0x88da { 13 [ string:"isOpacity", method:#~@6<#isOpacity, method_affiliate:1, string:"isClickEffect", method:#~@6<#isClickEffect, method_affiliate:1, string:"isScaleTran", method:#~@6<#isScaleTran, method_affiliate:2, string:"getFloatButtonTransition", method:#~@6<#getFloatButtonTransition, method_affiliate:2, i32:0, ]}
+21 0x81f7 { 2 [ string:"message", null_value:0, ]}
+210 0x86e5 { 10 [ string:"id", i32:125831520, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+211 0x782d { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
+212 0x8fdf { 3 [ i32:1, string:"this", i32:0, ]}
+213 0x7acf { 10 [ string:"id", i32:125831481, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+214 0x9281 { 2 [ string:"configData", null_value:0, ]}
+215 0x8b83 { 13 [ string:"setInitiallyProvidedValue", method:#~@15>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@15>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@15>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@15>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
+216 0x777b { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
+217 0x8898 { 1 [ i32:0, ]}
+218 0x8f1e { 8 [ string:"duration", null_value:0, string:"iterations", i32:1, string:"playMode", null_value:0, string:"curve", null_value:0, ]}
+219 0x91d4 { 4 [ string:"left", null_value:0, string:"right", null_value:0, ]}
+22 0x7b40 { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:634, string:"col", i32:13, ]}
+220 0x9476 { 2 [ string:"name", string:"ConfigAdd", ]}
+221 0x84aa { 10 [ string:"id", i32:16777216, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+222 0x9718 { 10 [ string:"id", i32:16777247, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+223 0x8d0c { 95 [ i32:47, string:"ProfileType", i32:0, string:"SocketProxy", i32:1, string:"AppConfig", i32:2, string:"UIConfig", i32:3, string:"isON", i32:4, string:"NewConfigData", i32:5, string:"TAB_CONTENT_TITLE_SYMBOL_FONT_SIZE", i32:6, string:"CustomConfirmDialog", i32:7, string:"Xb_ToastUtil", i32:8, string:"BIND_SHEET_CONTAINER_HEIGHT", i32:9, string:"componentName", i32:10, string:"Xb_PreferenceUtil", i32:11, string:"TAB_CONTENT_TITLE_HEIGHT", i32:12, string:"TopBar", i32:13, string:"getResourceString", i32:14, string:"TAB_CONTENT_TITLE_FONT_SIZE", i32:15, string:"Nothing", i32:16, string:"LIST_SPACE", i32:17, string:"TabContentTitleMargin", i32:18, string:"CONTENT_END_OFFSET_150", i32:19, string:"ListLanes", i32:20, string:"ListGutter", i32:21, string:"customAnimationUtil", i32:22, string:"BORDER_RADIUS_20", i32:23, string:"customVibrator", i32:24, string:"PopupBuilder", i32:25, string:"PopTips", i32:26, string:"LIST_ITEM_PADDING", i32:27, string:"convertTime", i32:28, string:"CellularData", i32:29, string:"EventHub", i32:30, string:"EventKey", i32:31, string:"RoundButton", i32:32, string:"Xb_TabBarVertical", i32:33, string:"icon_tertiary", i32:34, string:"ConfigAdd", i32:35, string:"QRCodeDialog", i32:36, string:"ImportConfigFromFile", i32:37, string:"ImportConfigFromURL", i32:38, string:"BIND_SHEET_TITLE_CONTAINER_HEIGHT", i32:39, string:"BIND_SHEET_DRAG_BAR_HEIGHT", i32:40, string:"NavigationListPadding", i32:41, string:"Xb_Share", i32:42, string:"ClashViewModel", i32:43, string:"APP_LINKING", i32:44, string:"Xb_GetResourceString", i32:45, string:"ConfigurationPage", i32:46, ]}
+224 0x923b { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:934, string:"col", i32:9, ]}
+225 0x90ea { 9 [ i32:4, string:"deepRenderFunction", i32:0, string:"index", i32:1, string:"itemCreation", i32:2, string:"item", i32:3, ]}
+226 0x7e0e { 6 [ string:"builder", null_value:0, string:"onWillDismiss", u1:0, string:"autoCancel", u1:0, ]}
+227 0x95c0 { 4 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, ]}
+228 0x7cf6 { 2 [ string:"windowId", null_value:0, ]}
+229 0x877e { 10 [ string:"id", i32:16777217, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+23 0x96e5 { 10 [ string:"id", i32:125831481, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+230 0x8973 { 1 [ i32:0, ]}
+231 0x9126 { 2 [ string:"message", null_value:0, ]}
+232 0x90b7 { 10 [ string:"id", i32:16777246, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+233 0x88d1 { 1 [ i32:0, ]}
+234 0x8c8f { 13 [ string:"setInitiallyProvidedValue", method:#~@19>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@19>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@19>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@19>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
+235 0x7cc3 { 10 [ string:"id", i32:125830983, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+236 0x874b { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+237 0x91c6 { 2 [ string:"left", i32:5, ]}
+238 0x888f { 1 [ i32:0, ]}
+239 0x892d { 4 [ string:"reset", method:#~@8>#reset, method_affiliate:0, i32:1, ]}
+24 0x8477 { 10 [ string:"id", i32:16777228, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+240 0x7da3 { 10 [ string:"preview", null_value:0, string:"previewAnimationOptions", null_value:0, string:"placement", null_value:0, string:"aboutToAppear", null_value:0, string:"aboutToDisappear", null_value:0, ]}
+241 0x7c52 { 10 [ string:"id", i32:125830983, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+242 0x897c { 13 [ string:"inputInfo", method:#~@b<#inputInfo, method_affiliate:1, string:"sharePlant", method:#~@b<#sharePlant, method_affiliate:1, string:"immersiveListening", method:#~@b<#immersiveListening, method_affiliate:1, string:"immersiveDisablingListening", method:#~@b<#immersiveDisablingListening, method_affiliate:1, i32:0, ]}
+243 0x8592 { 10 [ string:"id", i32:16777228, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+244 0x887b { 1 [ i32:0, ]}
+245 0x9454 { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:902, string:"col", i32:7, ]}
+246 0x93f8 { 10 [ string:"id", i32:16777236, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+247 0x8c45 { 16 [ string:"setInitiallyProvidedValue", method:#~@18>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@18>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@18>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@18>#aboutToBeDeleted, method_affiliate:0, string:"setController", method:#~@18>#setController, method_affiliate:1, i32:5, ]}
+248 0x830e { 22 [ string:"detents", null_value:0, string:"backgroundColor", null_value:0, string:"showClose", null_value:0, string:"dragBar", u1:0, string:"preferType", null_value:0, string:"scrollSizeMode", null_value:0, string:"onWillAppear", null_value:0, string:"onWillDismiss", null_value:0, string:"onWillDisappear", null_value:0, string:"onDisappear", null_value:0, string:"onWillSpringBackWhenDismiss", null_value:0, ]}
+249 0x7dca { 2 [ string:"scale", null_value:0, ]}
+25 0x7b0d { 10 [ string:"id", i32:125831481, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+250 0x942b { 4 [ string:"url", null_value:0, string:"name", null_value:0, ]}
+26 0x8444 { 10 [ string:"id", i32:16777229, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+27 0x7b02 { 2 [ string:"Icon2", null_value:0, ]}
+28 0x7e79 { 4 [ string:"left", null_value:0, string:"right", null_value:0, ]}
+29 0x7eaf { 4 [ string:"value", null_value:0, string:"changeEvent", null_value:0, ]}
+3 0x84e8 { 10 [ string:"id", i32:16777224, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+30 0x76c9 { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
+31 0x7ec1 { 2 [ string:"message", null_value:0, ]}
+32 0x943d { 1 [ string:"'文档|.yaml'", ]}
+33 0x8fac { 10 [ string:"id", i32:16777225, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+34 0x8917 { 4 [ string:"vibratorTriggerOfHapticClockTimer", method:#~@7<#vibratorTriggerOfHapticClockTimer, method_affiliate:0, i32:0, ]}
+35 0x77fa { 10 [ string:"id", i32:16777241, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+36 0x9268 { 2 [ string:"name", string:"ImportConfigFromURL", ]}
+37 0x9518 { 4 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, ]}
+38 0x9276 { 2 [ string:"configData", null_value:0, ]}
+39 0x7ac4 { 2 [ string:"Icon2", null_value:0, ]}
+4 0x9605 { 10 [ string:"id", i32:16777246, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+40 0x91e6 { 3 [ i32:1, string:"this", i32:0, ]}
+41 0x7e27 { 2 [ string:"builder", null_value:0, ]}
+42 0x925d { 2 [ string:"configData", null_value:0, ]}
+43 0x7d4d { 4 [ string:"top", i32:10, string:"bottom", i32:10, ]}
+44 0x85f8 { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:727, string:"col", i32:14, ]}
+45 0x85c5 { 10 [ string:"id", i32:16777216, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+46 0x855f { 10 [ string:"id", i32:16777229, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+47 0x851b { 12 [ string:"title", null_value:0, string:"cancelText", null_value:0, string:"confirmText", null_value:0, string:"cancelButtonBackgroundColor", null_value:0, string:"cancel", null_value:0, string:"confirm", null_value:0, ]}
+48 0x9638 { 4 [ string:"strokeWidth", null_value:0, string:"color", null_value:0, ]}
+49 0x1929 { 19 [ string:"onCreate", method:#~@0>#onCreate, method_affiliate:2, string:"onDestroy", method:#~@0>#onDestroy, method_affiliate:0, string:"onWindowStageCreate", method:#~@0>#onWindowStageCreate, method_affiliate:1, string:"onWindowStageDestroy", method:#~@0>#onWindowStageDestroy, method_affiliate:0, string:"onForeground", method:#~@0>#onForeground, method_affiliate:0, string:"onBackground", method:#~@0>#onBackground, method_affiliate:0, i32:6, ]}
+5 0x84dd { 2 [ string:"message", null_value:0, ]}
+50 0x92ae { 2 [ string:"configData", null_value:0, ]}
+51 0x96a1 { 7 [ i32:3, string:"result", i32:0, string:"fileName", i32:1, string:"this", i32:2, ]}
+52 0x928c { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:931, string:"col", i32:9, ]}
+53 0x958d { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+54 0x7ff4 { 10 [ string:"id", i32:16777244, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+55 0x7c01 { 2 [ string:"info", null_value:0, ]}
+56 0x957b { 4 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, ]}
+57 0x9188 { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+58 0x8549 { 2 [ string:"message", null_value:0, ]}
+59 0x93c4 { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:906, string:"col", i32:7, ]}
+6 0x9207 { 3 [ i32:1, string:"this", i32:0, ]}
+60 0x7f6a { 2 [ string:"name", null_value:0, ]}
+61 0x88a1 { 10 [ string:"on", method:#~@4<#on, method_affiliate:2, string:"off", method:#~@4<#off, method_affiliate:1, string:"sendEvent", method:#~@4<#sendEvent, method_affiliate:1, i32:0, ]}
+62 0x80bb { 10 [ string:"id", i32:125831551, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+63 0x7f48 { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:472, string:"col", i32:11, ]}
+64 0x7e6e { 2 [ string:"space", null_value:0, ]}
+65 0x7f15 { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+66 0x7e63 { 2 [ string:"offsetRemain", null_value:0, ]}
+67 0x9000 { 3 [ i32:1, string:"this", i32:0, ]}
+68 0x7f0a { 2 [ string:"name", null_value:0, ]}
+69 0x8268 { 10 [ string:"id", i32:125831551, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+7 0x974b { 10 [ string:"id", i32:16777245, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+70 0x81d7 { 8 [ string:"title", null_value:0, string:"titleFontSize", null_value:0, string:"icons", null_value:0, string:"iconSize", null_value:0, ]}
+71 0x8182 { 10 [ string:"id", i32:125831551, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+72 0x814f { 10 [ string:"id", i32:125831440, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+73 0x911b { 2 [ string:"space", null_value:0, ]}
+74 0x8f89 { 8 [ string:"duration", null_value:0, string:"iterations", i32:1, string:"playMode", null_value:0, string:"curve", null_value:0, ]}
+75 0x8235 { 10 [ string:"id", i32:125831440, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+76 0x7ba0 { 2 [ string:"name", string:"RoundButton", ]}
+77 0x8f41 { 4 [ string:"message", null_value:0, string:"duration", i32:3000, ]}
+78 0x7f75 { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+79 0x811c { 10 [ string:"id", i32:16777219, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+8 0x94a9 { 10 [ string:"id", i32:125831543, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+80 0x87b1 { 12 [ string:"builder", null_value:0, string:"cancel", null_value:0, string:"autoCancel", u1:1, string:"alignment", null_value:0, string:"width", i32:328, string:"backgroundColor", null_value:0, ]}
+81 0x92b9 { 2 [ string:"name", string:"ImportConfigFromFile", ]}
+82 0x97fd { 6 [ string:"bottom", null_value:0, string:"right", i32:15, string:"left", i32:15, ]}
+83 0x76bb { 2 [ string:"message", string:"当前设备暂不支持系统分享功能！", ]}
+84 0x97a4 { 8 [ string:"radius", i32:15, string:"offsetY", i32:4, string:"color", null_value:0, string:"type", null_value:0, ]}
+85 0x952a { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+86 0x9446 { 2 [ string:"name", string:"QRCodeDialog", ]}
+87 0x81b5 { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:442, string:"col", i32:11, ]}
+88 0x8ccc { 12 [ string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", string:"pagePath", string:"pages/Index", string:"pageFullPath", string:"entry/src/main/ets/pages/Index", string:"integratedHsp", string:"false", string:"moduleType", string:"followWithHap", ]}
+89 0x8303 { 2 [ string:"builder", null_value:0, ]}
+9 0x7df5 { 2 [ string:"windowId", null_value:0, ]}
+90 0x978c { 4 [ string:"width", i32:50, string:"height", i32:50, ]}
+91 0x835f { 10 [ string:"id", i32:16777245, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+92 0x8554 { 2 [ string:"message", null_value:0, ]}
+93 0x964a { 10 [ string:"id", i32:125831013, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+94 0x7bf6 { 2 [ string:"checkedBackgroundColor", null_value:0, ]}
+95 0x8666 { 10 [ string:"id", i32:125831041, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+96 0x8a75 { 13 [ string:"setInitiallyProvidedValue", method:#~@11>#setInitiallyProvidedValue, method_affiliate:1, string:"updateStateVars", method:#~@11>#updateStateVars, method_affiliate:1, string:"purgeVariableDependenciesOnElmtId", method:#~@11>#purgeVariableDependenciesOnElmtId, method_affiliate:1, string:"aboutToBeDeleted", method:#~@11>#aboutToBeDeleted, method_affiliate:0, i32:4, ]}
+97 0x94e5 { 10 [ string:"id", i32:16777228, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+98 0x861a { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
+99 0x9131 { 4 [ string:"left", null_value:0, string:"right", null_value:0, ]}
+130 0x1b18 { 0 [
 	MODULE_REQUEST_ARRAY: {
 	};
 ]}
-149 0x74de { 9 [
+147 0x7627 { 9 [
 	MODULE_REQUEST_ARRAY: {
 		0 : @ohos:arkui.node,
 		1 : @ohos:arkui.modifier,
@@ -269,7 +276,7 @@
 	ModuleTag: REGULAR_IMPORT, local_name: utd, import_name: default, module_request: @ohos:data.uniformTypeDescriptor;
 	ModuleTag: LOCAL_EXPORT, local_name: *default*, export_name: default;
 ]}
-217 0x18b5 { 3 [
+173 0x18e9 { 3 [
 	MODULE_REQUEST_ARRAY: {
 		0 : @ohos:app.ability.UIAbility,
 		1 : @ohos:hilog,
@@ -288,8 +295,8 @@
 	u8 isCommonjs = 0x0
 	u8 hasTopLevelAwait = 0x0
 	u8 isSharedModule = 0x0
-	u32 scopeNames = 0x1ae0
-	u32 moduleRecordIdx = 0x1ae4
+	u32 scopeNames = 0x1b14
+	u32 moduleRecordIdx = 0x1b18
 }
 
 .language ArkTS
@@ -298,8 +305,8 @@
 	u8 isCommonjs = 0x0
 	u8 hasTopLevelAwait = 0x0
 	u8 isSharedModule = 0x0
-	u32 scopeNames = 0x18a7
-	u32 moduleRecordIdx = 0x18b5
+	u32 scopeNames = 0x18db
+	u32 moduleRecordIdx = 0x18e9
 }
 
 .language ArkTS
@@ -308,8 +315,8 @@
 	u8 isCommonjs = 0x0
 	u8 hasTopLevelAwait = 0x0
 	u8 isSharedModule = 0x0
-	u32 scopeNames = 0x740d
-	u32 moduleRecordIdx = 0x74de
+	u32 scopeNames = 0x7556
+	u32 moduleRecordIdx = 0x7627
 }
 
 .language ECMAScript
@@ -4588,7 +4595,7 @@ L_ESSlotNumberAnnotation:
 L_ESExpectedPropertyCountAnnotation:
 	u32 ExpectedPropertyCount { 0x27 }
 L_ESSlotNumberAnnotation:
-	u32 SlotNumber { 0x181 }
+	u32 SlotNumber { 0x162 }
 .language ArkTS
 .function any &entry.src.main.ets.pages.Index&.#~@19=#ConfigurationPage(any a0, any a1, any a2, any a3, any a4, any a5, any a6, any a7, any a8) <static> {
 	newlexenvwithname 0x1, { 3 [ i32:1, string:"this", i32:0, ]}
@@ -4638,7 +4645,7 @@ jump_label_5:
 	lda v11
 	stlexvar 0x0, 0x0
 	lda v7
-	typeof 0x88
+	typeof 0x74
 	sta v10
 	lda.str "function"
 	stricteq 0x5, v10
@@ -4647,8 +4654,73 @@ jump_label_5:
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
 	lda v7
-	stobjbyname 0x8a, "paramsGenerator_", v10
+	stobjbyname 0x76, "paramsGenerator_", v10
 jump_label_6:
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v12
+	lda v12
+	ldobjbyname 0x78, "createStorageLink"
+	sta v11
+	lda.str "favoriteProfiles"
+	sta v13
+	tryldglobalbyname 0x7a, "Map"
+	sta v14
+	createemptyarray 0x7b
+	sta v16
+	sta v15
+	newobjrange 0x7c, 0x2, v14
+	sta v14
+	lda.str "favoriteProfiles"
+	sta v15
+	lda v11
+	callthis3withname 0x6, "createStorageLink", v12, v13, v14, v15
+	stobjbyname 0x7e, "__favoriteProfiles", v10
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v12
+	lda v12
+	ldobjbyname 0x80, "createStorageLink"
+	sta v11
+	lda.str "appConfig"
+	sta v13
+	ldlexvar 0x1, 0x2
+	throw.undefinedifholewithname "AppConfig"
+	sta v14
+	newobjrange 0x82, 0x1, v14
+	sta v14
+	lda.str "appConfig"
+	sta v15
+	lda v11
+	callthis3withname 0x8, "createStorageLink", v12, v13, v14, v15
+	stobjbyname 0x84, "__appConfig", v10
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v12
+	lda v12
+	ldobjbyname 0x86, "createStorageLink"
+	sta v11
+	lda.str "uiConfig"
+	sta v13
+	ldlexvar 0x1, 0x3
+	throw.undefinedifholewithname "UIConfig"
+	sta v14
+	newobjrange 0x88, 0x1, v14
+	sta v14
+	lda.str "uiConfig"
+	sta v15
+	lda v11
+	callthis3withname 0xa, "createStorageLink", v12, v13, v14, v15
+	stobjbyname 0x8a, "__uiConfig", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4658,71 +4730,6 @@ jump_label_6:
 	lda v12
 	ldobjbyname 0x8c, "createStorageLink"
 	sta v11
-	lda.str "favoriteProfiles"
-	sta v13
-	tryldglobalbyname 0x8e, "Map"
-	sta v14
-	createemptyarray 0x8f
-	sta v16
-	sta v15
-	newobjrange 0x90, 0x2, v14
-	sta v14
-	lda.str "favoriteProfiles"
-	sta v15
-	lda v11
-	callthis3withname 0x6, "createStorageLink", v12, v13, v14, v15
-	stobjbyname 0x92, "__favoriteProfiles", v10
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v10
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v12
-	lda v12
-	ldobjbyname 0x94, "createStorageLink"
-	sta v11
-	lda.str "appConfig"
-	sta v13
-	ldlexvar 0x1, 0x2
-	throw.undefinedifholewithname "AppConfig"
-	sta v14
-	newobjrange 0x96, 0x1, v14
-	sta v14
-	lda.str "appConfig"
-	sta v15
-	lda v11
-	callthis3withname 0x8, "createStorageLink", v12, v13, v14, v15
-	stobjbyname 0x98, "__appConfig", v10
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v10
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v12
-	lda v12
-	ldobjbyname 0x9a, "createStorageLink"
-	sta v11
-	lda.str "uiConfig"
-	sta v13
-	ldlexvar 0x1, 0x3
-	throw.undefinedifholewithname "UIConfig"
-	sta v14
-	newobjrange 0x9c, 0x1, v14
-	sta v14
-	lda.str "uiConfig"
-	sta v15
-	lda v11
-	callthis3withname 0xa, "createStorageLink", v12, v13, v14, v15
-	stobjbyname 0x9e, "__uiConfig", v10
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v10
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v12
-	lda v12
-	ldobjbyname 0xa0, "createStorageLink"
-	sta v11
 	lda.str "ConfigContent"
 	sta v13
 	lda.str ""
@@ -4731,7 +4738,7 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0xc, "createStorageLink", v12, v13, v14, v15
-	stobjbyname 0xa2, "__configStr", v10
+	stobjbyname 0x8e, "__configStr", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4739,7 +4746,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xa4, "initializeConsume"
+	ldobjbyname 0x90, "initializeConsume"
 	sta v11
 	lda.str "stackAlignContentAlignment"
 	sta v13
@@ -4747,7 +4754,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0xe, "initializeConsume", v12, v13, v14
-	stobjbyname 0xa6, "__stackAlignContentAlignment", v10
+	stobjbyname 0x92, "__stackAlignContentAlignment", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4755,7 +4762,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xa8, "initializeConsume"
+	ldobjbyname 0x94, "initializeConsume"
 	sta v11
 	lda.str "configAddPageInfos"
 	sta v13
@@ -4763,7 +4770,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x10, "initializeConsume", v12, v13, v14
-	stobjbyname 0xaa, "__configAddPageInfos", v10
+	stobjbyname 0x96, "__configAddPageInfos", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4771,7 +4778,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xac, "initializeConsume"
+	ldobjbyname 0x98, "initializeConsume"
 	sta v11
 	lda.str "icon_emphasize"
 	sta v13
@@ -4779,7 +4786,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x12, "initializeConsume", v12, v13, v14
-	stobjbyname 0xae, "__icon_emphasize", v10
+	stobjbyname 0x9a, "__icon_emphasize", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4787,7 +4794,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xb0, "createStorageProp"
+	ldobjbyname 0x9c, "createStorageProp"
 	sta v11
 	lda.str "bottomRectHeight"
 	sta v13
@@ -4797,7 +4804,7 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0x14, "createStorageProp", v12, v13, v14, v15
-	stobjbyname 0xb2, "__bottomRectHeight", v10
+	stobjbyname 0x9e, "__bottomRectHeight", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4805,7 +4812,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xb4, "createStorageProp"
+	ldobjbyname 0xa0, "createStorageProp"
 	sta v11
 	lda.str "MainWindowId"
 	sta v13
@@ -4815,24 +4822,24 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0x16, "createStorageProp", v12, v13, v14, v15
-	stobjbyname 0xb6, "__mainWindowId", v10
+	stobjbyname 0xa2, "__mainWindowId", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
-	tryldglobalbyname 0xb8, "ObservedPropertyObjectPU"
+	tryldglobalbyname 0xa4, "ObservedPropertyObjectPU"
 	sta v11
 	ldlexvar 0x1, 0x4
 	throw.undefinedifholewithname "isON"
 	sta v13
-	newobjrange 0xb9, 0x1, v13
+	newobjrange 0xa5, 0x1, v13
 	sta v12
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v13
 	lda.str "isON"
 	sta v14
-	newobjrange 0xbb, 0x4, v11
-	stobjbyname 0xbd, "__isON", v10
+	newobjrange 0xa7, 0x4, v11
+	stobjbyname 0xa9, "__isON", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4840,7 +4847,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xbf, "createStorageProp"
+	ldobjbyname 0xab, "createStorageProp"
 	sta v11
 	lda.str "ForwardState"
 	sta v13
@@ -4850,7 +4857,7 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0x18, "createStorageProp", v12, v13, v14, v15
-	stobjbyname 0xc1, "__isForward", v10
+	stobjbyname 0xad, "__isForward", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4858,7 +4865,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xc3, "createStorageProp"
+	ldobjbyname 0xaf, "createStorageProp"
 	sta v11
 	lda.str "WindowMode"
 	sta v13
@@ -4868,7 +4875,7 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0x1a, "createStorageProp", v12, v13, v14, v15
-	stobjbyname 0xc5, "__windowMode", v10
+	stobjbyname 0xb1, "__windowMode", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4876,7 +4883,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xc7, "createStorageLink"
+	ldobjbyname 0xb3, "createStorageLink"
 	sta v11
 	lda.str "ConfigNew"
 	sta v13
@@ -4886,7 +4893,63 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0x1c, "createStorageLink", v12, v13, v14, v15
-	stobjbyname 0xc9, "__isNewConfig", v10
+	stobjbyname 0xb5, "__isNewConfig", v10
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	tryldglobalbyname 0xb7, "ObservedPropertySimplePU"
+	sta v11
+	ldfalse
+	sta v12
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v13
+	lda.str "isRefreshing"
+	sta v14
+	newobjrange 0xb8, 0x4, v11
+	stobjbyname 0xba, "__isRefreshing", v10
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	tryldglobalbyname 0xbc, "ObservedPropertySimplePU"
+	sta v11
+	ldfalse
+	sta v12
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v13
+	lda.str "isShowMenu"
+	sta v14
+	newobjrange 0xbd, 0x4, v11
+	stobjbyname 0xbf, "__isShowMenu", v10
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	tryldglobalbyname 0xc1, "ObservedPropertySimplePU"
+	sta v11
+	ldfalse
+	sta v12
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v13
+	lda.str "isFromFile"
+	sta v14
+	newobjrange 0xc2, 0x4, v11
+	stobjbyname 0xc4, "__isFromFile", v10
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v10
+	tryldglobalbyname 0xc6, "ObservedPropertySimplePU"
+	sta v11
+	ldfalse
+	sta v12
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v13
+	lda.str "isLoading"
+	sta v14
+	newobjrange 0xc7, 0x4, v11
+	stobjbyname 0xc9, "__isLoading", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4897,66 +4960,10 @@ jump_label_6:
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v13
-	lda.str "isRefreshing"
-	sta v14
-	newobjrange 0xcc, 0x4, v11
-	stobjbyname 0xce, "__isRefreshing", v10
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v10
-	tryldglobalbyname 0xd0, "ObservedPropertySimplePU"
-	sta v11
-	ldfalse
-	sta v12
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v13
-	lda.str "isShowMenu"
-	sta v14
-	newobjrange 0xd1, 0x4, v11
-	stobjbyname 0xd3, "__isShowMenu", v10
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v10
-	tryldglobalbyname 0xd5, "ObservedPropertySimplePU"
-	sta v11
-	ldfalse
-	sta v12
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v13
-	lda.str "isFromFile"
-	sta v14
-	newobjrange 0xd6, 0x4, v11
-	stobjbyname 0xd8, "__isFromFile", v10
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v10
-	tryldglobalbyname 0xda, "ObservedPropertySimplePU"
-	sta v11
-	ldfalse
-	sta v12
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v13
-	lda.str "isLoading"
-	sta v14
-	newobjrange 0xdb, 0x4, v11
-	stobjbyname 0xdd, "__isLoading", v10
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v10
-	tryldglobalbyname 0xdf, "ObservedPropertySimplePU"
-	sta v11
-	ldfalse
-	sta v12
-	ldlexvar 0x0, 0x0
-	throw.ifsupernotcorrectcall 0x0
-	sta v13
 	lda.str "showSort"
 	sta v14
-	newobjrange 0xe0, 0x4, v11
-	stobjbyname 0xe2, "__showSort", v10
+	newobjrange 0xcc, 0x4, v11
+	stobjbyname 0xce, "__showSort", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4964,7 +4971,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xe4, "createStorageLink"
+	ldobjbyname 0xd0, "createStorageLink"
 	sta v11
 	lda.str "ShowConfigBindSheet"
 	sta v13
@@ -4974,7 +4981,7 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0x1e, "createStorageLink", v12, v13, v14, v15
-	stobjbyname 0xe6, "__isShowConfigAddBindSheet", v10
+	stobjbyname 0xd2, "__isShowConfigAddBindSheet", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -4982,7 +4989,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xe8, "createStorageLink"
+	ldobjbyname 0xd4, "createStorageLink"
 	sta v11
 	lda.str "ConfigDownloading"
 	sta v13
@@ -4992,11 +4999,11 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0x20, "createStorageLink", v12, v13, v14, v15
-	stobjbyname 0xea, "__isConfigDownloading", v10
+	stobjbyname 0xd6, "__isConfigDownloading", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
-	tryldglobalbyname 0xec, "ObservedPropertySimplePU"
+	tryldglobalbyname 0xd8, "ObservedPropertySimplePU"
 	sta v11
 	ldfalse
 	sta v12
@@ -5005,8 +5012,8 @@ jump_label_6:
 	sta v13
 	lda.str "isShowQRCode"
 	sta v14
-	newobjrange 0xed, 0x4, v11
-	stobjbyname 0xef, "__isShowQRCode", v10
+	newobjrange 0xd9, 0x4, v11
+	stobjbyname 0xdb, "__isShowQRCode", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5014,7 +5021,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xf1, "initializeConsume"
+	ldobjbyname 0xdd, "initializeConsume"
 	sta v11
 	lda.str "isEnableIndexForegroundBlur"
 	sta v13
@@ -5022,7 +5029,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x22, "initializeConsume", v12, v13, v14
-	stobjbyname 0xf3, "__isEnableIndexForegroundBlur", v10
+	stobjbyname 0xdf, "__isEnableIndexForegroundBlur", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5030,7 +5037,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xf5, "initializeConsume"
+	ldobjbyname 0xe1, "initializeConsume"
 	sta v11
 	lda.str "isSmallSquareScreen"
 	sta v13
@@ -5038,7 +5045,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x24, "initializeConsume", v12, v13, v14
-	stobjbyname 0xf7, "__isSmallSquareScreen", v10
+	stobjbyname 0xe3, "__isSmallSquareScreen", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5046,7 +5053,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xf9, "initializeConsume"
+	ldobjbyname 0xe5, "initializeConsume"
 	sta v11
 	lda.str "isPXSecScreen"
 	sta v13
@@ -5054,7 +5061,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x26, "initializeConsume", v12, v13, v14
-	stobjbyname 0xfb, "__isPXSecScreen", v10
+	stobjbyname 0xe7, "__isPXSecScreen", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5062,7 +5069,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0xfd, "initializeConsume"
+	ldobjbyname 0xe9, "initializeConsume"
 	sta v11
 	lda.str "isClearData"
 	sta v13
@@ -5070,7 +5077,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x28, "initializeConsume", v12, v13, v14
-	stobjbyname 0x100, "__isClearData", v10
+	stobjbyname 0xeb, "__isClearData", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5078,7 +5085,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0x102, "initializeConsume"
+	ldobjbyname 0xed, "initializeConsume"
 	sta v11
 	lda.str "isRolling"
 	sta v13
@@ -5086,7 +5093,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x2a, "initializeConsume", v12, v13, v14
-	stobjbyname 0x104, "__isRolling", v10
+	stobjbyname 0xef, "__isRolling", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5094,7 +5101,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0x106, "createStorageLink"
+	ldobjbyname 0xf1, "createStorageLink"
 	sta v11
 	lda.str "currentHeightBreakpoint"
 	sta v13
@@ -5104,7 +5111,7 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0x2c, "createStorageLink", v12, v13, v14, v15
-	stobjbyname 0x108, "__heightBp", v10
+	stobjbyname 0xf3, "__heightBp", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5112,7 +5119,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0x10a, "createStorageLink"
+	ldobjbyname 0xf5, "createStorageLink"
 	sta v11
 	lda.str "currentWidthBreakpoint"
 	sta v13
@@ -5122,7 +5129,7 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0x2e, "createStorageLink", v12, v13, v14, v15
-	stobjbyname 0x10c, "__widthBp", v10
+	stobjbyname 0xf7, "__widthBp", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5130,7 +5137,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0x10e, "initializeConsume"
+	ldobjbyname 0xf9, "initializeConsume"
 	sta v11
 	lda.str "paddingButtom"
 	sta v13
@@ -5138,7 +5145,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x30, "initializeConsume", v12, v13, v14
-	stobjbyname 0x110, "__paddingButtom", v10
+	stobjbyname 0xfb, "__paddingButtom", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5146,7 +5153,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0x112, "initializeConsume"
+	ldobjbyname 0xfd, "initializeConsume"
 	sta v11
 	lda.str "tabCurrentPage"
 	sta v13
@@ -5154,7 +5161,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x32, "initializeConsume", v12, v13, v14
-	stobjbyname 0x114, "__tabCurrentPage", v10
+	stobjbyname 0x100, "__tabCurrentPage", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5162,7 +5169,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0x116, "initializeConsume"
+	ldobjbyname 0x102, "initializeConsume"
 	sta v11
 	lda.str "curOffsetRemain"
 	sta v13
@@ -5170,7 +5177,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x34, "initializeConsume", v12, v13, v14
-	stobjbyname 0x118, "__curOffsetRemain", v10
+	stobjbyname 0x104, "__curOffsetRemain", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5178,7 +5185,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0x11a, "initializeConsume"
+	ldobjbyname 0x106, "initializeConsume"
 	sta v11
 	lda.str "heightTop"
 	sta v13
@@ -5186,7 +5193,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x36, "initializeConsume", v12, v13, v14
-	stobjbyname 0x11c, "__heightTop", v10
+	stobjbyname 0x108, "__heightTop", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5194,7 +5201,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0x11e, "initializeConsume"
+	ldobjbyname 0x10a, "initializeConsume"
 	sta v11
 	lda.str "curYOffset"
 	sta v13
@@ -5202,7 +5209,7 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x38, "initializeConsume", v12, v13, v14
-	stobjbyname 0x120, "__curYOffset", v10
+	stobjbyname 0x10c, "__curYOffset", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5210,7 +5217,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0x122, "createStorageLink"
+	ldobjbyname 0x10e, "createStorageLink"
 	sta v11
 	lda.str "currentTouchConfigData"
 	sta v13
@@ -5221,7 +5228,7 @@ jump_label_6:
 	sta v15
 	lda v11
 	callthis3withname 0x3a, "createStorageLink", v12, v13, v14, v15
-	stobjbyname 0x124, "__currentTouchConfigData", v10
+	stobjbyname 0x110, "__currentTouchConfigData", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
@@ -5229,7 +5236,7 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v12
 	lda v12
-	ldobjbyname 0x126, "initializeConsume"
+	ldobjbyname 0x112, "initializeConsume"
 	sta v11
 	lda.str "Configuration"
 	sta v13
@@ -5237,11 +5244,11 @@ jump_label_6:
 	sta v14
 	lda v11
 	callthis2withname 0x3c, "initializeConsume", v12, v13, v14
-	stobjbyname 0x128, "__configList", v10
+	stobjbyname 0x114, "__configList", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
-	tryldglobalbyname 0x12a, "ObservedPropertyObjectPU"
+	tryldglobalbyname 0x116, "ObservedPropertyObjectPU"
 	sta v11
 	ldlexvar 0x1, 0x5
 	throw.undefinedifholewithname "NewConfigData"
@@ -5251,27 +5258,27 @@ jump_label_6:
 	sta v13
 	lda.str "currentRadioConfigData"
 	sta v14
-	newobjrange 0x12b, 0x4, v11
-	stobjbyname 0x12d, "__currentRadioConfigData", v10
+	newobjrange 0x117, 0x4, v11
+	stobjbyname 0x119, "__currentRadioConfigData", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
-	createobjectwithbuffer 0x12f, { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
+	createobjectwithbuffer 0x11b, { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
 	sta v11
 	ldexternalmodulevar 0x2
 	throw.undefinedifholewithname "SymbolGlyphModifier"
 	sta v16
-	createobjectwithbuffer 0x130, { 10 [ string:"id", i32:125831521, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	createobjectwithbuffer 0x11c, { 10 [ string:"id", i32:125831521, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
 	sta v18
-	createemptyarray 0x131
+	createemptyarray 0x11d
 	sta v19
 	definepropertybyname 0x3e, "params", v18
 	lda v18
 	sta v17
-	newobjrange 0x132, 0x2, v16
+	newobjrange 0x11e, 0x2, v16
 	sta v15
 	lda v15
-	ldobjbyname 0x134, "fontSize"
+	ldobjbyname 0x120, "fontSize"
 	sta v14
 	ldlexvar 0x1, 0x6
 	throw.undefinedifholewithname "TAB_CONTENT_TITLE_SYMBOL_FONT_SIZE"
@@ -5280,52 +5287,52 @@ jump_label_6:
 	callthis1withname 0x40, "fontSize", v15, v16
 	sta v13
 	lda v13
-	ldobjbyname 0x136, "fontColor"
+	ldobjbyname 0x122, "fontColor"
 	sta v12
-	createemptyarray 0x138
+	createemptyarray 0x124
 	sta v14
-	createobjectwithbuffer 0x139, { 10 [ string:"id", i32:125831041, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	createobjectwithbuffer 0x125, { 10 [ string:"id", i32:125831041, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
 	sta v15
-	createemptyarray 0x13a
+	createemptyarray 0x126
 	sta v16
 	definepropertybyname 0x42, "params", v15
 	lda v15
-	stownbyindex 0x13b, v14, 0x0
+	stownbyindex 0x127, v14, 0x0
 	lda v14
 	sta v14
 	lda v12
 	callthis1withname 0x44, "fontColor", v13, v14
 	definepropertybyname 0x46, "symbolStartIcon", v11
-	createobjectwithbuffer 0x13d, { 10 [ string:"id", i32:16777239, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	createobjectwithbuffer 0x129, { 10 [ string:"id", i32:16777239, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
 	sta v12
-	createemptyarray 0x13e
+	createemptyarray 0x12a
 	sta v13
 	definepropertybyname 0x48, "params", v12
 	lda v12
 	definepropertybyname 0x4a, "content", v11
-	definefunc 0x13f, &entry.src.main.ets.pages.Index&.#~@19=@19*#callback:(any,any,any), 0x0
+	definefunc 0x12b, &entry.src.main.ets.pages.Index&.#~@19=@19*#callback:(any,any,any), 0x0
 	definepropertybyname 0x4c, "callback", v11
 	lda v11
-	stobjbyname 0x140, "configListLongPressCtxMenuForUnFavorite", v10
+	stobjbyname 0x12c, "configListLongPressCtxMenuForUnFavorite", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
-	createobjectwithbuffer 0x142, { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
+	createobjectwithbuffer 0x12e, { 6 [ string:"symbolStartIcon", null_value:0, string:"content", null_value:0, string:"callback", null_value:0, ]}
 	sta v11
 	ldexternalmodulevar 0x2
 	throw.undefinedifholewithname "SymbolGlyphModifier"
 	sta v16
-	createobjectwithbuffer 0x143, { 10 [ string:"id", i32:125831520, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	createobjectwithbuffer 0x12f, { 10 [ string:"id", i32:125831520, string:"type", i32:40000, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
 	sta v18
-	createemptyarray 0x144
+	createemptyarray 0x130
 	sta v19
 	definepropertybyname 0x4e, "params", v18
 	lda v18
 	sta v17
-	newobjrange 0x145, 0x2, v16
+	newobjrange 0x131, 0x2, v16
 	sta v15
 	lda v15
-	ldobjbyname 0x147, "fontSize"
+	ldobjbyname 0x133, "fontSize"
 	sta v14
 	ldlexvar 0x1, 0x6
 	throw.undefinedifholewithname "TAB_CONTENT_TITLE_SYMBOL_FONT_SIZE"
@@ -5334,116 +5341,78 @@ jump_label_6:
 	callthis1withname 0x50, "fontSize", v15, v16
 	sta v13
 	lda v13
-	ldobjbyname 0x149, "fontColor"
+	ldobjbyname 0x135, "fontColor"
 	sta v12
-	createemptyarray 0x14b
+	createemptyarray 0x137
 	sta v14
-	createobjectwithbuffer 0x14c, { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	createobjectwithbuffer 0x138, { 10 [ string:"id", i32:125830982, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
 	sta v15
-	createemptyarray 0x14d
+	createemptyarray 0x139
 	sta v16
 	definepropertybyname 0x52, "params", v15
 	lda v15
-	stownbyindex 0x14e, v14, 0x0
+	stownbyindex 0x13a, v14, 0x0
 	lda v14
 	sta v14
 	lda v12
 	callthis1withname 0x54, "fontColor", v13, v14
 	definepropertybyname 0x56, "symbolStartIcon", v11
-	createobjectwithbuffer 0x150, { 10 [ string:"id", i32:16777217, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	createobjectwithbuffer 0x13c, { 10 [ string:"id", i32:16777217, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
 	sta v12
-	createemptyarray 0x151
+	createemptyarray 0x13d
 	sta v13
 	definepropertybyname 0x58, "params", v12
 	lda v12
 	definepropertybyname 0x5a, "content", v11
-	definefunc 0x152, &entry.src.main.ets.pages.Index&.#~@19=@19*#callback^1:(any,any,any), 0x0
+	definefunc 0x13e, &entry.src.main.ets.pages.Index&.#~@19=@19*#callback^1:(any,any,any), 0x0
 	definepropertybyname 0x5c, "callback", v11
 	lda v11
-	stobjbyname 0x153, "configListLongPressCtxMenuForFavorite", v10
+	stobjbyname 0x13f, "configListLongPressCtxMenuForFavorite", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v10
-	tryldglobalbyname 0x155, "CustomDialogController"
+	tryldglobalbyname 0x141, "CustomDialogController"
 	sta v11
-	createobjectwithbuffer 0x156, { 12 [ string:"builder", null_value:0, string:"cancel", null_value:0, string:"autoCancel", u1:1, string:"alignment", null_value:0, string:"width", i32:328, string:"backgroundColor", null_value:0, ]}
+	createobjectwithbuffer 0x142, { 12 [ string:"builder", null_value:0, string:"cancel", null_value:0, string:"autoCancel", u1:1, string:"alignment", null_value:0, string:"width", i32:328, string:"backgroundColor", null_value:0, ]}
 	sta v13
-	ldlexvar 0x1, 0x7
-	throw.undefinedifholewithname "CustomConfirmDialog"
-	sta v14
-	createobjectwithbuffer 0x157, { 12 [ string:"title", null_value:0, string:"cancelText", null_value:0, string:"confirmText", null_value:0, string:"cancelButtonBackgroundColor", null_value:0, string:"cancel", null_value:0, string:"confirm", null_value:0, ]}
-	sta v15
-	createobjectwithbuffer 0x158, { 10 [ string:"id", i32:16777229, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-	sta v16
-	createemptyarray 0x159
-	sta v17
-	definepropertybyname 0x5e, "params", v16
-	lda v16
-	definepropertybyname 0x60, "title", v15
-	createobjectwithbuffer 0x15a, { 10 [ string:"id", i32:16777228, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-	sta v16
-	createemptyarray 0x15b
-	sta v17
-	definepropertybyname 0x62, "params", v16
-	lda v16
-	definepropertybyname 0x64, "cancelText", v15
-	createobjectwithbuffer 0x15c, { 10 [ string:"id", i32:16777216, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
-	sta v16
-	createemptyarray 0x15d
-	sta v17
-	definepropertybyname 0x66, "params", v16
-	lda v16
-	definepropertybyname 0x68, "confirmText", v15
-	tryldglobalbyname 0x15e, "Color"
-	sta v16
-	lda v16
-	ldobjbyname 0x15f, "Transparent"
-	definepropertybyname 0x6a, "cancelButtonBackgroundColor", v15
-	definefunc 0x161, &entry.src.main.ets.pages.Index&.#~@19=@19*#cancel:(any,any,any), 0x0
-	definepropertybyname 0x6c, "cancel", v15
-	definefunc 0x162, &entry.src.main.ets.pages.Index&.#~@19=@19*#confirm:(any,any,any), 0x0
-	definepropertybyname 0x6e, "confirm", v15
-	lda v15
-	sta v15
-	lda v14
-	callarg1 0x70, v15
-	definepropertybyname 0x72, "builder", v13
-	definefunc 0x163, &entry.src.main.ets.pages.Index&.#~@19=@19*#cancel^1:(any,any,any), 0x0
-	definepropertybyname 0x74, "cancel", v13
-	tryldglobalbyname 0x164, "DialogAlignment"
+	definefunc 0x143, &entry.src.main.ets.pages.Index&.#~@19=@19*#builder:(any,any,any), 0x0
+	definepropertybyname 0x5e, "builder", v13
+	definefunc 0x144, &entry.src.main.ets.pages.Index&.#~@19=@19*#cancel:(any,any,any), 0x0
+	definepropertybyname 0x60, "cancel", v13
+	tryldglobalbyname 0x145, "DialogAlignment"
 	sta v14
 	lda v14
-	ldobjbyname 0x165, "Center"
-	definepropertybyname 0x76, "alignment", v13
-	createobjectwithbuffer 0x167, { 10 [ string:"id", i32:16777248, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	ldobjbyname 0x146, "Center"
+	definepropertybyname 0x62, "alignment", v13
+	createobjectwithbuffer 0x148, { 10 [ string:"id", i32:16777248, string:"type", i32:10001, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
 	sta v14
-	createemptyarray 0x168
+	createemptyarray 0x149
 	sta v15
-	definepropertybyname 0x78, "params", v14
+	definepropertybyname 0x64, "params", v14
 	lda v14
-	definepropertybyname 0x7a, "backgroundColor", v13
+	definepropertybyname 0x66, "backgroundColor", v13
 	lda v13
 	sta v12
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v13
-	newobjrange 0x169, 0x3, v11
-	stobjbyname 0x16b, "configCustomDialogController", v10
+	newobjrange 0x14a, 0x3, v11
+	stobjbyname 0x14c, "configCustomDialogController", v10
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v11
 	lda v11
-	ldobjbyname 0x16d, "setInitiallyProvidedValue"
+	ldobjbyname 0x14e, "setInitiallyProvidedValue"
 	sta v10
 	lda v4
 	sta v12
 	lda v10
-	callthis1withname 0x7c, "setInitiallyProvidedValue", v11, v12
+	callthis1withname 0x68, "setInitiallyProvidedValue", v11, v12
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v11
 	lda v11
-	ldobjbyname 0x16f, "declareWatch"
+	ldobjbyname 0x150, "declareWatch"
 	sta v10
 	lda.str "appConfig"
 	sta v12
@@ -5451,15 +5420,15 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v13
 	lda v13
-	ldobjbyname 0x171, "onChangeConfig"
+	ldobjbyname 0x152, "onChangeConfig"
 	sta v13
 	lda v10
-	callthis2withname 0x7e, "declareWatch", v11, v12, v13
+	callthis2withname 0x6a, "declareWatch", v11, v12, v13
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v11
 	lda v11
-	ldobjbyname 0x173, "declareWatch"
+	ldobjbyname 0x154, "declareWatch"
 	sta v10
 	lda.str "isForward"
 	sta v12
@@ -5467,15 +5436,15 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v13
 	lda v13
-	ldobjbyname 0x175, "onForwardChange"
+	ldobjbyname 0x156, "onForwardChange"
 	sta v13
 	lda v10
-	callthis2withname 0x80, "declareWatch", v11, v12, v13
+	callthis2withname 0x6c, "declareWatch", v11, v12, v13
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v11
 	lda v11
-	ldobjbyname 0x177, "declareWatch"
+	ldobjbyname 0x158, "declareWatch"
 	sta v10
 	lda.str "tabCurrentPage"
 	sta v12
@@ -5483,15 +5452,15 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v13
 	lda v13
-	ldobjbyname 0x179, "onForwardChange"
+	ldobjbyname 0x15a, "onForwardChange"
 	sta v13
 	lda v10
-	callthis2withname 0x82, "declareWatch", v11, v12, v13
+	callthis2withname 0x6e, "declareWatch", v11, v12, v13
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v11
 	lda v11
-	ldobjbyname 0x17b, "declareWatch"
+	ldobjbyname 0x15c, "declareWatch"
 	sta v10
 	lda.str "configList"
 	sta v12
@@ -5499,18 +5468,18 @@ jump_label_6:
 	throw.ifsupernotcorrectcall 0x0
 	sta v13
 	lda v13
-	ldobjbyname 0x17d, "onConfigListChange"
+	ldobjbyname 0x15e, "onConfigListChange"
 	sta v13
 	lda v10
-	callthis2withname 0x84, "declareWatch", v11, v12, v13
+	callthis2withname 0x70, "declareWatch", v11, v12, v13
 	ldlexvar 0x0, 0x0
 	throw.ifsupernotcorrectcall 0x0
 	sta v11
 	lda v11
-	ldobjbyname 0x17f, "finalizeConstruction"
+	ldobjbyname 0x160, "finalizeConstruction"
 	sta v10
 	lda v10
-	callthis0withname 0x86, "finalizeConstruction", v11
+	callthis0withname 0x72, "finalizeConstruction", v11
 	ldlexvar 0x0, 0x0
 try_begin_label_0:
 	throw.ifsupernotcorrectcall 0x0
@@ -5521,6 +5490,100 @@ handler_begin_label_0_0:
 :
 
 .catchall try_begin_label_0, try_end_label_0, handler_begin_label_0_0, handler_end_label_0_0
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x31 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@19=@19*#builder(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldlexvar 0x1, 0x7
+	throw.undefinedifholewithname "CustomConfirmDialog"
+	sta v6
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v7
+	createobjectwithbuffer 0x0, { 12 [ string:"title", null_value:0, string:"cancelText", null_value:0, string:"confirmText", null_value:0, string:"cancelButtonBackgroundColor", null_value:0, string:"cancel", null_value:0, string:"confirm", null_value:0, ]}
+	sta v9
+	createobjectwithbuffer 0x1, { 10 [ string:"id", i32:16777229, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v10
+	createemptyarray 0x2
+	sta v11
+	definepropertybyname 0x3, "params", v10
+	lda v10
+	definepropertybyname 0x5, "title", v9
+	createobjectwithbuffer 0x7, { 10 [ string:"id", i32:16777228, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v10
+	createemptyarray 0x8
+	sta v11
+	definepropertybyname 0x9, "params", v10
+	lda v10
+	definepropertybyname 0xb, "cancelText", v9
+	createobjectwithbuffer 0xd, { 10 [ string:"id", i32:16777216, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v10
+	createemptyarray 0xe
+	sta v11
+	definepropertybyname 0xf, "params", v10
+	lda v10
+	definepropertybyname 0x11, "confirmText", v9
+	tryldglobalbyname 0x13, "Color"
+	sta v10
+	lda v10
+	ldobjbyname 0x14, "Transparent"
+	definepropertybyname 0x16, "cancelButtonBackgroundColor", v9
+	definefunc 0x18, &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*#cancel:(any,any,any), 0x0
+	definepropertybyname 0x19, "cancel", v9
+	definefunc 0x1b, &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*#confirm:(any,any,any), 0x0
+	definepropertybyname 0x1c, "confirm", v9
+	lda v9
+	sta v8
+	ldundefined
+	sta v9
+	ldai 0x1
+	sta v11
+	lda v11
+	neg 0x1e
+	sta v10
+	definefunc 0x1f, &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*#:(any,any,any), 0x0
+	sta v11
+	createobjectwithbuffer 0x20, { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:727, string:"col", i32:14, ]}
+	sta v13
+	lda v13
+	sta v12
+	newobjrange 0x21, 0x7, v6
+	sta v3
+	lda v3
+	sta v7
+	lda v7
+	ldobjbyname 0x23, "setController"
+	sta v6
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v8
+	lda v8
+	ldobjbyname 0x25, "configCustomDialogController"
+	sta v8
+	lda v6
+	callthis1withname 0x27, "setController", v7, v8
+	tryldglobalbyname 0x29, "ViewPU"
+	sta v7
+	lda v7
+	ldobjbyname 0x2a, "create"
+	sta v6
+	lda v3
+	sta v8
+	lda v6
+	callthis1withname 0x2c, "create", v7, v8
+	definefunc 0x2e, &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*#paramsLambda:(any,any,any), 0x0
+	sta v4
+	lda v3
+	sta v6
+	lda v4
+	stobjbyname 0x2f, "paramsGenerator_", v6
+	ldundefined
+	returnundefined
 }
 
 L_ESSlotNumberAnnotation:
@@ -5562,9 +5625,36 @@ L_ESSlotNumberAnnotation:
 }
 
 L_ESSlotNumberAnnotation:
-	u32 SlotNumber { 0x6 }
+	u32 SlotNumber { 0x2 }
 .language ArkTS
 .function any &entry.src.main.ets.pages.Index&.#~@19=@19*#cancel(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v4
+	ldfalse
+	stobjbyname 0x0, "isEnableIndexForegroundBlur", v4
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x0 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*#(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*#cancel(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -5586,9 +5676,9 @@ L_ESSlotNumberAnnotation:
 }
 
 L_ESSlotNumberAnnotation:
-	u32 SlotNumber { 0x2 }
+	u32 SlotNumber { 0xd }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19=@19*#cancel^1(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*#confirm(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -5597,6 +5687,92 @@ L_ESSlotNumberAnnotation:
 	sta v4
 	ldfalse
 	stobjbyname 0x0, "isEnableIndexForegroundBlur", v4
+	ldlexvar 0x1, 0x8
+	throw.undefinedifholewithname "Xb_ToastUtil"
+	sta v5
+	lda v5
+	ldobjbyname 0x2, "showToast"
+	sta v4
+	createobjectwithbuffer 0x4, { 2 [ string:"message", null_value:0, ]}
+	sta v6
+	createobjectwithbuffer 0x5, { 10 [ string:"id", i32:16777224, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v7
+	createemptyarray 0x6
+	sta v8
+	definepropertybyname 0x7, "params", v7
+	lda v7
+	definepropertybyname 0x9, "message", v6
+	lda v6
+	sta v6
+	lda v4
+	callthis1withname 0xb, "showToast", v5, v6
+	ldundefined
+	returnundefined
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x1e }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*#paramsLambda(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	createobjectwithbuffer 0x0, { 12 [ string:"title", null_value:0, string:"cancelText", null_value:0, string:"confirmText", null_value:0, string:"cancelButtonBackgroundColor", null_value:0, string:"cancel", null_value:0, string:"confirm", null_value:0, ]}
+	sta v4
+	createobjectwithbuffer 0x1, { 10 [ string:"id", i32:16777229, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v5
+	createemptyarray 0x2
+	sta v6
+	definepropertybyname 0x3, "params", v5
+	lda v5
+	definepropertybyname 0x5, "title", v4
+	createobjectwithbuffer 0x7, { 10 [ string:"id", i32:16777228, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v5
+	createemptyarray 0x8
+	sta v6
+	definepropertybyname 0x9, "params", v5
+	lda v5
+	definepropertybyname 0xb, "cancelText", v4
+	createobjectwithbuffer 0xd, { 10 [ string:"id", i32:16777216, string:"type", i32:10003, string:"params", null_value:0, string:"bundleName", string:"com.example.demo", string:"moduleName", string:"entry", ]}
+	sta v5
+	createemptyarray 0xe
+	sta v6
+	definepropertybyname 0xf, "params", v5
+	lda v5
+	definepropertybyname 0x11, "confirmText", v4
+	tryldglobalbyname 0x13, "Color"
+	sta v5
+	lda v5
+	ldobjbyname 0x14, "Transparent"
+	definepropertybyname 0x16, "cancelButtonBackgroundColor", v4
+	definefunc 0x18, &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*@1b*#cancel:(any,any,any), 0x0
+	definepropertybyname 0x19, "cancel", v4
+	definefunc 0x1b, &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*@1b*#confirm:(any,any,any), 0x0
+	definepropertybyname 0x1c, "confirm", v4
+	lda v4
+	return
+}
+
+L_ESSlotNumberAnnotation:
+	u32 SlotNumber { 0x6 }
+.language ArkTS
+.function any &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*@1b*#cancel(any a0, any a1, any a2) <static> {
+	mov v0, a0
+	mov v1, a1
+	mov v2, a2
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v4
+	ldfalse
+	stobjbyname 0x0, "isEnableIndexForegroundBlur", v4
+	ldlexvar 0x0, 0x0
+	throw.ifsupernotcorrectcall 0x0
+	sta v5
+	lda v5
+	ldobjbyname 0x2, "deleteConfig"
+	sta v4
+	lda v4
+	callthis0withname 0x4, "deleteConfig", v5
 	ldundefined
 	returnundefined
 }
@@ -5604,7 +5780,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0xd }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19=@19*#confirm(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19=@19*@1a*@1b*#confirm(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -12236,7 +12412,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x4, "then"
 	sta v6
-	definefunc 0x6, &entry.src.main.ets.pages.Index&.#~@19>@10**@1a*#:(any,any,any), 0x0
+	definefunc 0x6, &entry.src.main.ets.pages.Index&.#~@19>@10**@1c*#:(any,any,any), 0x0
 	sta v8
 	lda v6
 	callthis1withname 0x7, "then", v7, v8
@@ -12244,13 +12420,13 @@ L_ESSlotNumberAnnotation:
 	lda v5
 	ldobjbyname 0x9, "catch"
 	sta v4
-	definefunc 0xb, &entry.src.main.ets.pages.Index&.#~@19>@10**@1a*#^1:(any,any,any,any), 0x1
+	definefunc 0xb, &entry.src.main.ets.pages.Index&.#~@19>@10**@1c*#^1:(any,any,any,any), 0x1
 	sta v6
 	lda v4
 	callthis1withname 0xc, "catch", v5, v6
 	tryldglobalbyname 0xe, "setTimeout"
 	sta v4
-	definefunc 0xf, &entry.src.main.ets.pages.Index&.#~@19>@10**@1a*#^2:(any,any,any), 0x0
+	definefunc 0xf, &entry.src.main.ets.pages.Index&.#~@19>@10**@1c*#^2:(any,any,any), 0x0
 	sta v5
 	lda v4
 	callarg1 0x10, v5
@@ -12458,7 +12634,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x4 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10**@1a*#(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10**@1c*#(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -12484,7 +12660,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x8 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10**@1a*#^1(any a0, any a1, any a2, any a3) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10**@1c*#^1(any a0, any a1, any a2, any a3) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -12520,7 +12696,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x6 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10**@1a*#^2(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10**@1c*#^2(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -14122,13 +14298,13 @@ L_ESSlotNumberAnnotation:
 	sta v6
 	lda v6
 	stlexvar 0x0, 0x2
-	definefunc 0x0, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*#itemCreation:(any,any,any,any,any), 0x2
+	definefunc 0x0, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*#itemCreation:(any,any,any,any,any), 0x2
 	sta v7
 	lda v7
 	stlexvar 0x0, 0x3
-	definefunc 0x1, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*#itemCreation2:(any,any,any,any,any), 0x2
+	definefunc 0x1, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*#itemCreation2:(any,any,any,any,any), 0x2
 	sta v6
-	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*#deepRenderFunction:(any,any,any,any,any), 0x2
+	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*#deepRenderFunction:(any,any,any,any,any), 0x2
 	sta v7
 	lda v7
 	stlexvar 0x0, 0x0
@@ -14157,7 +14333,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x70 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*#deepRenderFunction(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*#deepRenderFunction(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -14177,7 +14353,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x2, "observeComponentCreation2"
 	sta v6
-	definefunc 0x4, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#:(any,any,any,any,any), 0x2
+	definefunc 0x4, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x5, "Stack"
 	sta v9
@@ -14188,7 +14364,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x8, "observeComponentCreation2"
 	sta v6
-	definefunc 0xa, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^1:(any,any,any,any,any), 0x2
+	definefunc 0xa, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^1:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0xb, "Column"
 	sta v9
@@ -14199,7 +14375,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0xe, "observeComponentCreation2"
 	sta v6
-	definefunc 0x10, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^2:(any,any,any,any,any), 0x2
+	definefunc 0x10, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^2:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x11, "Text"
 	sta v9
@@ -14217,7 +14393,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x19, "observeComponentCreation2"
 	sta v6
-	definefunc 0x1b, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^3:(any,any,any,any,any), 0x2
+	definefunc 0x1b, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^3:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x1c, "Row"
 	sta v9
@@ -14228,7 +14404,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x1f, "observeComponentCreation2"
 	sta v6
-	definefunc 0x21, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^4:(any,any,any,any,any), 0x2
+	definefunc 0x21, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^4:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x22, "Text"
 	sta v9
@@ -14246,7 +14422,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x2a, "observeComponentCreation2"
 	sta v6
-	definefunc 0x2c, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^5:(any,any,any,any,any), 0x2
+	definefunc 0x2c, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^5:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x2d, "Text"
 	sta v9
@@ -14271,7 +14447,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x3a, "observeComponentCreation2"
 	sta v6
-	definefunc 0x3c, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^6:(any,any,any,any,any), 0x2
+	definefunc 0x3c, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^6:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x3d, "If"
 	sta v9
@@ -14296,7 +14472,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x4a, "observeComponentCreation2"
 	sta v6
-	definefunc 0x4c, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^7:(any,any,any,any,any), 0x2
+	definefunc 0x4c, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^7:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x4d, "Row"
 	sta v9
@@ -14307,7 +14483,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x50, "observeComponentCreation2"
 	sta v6
-	definefunc 0x52, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^8:(any,any,any,any,any), 0x2
+	definefunc 0x52, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^8:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x53, "If"
 	sta v9
@@ -14325,7 +14501,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x5b, "observeComponentCreation2"
 	sta v6
-	definefunc 0x5d, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^9:(any,any,any,any,any), 0x2
+	definefunc 0x5d, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^9:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x5e, "Radio"
 	sta v9
@@ -14359,7 +14535,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0xe9 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*#itemCreation2(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*#itemCreation2(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -14537,7 +14713,7 @@ jump_label_3:
 jump_label_4:
 	createobjectwithbuffer 0x55, { 2 [ string:"builder", null_value:0, ]}
 	sta v9
-	definefunc 0x56, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#builder:(any,any,any), 0x0
+	definefunc 0x56, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#builder:(any,any,any), 0x0
 	definepropertybyname 0x57, "builder", v9
 	lda v9
 jump_label_5:
@@ -14561,9 +14737,9 @@ jump_label_5:
 	lda v11
 	ldobjbyname 0x66, "BottomRight"
 	definepropertybyname 0x68, "placement", v10
-	definefunc 0x6a, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#aboutToAppear:(any,any,any), 0x0
+	definefunc 0x6a, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#aboutToAppear:(any,any,any), 0x0
 	definepropertybyname 0x6b, "aboutToAppear", v10
-	definefunc 0x6d, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#aboutToDisappear:(any,any,any), 0x0
+	definefunc 0x6d, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#aboutToDisappear:(any,any,any), 0x0
 	definepropertybyname 0x6e, "aboutToDisappear", v10
 	lda v10
 	sta v10
@@ -14600,7 +14776,7 @@ jump_label_5:
 	lda v7
 	ldobjbyname 0x82, "onAction"
 	sta v6
-	definefunc 0x84, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#:(any,any,any,any), 0x1
+	definefunc 0x84, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#:(any,any,any,any), 0x1
 	sta v8
 	lda v6
 	callthis1withname 0x85, "onAction", v7, v8
@@ -14652,7 +14828,7 @@ jump_label_5:
 	lda v7
 	ldobjbyname 0xa2, "onAction"
 	sta v6
-	definefunc 0xa4, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#^1:(any,any,any,any), 0x1
+	definefunc 0xa4, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#^1:(any,any,any,any), 0x1
 	sta v8
 	lda v6
 	callthis1withname 0xa5, "onAction", v7, v8
@@ -14678,7 +14854,7 @@ jump_label_5:
 	lda v7
 	ldobjbyname 0xb3, "onMouse"
 	sta v6
-	definefunc 0xb5, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#^2:(any,any,any,any), 0x1
+	definefunc 0xb5, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#^2:(any,any,any,any), 0x1
 	sta v8
 	lda v6
 	callthis1withname 0xb6, "onMouse", v7, v8
@@ -14709,7 +14885,7 @@ jump_label_5:
 	lda v7
 	ldobjbyname 0xc7, "onAction"
 	sta v6
-	definefunc 0xc9, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#^3:(any,any,any), 0x0
+	definefunc 0xc9, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#^3:(any,any,any), 0x0
 	sta v8
 	lda v6
 	callthis1withname 0xca, "onAction", v7, v8
@@ -14763,7 +14939,7 @@ jump_label_9:
 	sta v9
 	createobjectwithbuffer 0xe1, { 2 [ string:"builder", null_value:0, ]}
 	sta v10
-	definefunc 0xe2, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#builder^1:(any,any,any), 0x0
+	definefunc 0xe2, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#builder^1:(any,any,any), 0x0
 	definepropertybyname 0xe3, "builder", v10
 	lda v10
 	definepropertybyname 0xe5, "builder", v9
@@ -14778,7 +14954,7 @@ jump_label_9:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x16 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*#itemCreation(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*#itemCreation(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -14837,7 +15013,7 @@ jump_label_2:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0xa }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#(any a0, any a1, any a2, any a3) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#(any a0, any a1, any a2, any a3) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -14904,7 +15080,7 @@ try_end_label_0:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x16 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#^1(any a0, any a1, any a2, any a3) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#^1(any a0, any a1, any a2, any a3) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -14973,7 +15149,7 @@ jump_label_0:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x12 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#^2(any a0, any a1, any a2, any a3) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#^2(any a0, any a1, any a2, any a3) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15019,7 +15195,7 @@ jump_label_0:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x4 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#^3(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#^3(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15039,7 +15215,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x9 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#aboutToAppear(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#aboutToAppear(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15068,7 +15244,7 @@ jump_label_0:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x2 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#aboutToDisappear(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#aboutToDisappear(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15083,7 +15259,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x6 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#builder(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#builder(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15109,7 +15285,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x7 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*#builder^1(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*#builder^1(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15130,7 +15306,7 @@ L_ESSlotNumberAnnotation:
 	lda v9
 	ldobjbyvalue 0x2, v8
 	sta v8
-	definefunc 0x4, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*@1e^1*#:(any,any,any), 0x0
+	definefunc 0x4, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*@1a^1*#:(any,any,any), 0x0
 	sta v9
 	lda v4
 	callthisrangewithname 0x5, 0x4, "call", v5
@@ -15141,7 +15317,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x4 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1d*@1e^1*#(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1e*@1a^1*#(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15159,7 +15335,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0xf }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15198,7 +15374,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x19 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^1(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^1(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15254,7 +15430,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x20 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^2(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^2(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15319,7 +15495,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x5 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^3(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^3(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15339,7 +15515,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x17 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^4(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^4(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15389,7 +15565,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x27 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^5(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^5(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15468,7 +15644,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x12 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^6(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^6(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15495,7 +15671,7 @@ L_ESSlotNumberAnnotation:
 	sta v6
 	ldai 0x0
 	sta v8
-	definefunc 0xa, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^6*#:(any,any,any), 0x0
+	definefunc 0xa, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^6*#:(any,any,any), 0x0
 	sta v9
 	lda v6
 	callthis2withname 0xb, "ifElseBranchUpdateFunction", v7, v8, v9
@@ -15508,7 +15684,7 @@ jump_label_0:
 	sta v6
 	ldai 0x1
 	sta v8
-	definefunc 0xf, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^6*#^1:(any,any,any), 0x0
+	definefunc 0xf, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^6*#^1:(any,any,any), 0x0
 	sta v9
 	lda v6
 	callthis2withname 0x10, "ifElseBranchUpdateFunction", v7, v8, v9
@@ -15520,7 +15696,7 @@ jump_label_1:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x12 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^7(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^7(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15561,7 +15737,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x1a }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^8(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^8(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15603,7 +15779,7 @@ L_ESSlotNumberAnnotation:
 	sta v6
 	ldai 0x0
 	sta v8
-	definefunc 0x12, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^8*#:(any,any,any), 0x0
+	definefunc 0x12, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^8*#:(any,any,any), 0x0
 	sta v9
 	lda v6
 	callthis2withname 0x13, "ifElseBranchUpdateFunction", v7, v8, v9
@@ -15616,7 +15792,7 @@ jump_label_0:
 	sta v6
 	ldai 0x1
 	sta v8
-	definefunc 0x17, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^8*#^1:(any,any,any), 0x0
+	definefunc 0x17, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^8*#^1:(any,any,any), 0x0
 	sta v9
 	lda v6
 	callthis2withname 0x18, "ifElseBranchUpdateFunction", v7, v8, v9
@@ -15628,7 +15804,7 @@ jump_label_1:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x27 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*#^9(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*#^9(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15707,7 +15883,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x6 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^6*#(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^6*#(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15716,7 +15892,7 @@ L_ESSlotNumberAnnotation:
 	lda v5
 	ldobjbyname 0x0, "observeComponentCreation2"
 	sta v4
-	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^6**#:(any,any,any,any,any), 0x2
+	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^6**#:(any,any,any,any,any), 0x2
 	sta v6
 	createobjectwithbuffer 0x3, { 2 [ string:"name", string:"CellularData", ]}
 	sta v7
@@ -15731,7 +15907,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x0 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^6*#^1(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^6*#^1(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15742,7 +15918,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x1b }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^6**#(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^6**#(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15770,7 +15946,7 @@ L_ESSlotNumberAnnotation:
 	sta v11
 	lda v3
 	sta v12
-	definefunc 0x6, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^6***#:(any,any,any), 0x0
+	definefunc 0x6, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^6***#:(any,any,any), 0x0
 	sta v13
 	createobjectwithbuffer 0x7, { 6 [ string:"page", string:"entry/src/main/ets/pages/Index.ets", string:"line", i32:500, string:"col", i32:27, ]}
 	sta v15
@@ -15787,7 +15963,7 @@ L_ESSlotNumberAnnotation:
 	sta v10
 	lda v8
 	callthis1withname 0xd, "create", v9, v10
-	definefunc 0xf, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^6***#paramsLambda:(any,any,any), 0x0
+	definefunc 0xf, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^6***#paramsLambda:(any,any,any), 0x0
 	sta v7
 	lda v6
 	sta v8
@@ -15822,7 +15998,7 @@ jump_label_1:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x0 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^6***#(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^6***#(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15833,7 +16009,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x5 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^6***#paramsLambda(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^6***#paramsLambda(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15852,7 +16028,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x6 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^8*#(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^8*#(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15861,7 +16037,7 @@ L_ESSlotNumberAnnotation:
 	lda v5
 	ldobjbyname 0x0, "observeComponentCreation2"
 	sta v4
-	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^8**#:(any,any,any,any,any), 0x2
+	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^8**#:(any,any,any,any,any), 0x2
 	sta v6
 	tryldglobalbyname 0x3, "LoadingProgress"
 	sta v7
@@ -15874,7 +16050,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x0 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^8*#^1(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^8*#^1(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -15885,7 +16061,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x2b }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1c*@1f*^8**#(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@10*^3*^1*^4*@1d*@1f*^8**#(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -17557,7 +17733,7 @@ L_ESSlotNumberAnnotation:
 	lda v6
 	ldobjbyname 0x0, "observeComponentCreation2"
 	sta v5
-	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@19>@22*^3*@1c*#:(any,any,any,any,any), 0x2
+	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@19>@22*^3*@1d*#:(any,any,any,any,any), 0x2
 	sta v7
 	tryldglobalbyname 0x3, "MenuItem"
 	sta v8
@@ -17577,7 +17753,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x31 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@22*^3*@1c*#(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@22*^3*@1d*#(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -17680,7 +17856,7 @@ jump_label_5:
 	lda v7
 	ldobjbyname 0x2c, "onClick"
 	sta v6
-	definefunc 0x2e, &entry.src.main.ets.pages.Index&.#~@19>@22*^3*@1c**#:(any,any,any), 0x0
+	definefunc 0x2e, &entry.src.main.ets.pages.Index&.#~@19>@22*^3*@1d**#:(any,any,any), 0x0
 	sta v8
 	lda v6
 	callthis1withname 0x2f, "onClick", v7, v8
@@ -17691,7 +17867,7 @@ jump_label_5:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x4 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@22*^3*@1c**#(any a0, any a1, any a2) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@22*^3*@1d**#(any a0, any a1, any a2) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -19222,13 +19398,13 @@ L_ESSlotNumberAnnotation:
 	sta v6
 	lda v6
 	stlexvar 0x0, 0x3
-	definefunc 0x0, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*#itemCreation:(any,any,any,any,any), 0x2
+	definefunc 0x0, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*#itemCreation:(any,any,any,any,any), 0x2
 	sta v7
 	lda v7
 	stlexvar 0x0, 0x2
-	definefunc 0x1, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*#itemCreation2:(any,any,any,any,any), 0x2
+	definefunc 0x1, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*#itemCreation2:(any,any,any,any,any), 0x2
 	sta v6
-	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*#deepRenderFunction:(any,any,any,any,any), 0x2
+	definefunc 0x2, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*#deepRenderFunction:(any,any,any,any,any), 0x2
 	sta v7
 	lda v7
 	stlexvar 0x0, 0x0
@@ -19287,7 +19463,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x23 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*#deepRenderFunction(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*#deepRenderFunction(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -19307,7 +19483,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x2, "observeComponentCreation2"
 	sta v6
-	definefunc 0x4, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*@1f*#:(any,any,any,any,any), 0x2
+	definefunc 0x4, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*@1f*#:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x5, "Row"
 	sta v9
@@ -19318,7 +19494,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x8, "observeComponentCreation2"
 	sta v6
-	definefunc 0xa, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*@1f*#^1:(any,any,any,any,any), 0x2
+	definefunc 0xa, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*@1f*#^1:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0xb, "Text"
 	sta v9
@@ -19336,7 +19512,7 @@ L_ESSlotNumberAnnotation:
 	lda v7
 	ldobjbyname 0x13, "observeComponentCreation2"
 	sta v6
-	definefunc 0x15, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*@1f*#^2:(any,any,any,any,any), 0x2
+	definefunc 0x15, &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*@1f*#^2:(any,any,any,any,any), 0x2
 	sta v8
 	tryldglobalbyname 0x16, "SymbolGlyph"
 	sta v9
@@ -19363,7 +19539,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x45 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*#itemCreation2(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*#itemCreation2(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -19506,7 +19682,7 @@ jump_label_1:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x16 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*#itemCreation(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*#itemCreation(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -19565,7 +19741,7 @@ jump_label_2:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x1c }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*@1f*#(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*@1f*#(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -19625,7 +19801,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x20 }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*@1f*#^1(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*@1f*#^1(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -19690,7 +19866,7 @@ L_ESSlotNumberAnnotation:
 L_ESSlotNumberAnnotation:
 	u32 SlotNumber { 0x1a }
 .language ArkTS
-.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1c*@1f*#^2(any a0, any a1, any a2, any a3, any a4) <static> {
+.function any &entry.src.main.ets.pages.Index&.#~@19>@25*^4*@1d*@1f*#^2(any a0, any a1, any a2, any a3, any a4) <static> {
 	mov v0, a0
 	mov v1, a1
 	mov v2, a2
@@ -22480,593 +22656,594 @@ jump_label_6:
 # ====================
 # STRING
 
-[offset:0x199e, name_value:UIAbility]
-[offset:0x19b2, name_value:hilog]
-[offset:0x1a00, name_value:DOMAIN]
-[offset:0x49b6, name_value:heightBp]
-[offset:0x49c0, name_value:widthBp]
-[offset:0x4b0a, name_value:params]
-[offset:0x5695, name_value:item]
-[offset:0x583b, name_value:error]
-[offset:0x58d6, name_value:shareData]
-[offset:0x58e1, name_value:type]
-[offset:0x5e96, name_value:configId]
-[offset:0x6c84, name_value:id]
-[offset:0x6df5, name_value:callback]
-[offset:0x6e54, name_value:position]
-[offset:0x6f46, name_value:reason]
-[offset:0x7054, name_value:value]
-[offset:0x72e3, name_value:AppConfig]
-[offset:0x72ee, name_value:UIConfig]
-[offset:0x72f8, name_value:EventHub]
-[offset:0x7302, name_value:isON]
-[offset:0x7308, name_value:customAnimationUtil]
-[offset:0x731d, name_value:customVibrator]
-[offset:0x732d, name_value:SocketProxy]
-[offset:0x733a, name_value:ClashViewModel]
-[offset:0x734a, name_value:Xb_Share]
-[offset:0x7354, name_value:Xb_PreferenceUtil]
-[offset:0x7367, name_value:Xb_ToastUtil]
-[offset:0x7375, name_value:CellularData]
-[offset:0x7383, name_value:Nothing]
-[offset:0x738c, name_value:TopBar]
-[offset:0x7394, name_value:RoundButton]
-[offset:0x73a1, name_value:ConfigAdd]
-[offset:0x73ac, name_value:ImportConfigFromURL]
-[offset:0x73c1, name_value:ImportConfigFromFile]
-[offset:0x73d7, name_value:QRCodeDialog]
-[offset:0x73e5, name_value:CustomConfirmDialog]
-[offset:0x73fa, name_value:ConfigurationPage]
-[offset:0x95cd, name_value:initialRender]
-[offset:0x95dc, name_value:onDisappear]
-[offset:0x95e9, name_value:builder]
-[offset:0x95f2, name_value:deepRenderFunction]
-[offset:0x9606, name_value:configListLongPressCtxMenus]
-[offset:0x9623, name_value:FloatAddButton]
-[offset:0x9633, name_value:configListLongPressCtxMenuBuilder]
-[offset:0x9656, name_value:ConfigAddBindSheetBuilder]
-[offset:0x9671, name_value:LoadingBuilder]
-[offset:0x9681, name_value:SortBuilder]
-[offset:0x968e, name_value:aboutToAppear]
-[offset:0x969d, name_value:loadConfig]
-[offset:0x96a9, name_value:exportConfig]
-[offset:0x9748, name_value:JSON]
-[offset:0x974e, name_value:LengthMetrics]
-[offset:0x975d, name_value:SymbolGlyphModifier]
-[offset:0x9772, name_value:fileUri]
-[offset:0x977b, name_value:fs]
-[offset:0x977f, name_value:picker]
-[offset:0x9787, name_value:utd]
-[offset:0x9797, name_value:message]
-[offset:0x97cf, name_value:symbolStartIcon]
-[offset:0x97e0, name_value:content]
-[offset:0x981a, name_value:thumbnailUri]
-[offset:0x9828, name_value:title]
-[offset:0x982f, name_value:description]
-[offset:0x9843, name_value:]
-[offset:0x984a, name_value:Icon2]
-[offset:0x9886, name_value:name]
-[offset:0x98a0, name_value:checkedBackgroundColor]
-[offset:0x98b8, name_value:info]
-[offset:0x98be, name_value:overflow]
-[offset:0x98c8, name_value:windowId]
-[offset:0x98d2, name_value:space]
-[offset:0x98de, name_value:bottom]
-[offset:0x98e6, name_value:preview]
-[offset:0x98ef, name_value:previewAnimationOptions]
-[offset:0x9908, name_value:placement]
-[offset:0x9913, name_value:aboutToDisappear]
-[offset:0x9925, name_value:scale]
-[offset:0x9933, name_value:onWillDismiss]
-[offset:0x994e, name_value:itemCreation]
-[offset:0x995c, name_value:offsetRemain]
-[offset:0x996a, name_value:left]
-[offset:0x9970, name_value:right]
-[offset:0x9977, name_value:scrollForward]
-[offset:0x9986, name_value:scrollBackward]
-[offset:0x9996, name_value:refreshing]
-[offset:0x99a2, name_value:changeEvent]
-[offset:0x99af, name_value:alignContent]
-[offset:0x99bd, name_value:titleFontSize]
-[offset:0x99cc, name_value:icons]
-[offset:0x99d3, name_value:iconSize]
-[offset:0x99dd, name_value:onFClick]
-[offset:0x99e7, name_value:onSClick]
-[offset:0x99f4, name_value:y]
-[offset:0x99f7, name_value:detents]
-[offset:0x9a00, name_value:backgroundColor]
-[offset:0x9a11, name_value:showClose]
-[offset:0x9a25, name_value:preferType]
-[offset:0x9a31, name_value:scrollSizeMode]
-[offset:0x9a41, name_value:onWillAppear]
-[offset:0x9a4f, name_value:onWillDisappear]
-[offset:0x9a60, name_value:onWillSpringBackWhenDismiss]
-[offset:0x9a7d, name_value:cancel]
-[offset:0x9a85, name_value:alignment]
-[offset:0x9a90, name_value:width]
-[offset:0x9a97, name_value:cancelText]
-[offset:0x9aa3, name_value:confirmText]
-[offset:0x9ab0, name_value:cancelButtonBackgroundColor]
-[offset:0x9acd, name_value:confirm]
-[offset:0x9adb, name_value:level]
-[offset:0x9ae2, name_value:on]
-[offset:0x9ae6, name_value:off]
-[offset:0x9aeb, name_value:sendEvent]
-[offset:0x9af6, name_value:isOpacity]
-[offset:0x9b01, name_value:isClickEffect]
-[offset:0x9b10, name_value:isScaleTran]
-[offset:0x9b1d, name_value:getFloatButtonTransition]
-[offset:0x9b37, name_value:vibratorTriggerOfHapticClockTimer]
-[offset:0x9b5a, name_value:reset]
-[offset:0x9b61, name_value:updateProfileConfig]
-[offset:0x9b76, name_value:deleteProfile]
-[offset:0x9b85, name_value:inputInfo]
-[offset:0x9b90, name_value:sharePlant]
-[offset:0x9b9c, name_value:immersiveListening]
-[offset:0x9bb0, name_value:immersiveDisablingListening]
-[offset:0x9bcd, name_value:putSync]
-[offset:0x9bd6, name_value:save]
-[offset:0x9bdc, name_value:showToast]
-[offset:0x9be7, name_value:setInitiallyProvidedValue]
-[offset:0x9c36, name_value:aboutToBeDeleted]
-[offset:0x9c48, name_value:rerender]
-[offset:0x9c6b, name_value:pages/Index]
-[offset:0x9cd7, name_value:NewConfigData]
-[offset:0x9ce6, name_value:TAB_CONTENT_TITLE_SYMBOL_FONT_SIZE]
-[offset:0x9d0a, name_value:BIND_SHEET_CONTAINER_HEIGHT]
-[offset:0x9d27, name_value:componentName]
-[offset:0x9d36, name_value:TAB_CONTENT_TITLE_HEIGHT]
-[offset:0x9d63, name_value:TAB_CONTENT_TITLE_FONT_SIZE]
-[offset:0x9d80, name_value:LIST_SPACE]
-[offset:0x9da3, name_value:CONTENT_END_OFFSET_150]
-[offset:0x9dd2, name_value:BORDER_RADIUS_20]
-[offset:0x9de4, name_value:PopTips]
-[offset:0x9ded, name_value:LIST_ITEM_PADDING]
-[offset:0x9e20, name_value:icon_tertiary]
-[offset:0x9e2f, name_value:BIND_SHEET_TITLE_CONTAINER_HEIGHT]
-[offset:0x9e52, name_value:BIND_SHEET_DRAG_BAR_HEIGHT]
-[offset:0x9e85, name_value:APP_LINKING]
-[offset:0x9ea8, name_value:duration]
-[offset:0x9ebe, name_value:playMode]
-[offset:0x9ec8, name_value:curve]
-[offset:0x9ee9, name_value:configData]
-[offset:0x9ef5, name_value:theDialogTitle]
-[offset:0x9f05, name_value:QRCodeParam]
-[offset:0x9f12, name_value:url]
-[offset:0x9f27, name_value:#E6E54E36]
-[offset:0x9f32, name_value:strokeWidth]
-[offset:0x9f3f, name_value:color]
-[offset:0x9f46, name_value:result]
-[offset:0x9f4e, name_value:fileName]
-[offset:0x9f58, name_value:height]
-[offset:0x9f71, name_value:testTag]
-[offset:0x9f7a, name_value:%{public}s]
-[offset:0x9f86, name_value:Ability onBackground]
-[offset:0x9f9c, name_value:Ability onCreate]
-[offset:0x9fae, name_value:Ability onDestroy]
-[offset:0x9fc1, name_value:Ability onForeground]
-[offset:0x9fd7, name_value:Ability onWindowStageCreate]
-[offset:0x9ff4, name_value:loadContent]
-[offset:0xa001, name_value:Ability onWindowStageDestroy]
-[offset:0xa01f, name_value:code]
-[offset:0xa025, name_value:Failed to load the content. Cause: %{public}s]
-[offset:0xa054, name_value:stringify]
-[offset:0xa05f, name_value:Succeeded in loading the content.]
-[offset:0xa082, name_value:prototype]
-[offset:0xa08d, name_value:AddConfig]
-[offset:0xa098, name_value:LoadConfigStr]
-[offset:0xa0a7, name_value:FetchProfile]
-[offset:0xa0b5, name_value:Url]
-[offset:0xa0ba, name_value:File]
-[offset:0xa0c0, name_value:Manual]
-[offset:0xa0c8, name_value:observeComponentCreation2]
-[offset:0xa0e3, name_value:Column]
-[offset:0xa0eb, name_value:Text]
-[offset:0xa0f1, name_value:pop]
-[offset:0xa0f6, name_value:create]
-[offset:0xa0fe, name_value:upload]
-[offset:0xa106, name_value:download]
-[offset:0xa110, name_value:total]
-[offset:0xa117, name_value:function]
-[offset:0xa121, name_value:paramsGenerator_]
-[offset:0xa133, name_value:SynchedPropertyObjectOneWayPU]
-[offset:0xa152, name_value:__name]
-[offset:0xa15a, name_value:finalizeConstruction]
-[offset:0xa170, name_value:SubscriberManager]
-[offset:0xa183, name_value:Get]
-[offset:0xa188, name_value:delete]
-[offset:0xa190, name_value:id__]
-[offset:0xa196, name_value:aboutToBeDeletedInternal]
-[offset:0xa1b0, name_value:Row]
-[offset:0xa1b5, name_value:get]
-[offset:0xa1ba, name_value:set]
-[offset:0xa1bf, name_value:purgeDependencyOnElmtId]
-[offset:0xa1d8, name_value:updateDirtyElements]
-[offset:0xa1ed, name_value:__title]
-[offset:0xa1f6, name_value:SynchedPropertySimpleOneWayPU]
-[offset:0xa215, name_value:__titleFontSize]
-[offset:0xa226, name_value:__icons]
-[offset:0xa22f, name_value:__iconSize]
-[offset:0xa23b, name_value:__Icon2]
-[offset:0xa244, name_value:__configData]
-[offset:0xa252, name_value:__theDialogTitle]
-[offset:0xa264, name_value:__QRCodeParam]
-[offset:0xa273, name_value:controller]
-[offset:0xa27f, name_value:__cancelText]
-[offset:0xa28d, name_value:__confirmText]
-[offset:0xa29c, name_value:__cancelButtonBackgroundColor]
-[offset:0xa2bb, name_value:confirmButtonBackgroundColor]
-[offset:0xa2d9, name_value:__confirmButtonBackgroundColor]
-[offset:0xa2f9, name_value:createStorageLink]
-[offset:0xa30c, name_value:favoriteProfiles]
-[offset:0xa31e, name_value:Map]
-[offset:0xa323, name_value:__favoriteProfiles]
-[offset:0xa337, name_value:appConfig]
-[offset:0xa342, name_value:__appConfig]
-[offset:0xa34f, name_value:uiConfig]
-[offset:0xa359, name_value:__uiConfig]
-[offset:0xa365, name_value:ConfigContent]
-[offset:0xa374, name_value:configStr]
-[offset:0xa37f, name_value:__configStr]
-[offset:0xa38c, name_value:initializeConsume]
-[offset:0xa39f, name_value:stackAlignContentAlignment]
-[offset:0xa3bb, name_value:__stackAlignContentAlignment]
-[offset:0xa3d9, name_value:configAddPageInfos]
-[offset:0xa3ed, name_value:__configAddPageInfos]
-[offset:0xa403, name_value:icon_emphasize]
-[offset:0xa413, name_value:__icon_emphasize]
-[offset:0xa425, name_value:createStorageProp]
-[offset:0xa438, name_value:bottomRectHeight]
-[offset:0xa44a, name_value:__bottomRectHeight]
-[offset:0xa45e, name_value:MainWindowId]
-[offset:0xa46c, name_value:mainWindowId]
-[offset:0xa47a, name_value:__mainWindowId]
-[offset:0xa48a, name_value:ObservedPropertyObjectPU]
-[offset:0xa4a4, name_value:__isON]
-[offset:0xa4ac, name_value:ForwardState]
-[offset:0xa4ba, name_value:isForward]
-[offset:0xa4c5, name_value:__isForward]
-[offset:0xa4d2, name_value:WindowMode]
-[offset:0xa4de, name_value:windowMode]
-[offset:0xa4ea, name_value:__windowMode]
-[offset:0xa4f8, name_value:ConfigNew]
-[offset:0xa503, name_value:isNewConfig]
-[offset:0xa510, name_value:__isNewConfig]
-[offset:0xa51f, name_value:ObservedPropertySimplePU]
-[offset:0xa539, name_value:isRefreshing]
-[offset:0xa547, name_value:__isRefreshing]
-[offset:0xa557, name_value:isShowMenu]
-[offset:0xa563, name_value:__isShowMenu]
-[offset:0xa571, name_value:isFromFile]
-[offset:0xa57d, name_value:__isFromFile]
-[offset:0xa58b, name_value:isLoading]
-[offset:0xa596, name_value:__isLoading]
-[offset:0xa5a3, name_value:showSort]
-[offset:0xa5ad, name_value:__showSort]
-[offset:0xa5b9, name_value:ShowConfigBindSheet]
-[offset:0xa5ce, name_value:isShowConfigAddBindSheet]
-[offset:0xa5e8, name_value:__isShowConfigAddBindSheet]
-[offset:0xa604, name_value:ConfigDownloading]
-[offset:0xa617, name_value:isConfigDownloading]
-[offset:0xa62c, name_value:__isConfigDownloading]
-[offset:0xa643, name_value:isShowQRCode]
-[offset:0xa651, name_value:__isShowQRCode]
-[offset:0xa661, name_value:isEnableIndexForegroundBlur]
-[offset:0xa67e, name_value:__isEnableIndexForegroundBlur]
-[offset:0xa69d, name_value:isSmallSquareScreen]
-[offset:0xa6b2, name_value:__isSmallSquareScreen]
-[offset:0xa6c9, name_value:isPXSecScreen]
-[offset:0xa6d8, name_value:__isPXSecScreen]
-[offset:0xa6e9, name_value:isClearData]
-[offset:0xa6f6, name_value:__isClearData]
-[offset:0xa705, name_value:isRolling]
-[offset:0xa710, name_value:__isRolling]
-[offset:0xa71d, name_value:currentHeightBreakpoint]
-[offset:0xa736, name_value:__heightBp]
-[offset:0xa742, name_value:currentWidthBreakpoint]
-[offset:0xa75a, name_value:__widthBp]
-[offset:0xa765, name_value:paddingButtom]
-[offset:0xa774, name_value:__paddingButtom]
-[offset:0xa785, name_value:tabCurrentPage]
-[offset:0xa795, name_value:__tabCurrentPage]
-[offset:0xa7a7, name_value:curOffsetRemain]
-[offset:0xa7b8, name_value:__curOffsetRemain]
-[offset:0xa7cb, name_value:heightTop]
-[offset:0xa7d6, name_value:__heightTop]
-[offset:0xa7e3, name_value:curYOffset]
-[offset:0xa7ef, name_value:__curYOffset]
-[offset:0xa7fd, name_value:currentTouchConfigData]
-[offset:0xa815, name_value:__currentTouchConfigData]
-[offset:0xa82f, name_value:Configuration]
-[offset:0xa83e, name_value:configList]
-[offset:0xa84a, name_value:__configList]
-[offset:0xa858, name_value:currentRadioConfigData]
-[offset:0xa870, name_value:__currentRadioConfigData]
-[offset:0xa88a, name_value:fontSize]
-[offset:0xa894, name_value:fontColor]
-[offset:0xa89f, name_value:configListLongPressCtxMenuForUnFavorite]
-[offset:0xa8c8, name_value:configListLongPressCtxMenuForFavorite]
-[offset:0xa8ef, name_value:CustomDialogController]
-[offset:0xa907, name_value:Color]
-[offset:0xa90e, name_value:Transparent]
-[offset:0xa91b, name_value:DialogAlignment]
-[offset:0xa92c, name_value:Center]
-[offset:0xa934, name_value:configCustomDialogController]
-[offset:0xa952, name_value:declareWatch]
-[offset:0xa960, name_value:onChangeConfig]
-[offset:0xa970, name_value:onForwardChange]
-[offset:0xa981, name_value:onConfigListChange]
-[offset:0xa995, name_value:cancelFavoriteConfig]
-[offset:0xa9ab, name_value:favoriteConfig]
-[offset:0xa9bb, name_value:deleteConfig]
-[offset:0xa9c9, name_value:If]
-[offset:0xa9cd, name_value:SymbolGlyph]
-[offset:0xa9da, name_value:LoadingProgress]
-[offset:0xa9eb, name_value:List]
-[offset:0xa9f1, name_value:ForEach]
-[offset:0xa9fa, name_value:#aboutToAppear executed]
-[offset:0xaa13, name_value:find]
-[offset:0xaa19, name_value:getUIContext]
-[offset:0xaa27, name_value:#aboutToDisappear executed]
-[offset:0xaa43, name_value:#aboutToDisappear#置空[配置页`bindSheet`内提示是否删除配置信息的自定义弹框]]
-[offset:0xaaa6, name_value:all]
-[offset:0xaaab, name_value:#favoriteConfig#取消收藏配置: configName is []
-[offset:0xaae0, name_value:configName]
-[offset:0xaaec, name_value:]]
-[offset:0xaaef, name_value:isFavorite]
-[offset:0xaafb, name_value:Scroll]
-[offset:0xab03, name_value:Menu]
-[offset:0xab09, name_value:MenuItem]
-[offset:0xab13, name_value:disableUpdate]
-[offset:0xab22, name_value:length]
-[offset:0xab2a, name_value:sourceType]
-[offset:0xab36, name_value:#deleteConfig#删除配置: configName is []
-[offset:0xab63, name_value:currentProxyName]
-[offset:0xab75, name_value:currentProfileName]
-[offset:0xab89, name_value:������]
-[offset:0xab91, name_value:#editConfig#编辑配置: configName is []
-[offset:0xabbc, name_value:configUrl]
-[offset:0xabc7, name_value:toLowerCase]
-[offset:0xabd4, name_value:startsWith]
-[offset:0xabe0, name_value:file://]
-[offset:0xabe9, name_value:#exportConfig #导出配置文件: configName is []
-[offset:0xac1d, name_value:getHostContext]
-[offset:0xac2d, name_value:lastIndexOf]
-[offset:0xac3a, name_value:.]
-[offset:0xac3d, name_value:slice]
-[offset:0xac44, name_value:console]
-[offset:0xac4d, name_value:debug]
-[offset:0xac54, name_value:待导出配置文件的 fileName: ]
-[offset:0xac79, name_value:filesDir]
-[offset:0xac83, name_value:/ClashBox/profiles/]
-[offset:0xac98, name_value:/config.yaml]
-[offset:0xaca6, name_value:getUriFromPath]
-[offset:0xacb6, name_value:DocumentViewPicker]
-[offset:0xacca, name_value:DocumentSaveOptions]
-[offset:0xacdf, name_value:newFileNames]
-[offset:0xaced, name_value:fileSuffixChoices]
-[offset:0xad00, name_value:DocumentPickerMode]
-[offset:0xad14, name_value:DOWNLOAD]
-[offset:0xad1e, name_value:pickerMode]
-[offset:0xad2a, name_value:/]
-[offset:0xad2d, name_value:.yaml]
-[offset:0xad34, name_value:待导出配置文件的 沙箱目录Uri: ]
-[offset:0xad60, name_value: 下载目录Uri: ]
-[offset:0xad74, name_value:copy]
-[offset:0xad7a, name_value:then]
-[offset:0xad80, name_value:catch]
-[offset:0xad87, name_value:配置文件导出失败，name：]
-[offset:0xadab, name_value: message：]
-[offset:0xadb8, name_value:配置文件导出失败. Code: ]
-[offset:0xadda, name_value:, message: ]
-[offset:0xade7, name_value:#favoriteConfig#收藏配置: configName is []
-[offset:0xae16, name_value:size]
-[offset:0xae1c, name_value:#generateQRcode#生成二维码: configName is []
-[offset:0xae4e, name_value:radio]
-[offset:0xae55, name_value:touch]
-[offset:0xae5c, name_value:/shared.jpg]
-[offset:0xae69, name_value:openSync]
-[offset:0xae73, name_value:OpenMode]
-[offset:0xae7d, name_value:READ_WRITE]
-[offset:0xae89, name_value:CREATE]
-[offset:0xae91, name_value:writeSync]
-[offset:0xae9c, name_value:fd]
-[offset:0xaea0, name_value:resourceManager]
-[offset:0xaeb1, name_value:getMediaContentSync]
-[offset:0xaec6, name_value:buffer]
-[offset:0xaece, name_value:closeSync]
-[offset:0xaed9, name_value:将背景图写入沙箱中并获取: ]
-[offset:0xaf01, name_value:error: ]
-[offset:0xaf0a, name_value:UniformDataType]
-[offset:0xaf1b, name_value:HYPERLINK]
-[offset:0xaf26, name_value:?configUrl=]
-[offset:0xaf33, name_value:&configName=]
-[offset:0xaf41, name_value:碰一碰 - 分享的 configUrl: ]
-[offset:0xaf64, name_value:Stack]
-[offset:0xaf6b, name_value:EditConfig UpdateConfig #loadConfig#加载配置: configName is []
-[offset:0xafae, name_value:] 是否需要更新：]
-[offset:0xafc7, name_value: 更新时间：]
-[offset:0xafd9, name_value:updateTime]
-[offset:0xafe5, name_value:animateTo]
-[offset:0xaff0, name_value:animationSpeed]
-[offset:0xb000, name_value:PlayMode]
-[offset:0xb00a, name_value:Normal]
-[offset:0xb012, name_value:Curve]
-[offset:0xb019, name_value:Ease]
-[offset:0xb01f, name_value:currentProfileId]
-[offset:0xb031, name_value:socketProxy]
-[offset:0xb03e, name_value:配置页-加载]
-[offset:0xb050, name_value:EditConfig #loadConfig#更新并加载完成 configName is []
-[offset:0xb08e, name_value:loadConfigList]
-[offset:0xb09e, name_value:选中项变更取消监听分享 - error: ]
-[offset:0xb0cb, name_value:openShare]
-[offset:0xb0d6, name_value:EditConfig #onConfigListChange#配置列表长度: []
-[offset:0xb10c, name_value:isFirstImportConfig]
-[offset:0xb121, name_value:EditConfig #onConfigListChange#设置数据清除: []
-[offset:0xb157, name_value:toggleAnim]
-[offset:0xb163, name_value:EditConfig #onConfigListChange: 首次导入：]
-[offset:0xb194, name_value: configName is []
-[offset:0xb1a6, name_value:log]
-[offset:0xb1ab, name_value:onForwardChange 解除碰一碰事件]
-[offset:0xb1d2, name_value:canIUse]
-[offset:0xb1db, name_value:SystemCapability.Collaboration.HarmonyShare]
-[offset:0xb208, name_value:getShareData]
-[offset:0xb216, name_value:#updateConfig#更新配置{单个}: configUrl is []
-[offset:0xb24a, name_value:], configId is []
-[offset:0xb25c, name_value:#updateConfig#更新配置{所有}]
-[offset:0xb280, name_value:100%]
-[offset:0xb286, name_value:Alignment]
-[offset:0xb291, name_value:Top]
-[offset:0xb296, name_value:bindSheet]
-[offset:0xb2a1, name_value:SheetSize]
-[offset:0xb2ac, name_value:LARGE]
-[offset:0xb2b3, name_value:SheetType]
-[offset:0xb2be, name_value:CENTER]
-[offset:0xb2c6, name_value:ScrollSizeMode]
-[offset:0xb2d6, name_value:CONTINUOUS]
-[offset:0xb2e2, name_value:ifElseBranchUpdateFunction]
-[offset:0xb2fe, name_value:isFloatButtonVisible]
-[offset:0xb314, name_value:call]
-[offset:0xb31a, name_value:setTimeout]
-[offset:0xb326, name_value:#button#bindSheet#onWillAppear() executed]
-[offset:0xb351, name_value:DismissReason]
-[offset:0xb360, name_value:CLOSE_BUTTON]
-[offset:0xb36e, name_value:dismiss]
-[offset:0xb377, name_value:clear]
-[offset:0xb37e, name_value:#button#bindSheet#onWillDismiss()#关闭配置添加按钮的bindSheet：DismissSheetAction.dismiss()]
-[offset:0xb3e6, name_value:#button#bindSheet#onWillDismiss()#关闭配置添加按钮的bindSheet：DismissSheetAction.dismiss() ConfigSort Xb_PreferenceUtil 首选项保存成功]
-[offset:0xb481, name_value:#button#bindSheet#onWillDismiss()#关闭配置添加按钮的bindSheet：DismissSheetAction.dismiss() ConfigSort Xb_PreferenceUtil 首选项保存失败，message：]
-[offset:0xb529, name_value:zIndex]
-[offset:0xb531, name_value:alignItems]
-[offset:0xb53d, name_value:VerticalAlign]
-[offset:0xb54c, name_value:ViewPU]
-[offset:0xb554, name_value:updateStateVarsOfChildByElmtId]
-[offset:0xb574, name_value:#button#onClick()#更新配置]
-[offset:0xb594, name_value:updateConfig]
-[offset:0xb5a2, name_value:__Common__]
-[offset:0xb5ae, name_value:Refresh]
-[offset:0xb5b7, name_value:90%]
-[offset:0xb5bc, name_value:bind]
-[offset:0xb5c2, name_value:refreshOffset]
-[offset:0xb5d1, name_value:pullToRefresh]
-[offset:0xb5e0, name_value:onRefreshing]
-[offset:0xb5ee, name_value:onScrollFrameBegin]
-[offset:0xb602, name_value:padding]
-[offset:0xb60b, name_value:contentEndOffset]
-[offset:0xb61d, name_value:lanes]
-[offset:0xb624, name_value:edgeEffect]
-[offset:0xb630, name_value:EdgeEffect]
-[offset:0xb63c, name_value:Spring]
-[offset:0xb644, name_value:chainAnimation]
-[offset:0xb654, name_value:nestedScroll]
-[offset:0xb662, name_value:NestedScrollMode]
-[offset:0xb674, name_value:PARENT_FIRST]
-[offset:0xb682, name_value:SELF_FIRST]
-[offset:0xb68e, name_value:forEachUpdateFunction]
-[offset:0xb6a5, name_value:Blank]
-[offset:0xb6ac, name_value:ListItem]
-[offset:0xb6b6, name_value:Radio]
-[offset:0xb6bd, name_value:ViewStackProcessor]
-[offset:0xb6d1, name_value:StartGetAccessRecordingFor]
-[offset:0xb6ed, name_value:StopGetAccessRecording]
-[offset:0xb705, name_value:clickEffect]
-[offset:0xb712, name_value:ObservedObject]
-[offset:0xb722, name_value:GetRawObject]
-[offset:0xb730, name_value:borderRadius]
-[offset:0xb73e, name_value:hoverEffect]
-[offset:0xb74b, name_value:HoverEffect]
-[offset:0xb758, name_value:Scale]
-[offset:0xb75f, name_value:transition]
-[offset:0xb76b, name_value:bindContextMenu]
-[offset:0xb77c, name_value:MenuPreviewMode]
-[offset:0xb78d, name_value:IMAGE]
-[offset:0xb794, name_value:Placement]
-[offset:0xb79f, name_value:BottomRight]
-[offset:0xb7ac, name_value:Gesture]
-[offset:0xb7b5, name_value:GesturePriority]
-[offset:0xb7c6, name_value:Low]
-[offset:0xb7cb, name_value:TapGesture]
-[offset:0xb7d7, name_value:onAction]
-[offset:0xb7e1, name_value:onMouse]
-[offset:0xb7ea, name_value:LongPressGesture]
-[offset:0xb7fc, name_value:bindPopup]
-[offset:0xb807, name_value:ShowConfigPop]
-[offset:0xb816, name_value:#TapGesture 配置列表项双击]
-[offset:0xb839, name_value:#TapGesture 配置列表项单击]
-[offset:0xb85c, name_value:action]
-[offset:0xb864, name_value:MouseAction]
-[offset:0xb871, name_value:Press]
-[offset:0xb878, name_value:button]
-[offset:0xb880, name_value:MouseButton]
-[offset:0xb88d, name_value:Right]
-[offset:0xb894, name_value:isVibrate]
-[offset:0xb89f, name_value:HorizontalAlign]
-[offset:0xb8b0, name_value:Start]
-[offset:0xb8b7, name_value:maxLines]
-[offset:0xb8c1, name_value:textOverflow]
-[offset:0xb8cf, name_value:TextOverflow]
-[offset:0xb8dd, name_value:Ellipsis]
-[offset:0xb8e7, name_value:lastUpdateDateTime]
-[offset:0xb8fb, name_value:subscriptionInfo]
-[offset:0xb90d, name_value:justifyContent]
-[offset:0xb91d, name_value:FlexAlign]
-[offset:0xb928, name_value:End]
-[offset:0xb92d, name_value:checked]
-[offset:0xb936, name_value:radioStyle]
-[offset:0xb942, name_value:hitTestBehavior]
-[offset:0xb953, name_value:HitTestMode]
-[offset:0xb960, name_value:None]
-[offset:0xb966, name_value:tabStyle]
-[offset:0xb970, name_value:custom]
-[offset:0xb978, name_value:buttonPositionIndex]
-[offset:0xb98d, name_value:onClick]
-[offset:0xb996, name_value:editConfig]
-[offset:0xb9a2, name_value:shareConfigUrl]
-[offset:0xb9b2, name_value:generateQRcode]
-[offset:0xb9c2, name_value:backdropBlur]
-[offset:0xb9d0, name_value:isBlurr]
-[offset:0xb9d9, name_value:margin]
-[offset:0xb9e1, name_value:shadow]
-[offset:0xb9e9, name_value:ShadowType]
-[offset:0xb9f5, name_value:COLOR]
-[offset:0xb9fc, name_value:menuItemDivider]
-[offset:0xba0d, name_value:vp]
-[offset:0xba11, name_value:auto]
-[offset:0xba17, name_value:isAnimation]
-[offset:0xba24, name_value:TransitionEffect]
-[offset:0xba36, name_value:asymmetric]
-[offset:0xba42, name_value:move]
-[offset:0xba48, name_value:TransitionEdge]
-[offset:0xba58, name_value:END]
-[offset:0xba5d, name_value:START]
-[offset:0xba64, name_value:animation]
-[offset:0xba6f, name_value:combine]
-[offset:0xba78, name_value:OPACITY]
-[offset:0xba81, name_value:has]
-[offset:0xba86, name_value:contentFontColor]
-[offset:0xba98, name_value:open]
-[offset:0xba9e, name_value:Context]
-[offset:0xbaa7, name_value:fontWeight]
-[offset:0xbab3, name_value:FontWeight]
-[offset:0xbabf, name_value:Bold]
-[offset:0xbac5, name_value:MARQUEE]
-[offset:0xbace, name_value:onMove]
-[offset:0xbad6, name_value:splice]
-[offset:0xbade, name_value:config_sort]
-[offset:0xbaeb, name_value:map]
-[offset:0xbaf0, name_value:ConfigSort  Xb_PreferenceUtil config_sort 更新为，]
-[offset:0xbb28, name_value:SpaceBetween]
-[offset:0xbb36, name_value:Succeeded in copying.]
-[offset:0xbb4d, name_value:: ]
-[offset:0xbb51, name_value:Failed to copy. Code: ]
-[offset:0xbb69, name_value:ClickEffectLevel]
-[offset:0xbb7b, name_value:LIGHT]
-[offset:0xbb82, name_value:__info]
-[offset:0xbb8a, name_value:Reflect]
-[offset:0xbb93, name_value:16fp]
-[offset:0xbb99, name_value:clashbox://share]
-[offset:0xbbab, name_value:#99000000]
-[offset:0xbbb6, name_value:onDidBuild]
-[offset:0xbbc2, name_value:onIndexChange]
-[offset:0xbbd1, name_value:getEntryName]
-[offset:0xbbdf, name_value:registerNamedRoute]
+[offset:0x19d2, name_value:UIAbility]
+[offset:0x19e6, name_value:hilog]
+[offset:0x1a34, name_value:DOMAIN]
+[offset:0x4a76, name_value:heightBp]
+[offset:0x4a80, name_value:widthBp]
+[offset:0x4bca, name_value:params]
+[offset:0x57de, name_value:item]
+[offset:0x5984, name_value:error]
+[offset:0x5a1f, name_value:shareData]
+[offset:0x5a2a, name_value:type]
+[offset:0x5fdf, name_value:configId]
+[offset:0x6dcd, name_value:id]
+[offset:0x6f3e, name_value:callback]
+[offset:0x6f9d, name_value:position]
+[offset:0x708f, name_value:reason]
+[offset:0x719d, name_value:value]
+[offset:0x742c, name_value:AppConfig]
+[offset:0x7437, name_value:UIConfig]
+[offset:0x7441, name_value:EventHub]
+[offset:0x744b, name_value:isON]
+[offset:0x7451, name_value:customAnimationUtil]
+[offset:0x7466, name_value:customVibrator]
+[offset:0x7476, name_value:SocketProxy]
+[offset:0x7483, name_value:ClashViewModel]
+[offset:0x7493, name_value:Xb_Share]
+[offset:0x749d, name_value:Xb_PreferenceUtil]
+[offset:0x74b0, name_value:Xb_ToastUtil]
+[offset:0x74be, name_value:CellularData]
+[offset:0x74cc, name_value:Nothing]
+[offset:0x74d5, name_value:TopBar]
+[offset:0x74dd, name_value:RoundButton]
+[offset:0x74ea, name_value:ConfigAdd]
+[offset:0x74f5, name_value:ImportConfigFromURL]
+[offset:0x750a, name_value:ImportConfigFromFile]
+[offset:0x7520, name_value:QRCodeDialog]
+[offset:0x752e, name_value:CustomConfirmDialog]
+[offset:0x7543, name_value:ConfigurationPage]
+[offset:0x983d, name_value:initialRender]
+[offset:0x984c, name_value:builder]
+[offset:0x9855, name_value:onDisappear]
+[offset:0x9862, name_value:deepRenderFunction]
+[offset:0x9876, name_value:configListLongPressCtxMenus]
+[offset:0x9893, name_value:FloatAddButton]
+[offset:0x98a3, name_value:configListLongPressCtxMenuBuilder]
+[offset:0x98c6, name_value:ConfigAddBindSheetBuilder]
+[offset:0x98e1, name_value:LoadingBuilder]
+[offset:0x98f1, name_value:SortBuilder]
+[offset:0x98fe, name_value:aboutToAppear]
+[offset:0x990d, name_value:loadConfig]
+[offset:0x9919, name_value:exportConfig]
+[offset:0x99b8, name_value:JSON]
+[offset:0x99be, name_value:LengthMetrics]
+[offset:0x99cd, name_value:SymbolGlyphModifier]
+[offset:0x99e2, name_value:fileUri]
+[offset:0x99eb, name_value:fs]
+[offset:0x99ef, name_value:picker]
+[offset:0x99f7, name_value:utd]
+[offset:0x9a07, name_value:message]
+[offset:0x9a3f, name_value:symbolStartIcon]
+[offset:0x9a50, name_value:content]
+[offset:0x9a8a, name_value:thumbnailUri]
+[offset:0x9a98, name_value:title]
+[offset:0x9a9f, name_value:description]
+[offset:0x9ab3, name_value:]
+[offset:0x9aba, name_value:Icon2]
+[offset:0x9af6, name_value:name]
+[offset:0x9b10, name_value:checkedBackgroundColor]
+[offset:0x9b28, name_value:info]
+[offset:0x9b2e, name_value:overflow]
+[offset:0x9b38, name_value:windowId]
+[offset:0x9b42, name_value:space]
+[offset:0x9b4e, name_value:bottom]
+[offset:0x9b56, name_value:preview]
+[offset:0x9b5f, name_value:previewAnimationOptions]
+[offset:0x9b78, name_value:placement]
+[offset:0x9b83, name_value:aboutToDisappear]
+[offset:0x9b95, name_value:scale]
+[offset:0x9ba3, name_value:onWillDismiss]
+[offset:0x9bbe, name_value:itemCreation]
+[offset:0x9bcc, name_value:offsetRemain]
+[offset:0x9bda, name_value:left]
+[offset:0x9be0, name_value:right]
+[offset:0x9be7, name_value:scrollForward]
+[offset:0x9bf6, name_value:scrollBackward]
+[offset:0x9c06, name_value:refreshing]
+[offset:0x9c12, name_value:changeEvent]
+[offset:0x9c1f, name_value:alignContent]
+[offset:0x9c2d, name_value:titleFontSize]
+[offset:0x9c3c, name_value:icons]
+[offset:0x9c43, name_value:iconSize]
+[offset:0x9c4d, name_value:onFClick]
+[offset:0x9c57, name_value:onSClick]
+[offset:0x9c64, name_value:y]
+[offset:0x9c67, name_value:detents]
+[offset:0x9c70, name_value:backgroundColor]
+[offset:0x9c81, name_value:showClose]
+[offset:0x9c95, name_value:preferType]
+[offset:0x9ca1, name_value:scrollSizeMode]
+[offset:0x9cb1, name_value:onWillAppear]
+[offset:0x9cbf, name_value:onWillDisappear]
+[offset:0x9cd0, name_value:onWillSpringBackWhenDismiss]
+[offset:0x9ced, name_value:cancelText]
+[offset:0x9cf9, name_value:confirmText]
+[offset:0x9d06, name_value:cancelButtonBackgroundColor]
+[offset:0x9d23, name_value:cancel]
+[offset:0x9d2b, name_value:confirm]
+[offset:0x9d34, name_value:alignment]
+[offset:0x9d3f, name_value:width]
+[offset:0x9d4b, name_value:level]
+[offset:0x9d52, name_value:on]
+[offset:0x9d56, name_value:off]
+[offset:0x9d5b, name_value:sendEvent]
+[offset:0x9d66, name_value:isOpacity]
+[offset:0x9d71, name_value:isClickEffect]
+[offset:0x9d80, name_value:isScaleTran]
+[offset:0x9d8d, name_value:getFloatButtonTransition]
+[offset:0x9da7, name_value:vibratorTriggerOfHapticClockTimer]
+[offset:0x9dca, name_value:reset]
+[offset:0x9dd1, name_value:updateProfileConfig]
+[offset:0x9de6, name_value:deleteProfile]
+[offset:0x9df5, name_value:inputInfo]
+[offset:0x9e00, name_value:sharePlant]
+[offset:0x9e0c, name_value:immersiveListening]
+[offset:0x9e20, name_value:immersiveDisablingListening]
+[offset:0x9e3d, name_value:putSync]
+[offset:0x9e46, name_value:save]
+[offset:0x9e4c, name_value:showToast]
+[offset:0x9e57, name_value:setInitiallyProvidedValue]
+[offset:0x9ea6, name_value:aboutToBeDeleted]
+[offset:0x9eb8, name_value:rerender]
+[offset:0x9ec2, name_value:setController]
+[offset:0x9edb, name_value:pages/Index]
+[offset:0x9f47, name_value:NewConfigData]
+[offset:0x9f56, name_value:TAB_CONTENT_TITLE_SYMBOL_FONT_SIZE]
+[offset:0x9f7a, name_value:BIND_SHEET_CONTAINER_HEIGHT]
+[offset:0x9f97, name_value:componentName]
+[offset:0x9fa6, name_value:TAB_CONTENT_TITLE_HEIGHT]
+[offset:0x9fd3, name_value:TAB_CONTENT_TITLE_FONT_SIZE]
+[offset:0x9ff0, name_value:LIST_SPACE]
+[offset:0xa013, name_value:CONTENT_END_OFFSET_150]
+[offset:0xa042, name_value:BORDER_RADIUS_20]
+[offset:0xa054, name_value:PopTips]
+[offset:0xa05d, name_value:LIST_ITEM_PADDING]
+[offset:0xa090, name_value:icon_tertiary]
+[offset:0xa09f, name_value:BIND_SHEET_TITLE_CONTAINER_HEIGHT]
+[offset:0xa0c2, name_value:BIND_SHEET_DRAG_BAR_HEIGHT]
+[offset:0xa0f5, name_value:APP_LINKING]
+[offset:0xa118, name_value:duration]
+[offset:0xa12e, name_value:playMode]
+[offset:0xa138, name_value:curve]
+[offset:0xa159, name_value:configData]
+[offset:0xa165, name_value:theDialogTitle]
+[offset:0xa175, name_value:QRCodeParam]
+[offset:0xa182, name_value:url]
+[offset:0xa197, name_value:#E6E54E36]
+[offset:0xa1a2, name_value:strokeWidth]
+[offset:0xa1af, name_value:color]
+[offset:0xa1b6, name_value:result]
+[offset:0xa1be, name_value:fileName]
+[offset:0xa1c8, name_value:height]
+[offset:0xa1e1, name_value:testTag]
+[offset:0xa1ea, name_value:%{public}s]
+[offset:0xa1f6, name_value:Ability onBackground]
+[offset:0xa20c, name_value:Ability onCreate]
+[offset:0xa21e, name_value:Ability onDestroy]
+[offset:0xa231, name_value:Ability onForeground]
+[offset:0xa247, name_value:Ability onWindowStageCreate]
+[offset:0xa264, name_value:loadContent]
+[offset:0xa271, name_value:Ability onWindowStageDestroy]
+[offset:0xa28f, name_value:code]
+[offset:0xa295, name_value:Failed to load the content. Cause: %{public}s]
+[offset:0xa2c4, name_value:stringify]
+[offset:0xa2cf, name_value:Succeeded in loading the content.]
+[offset:0xa2f2, name_value:prototype]
+[offset:0xa2fd, name_value:AddConfig]
+[offset:0xa308, name_value:LoadConfigStr]
+[offset:0xa317, name_value:FetchProfile]
+[offset:0xa325, name_value:Url]
+[offset:0xa32a, name_value:File]
+[offset:0xa330, name_value:Manual]
+[offset:0xa338, name_value:observeComponentCreation2]
+[offset:0xa353, name_value:Column]
+[offset:0xa35b, name_value:Text]
+[offset:0xa361, name_value:pop]
+[offset:0xa366, name_value:create]
+[offset:0xa36e, name_value:upload]
+[offset:0xa376, name_value:download]
+[offset:0xa380, name_value:total]
+[offset:0xa387, name_value:function]
+[offset:0xa391, name_value:paramsGenerator_]
+[offset:0xa3a3, name_value:SynchedPropertyObjectOneWayPU]
+[offset:0xa3c2, name_value:__name]
+[offset:0xa3ca, name_value:finalizeConstruction]
+[offset:0xa3e0, name_value:SubscriberManager]
+[offset:0xa3f3, name_value:Get]
+[offset:0xa3f8, name_value:delete]
+[offset:0xa400, name_value:id__]
+[offset:0xa406, name_value:aboutToBeDeletedInternal]
+[offset:0xa420, name_value:Row]
+[offset:0xa425, name_value:get]
+[offset:0xa42a, name_value:set]
+[offset:0xa42f, name_value:purgeDependencyOnElmtId]
+[offset:0xa448, name_value:updateDirtyElements]
+[offset:0xa45d, name_value:__title]
+[offset:0xa466, name_value:SynchedPropertySimpleOneWayPU]
+[offset:0xa485, name_value:__titleFontSize]
+[offset:0xa496, name_value:__icons]
+[offset:0xa49f, name_value:__iconSize]
+[offset:0xa4ab, name_value:__Icon2]
+[offset:0xa4b4, name_value:__configData]
+[offset:0xa4c2, name_value:__theDialogTitle]
+[offset:0xa4d4, name_value:__QRCodeParam]
+[offset:0xa4e3, name_value:controller]
+[offset:0xa4ef, name_value:__cancelText]
+[offset:0xa4fd, name_value:__confirmText]
+[offset:0xa50c, name_value:__cancelButtonBackgroundColor]
+[offset:0xa52b, name_value:confirmButtonBackgroundColor]
+[offset:0xa549, name_value:__confirmButtonBackgroundColor]
+[offset:0xa569, name_value:createStorageLink]
+[offset:0xa57c, name_value:favoriteProfiles]
+[offset:0xa58e, name_value:Map]
+[offset:0xa593, name_value:__favoriteProfiles]
+[offset:0xa5a7, name_value:appConfig]
+[offset:0xa5b2, name_value:__appConfig]
+[offset:0xa5bf, name_value:uiConfig]
+[offset:0xa5c9, name_value:__uiConfig]
+[offset:0xa5d5, name_value:ConfigContent]
+[offset:0xa5e4, name_value:configStr]
+[offset:0xa5ef, name_value:__configStr]
+[offset:0xa5fc, name_value:initializeConsume]
+[offset:0xa60f, name_value:stackAlignContentAlignment]
+[offset:0xa62b, name_value:__stackAlignContentAlignment]
+[offset:0xa649, name_value:configAddPageInfos]
+[offset:0xa65d, name_value:__configAddPageInfos]
+[offset:0xa673, name_value:icon_emphasize]
+[offset:0xa683, name_value:__icon_emphasize]
+[offset:0xa695, name_value:createStorageProp]
+[offset:0xa6a8, name_value:bottomRectHeight]
+[offset:0xa6ba, name_value:__bottomRectHeight]
+[offset:0xa6ce, name_value:MainWindowId]
+[offset:0xa6dc, name_value:mainWindowId]
+[offset:0xa6ea, name_value:__mainWindowId]
+[offset:0xa6fa, name_value:ObservedPropertyObjectPU]
+[offset:0xa714, name_value:__isON]
+[offset:0xa71c, name_value:ForwardState]
+[offset:0xa72a, name_value:isForward]
+[offset:0xa735, name_value:__isForward]
+[offset:0xa742, name_value:WindowMode]
+[offset:0xa74e, name_value:windowMode]
+[offset:0xa75a, name_value:__windowMode]
+[offset:0xa768, name_value:ConfigNew]
+[offset:0xa773, name_value:isNewConfig]
+[offset:0xa780, name_value:__isNewConfig]
+[offset:0xa78f, name_value:ObservedPropertySimplePU]
+[offset:0xa7a9, name_value:isRefreshing]
+[offset:0xa7b7, name_value:__isRefreshing]
+[offset:0xa7c7, name_value:isShowMenu]
+[offset:0xa7d3, name_value:__isShowMenu]
+[offset:0xa7e1, name_value:isFromFile]
+[offset:0xa7ed, name_value:__isFromFile]
+[offset:0xa7fb, name_value:isLoading]
+[offset:0xa806, name_value:__isLoading]
+[offset:0xa813, name_value:showSort]
+[offset:0xa81d, name_value:__showSort]
+[offset:0xa829, name_value:ShowConfigBindSheet]
+[offset:0xa83e, name_value:isShowConfigAddBindSheet]
+[offset:0xa858, name_value:__isShowConfigAddBindSheet]
+[offset:0xa874, name_value:ConfigDownloading]
+[offset:0xa887, name_value:isConfigDownloading]
+[offset:0xa89c, name_value:__isConfigDownloading]
+[offset:0xa8b3, name_value:isShowQRCode]
+[offset:0xa8c1, name_value:__isShowQRCode]
+[offset:0xa8d1, name_value:isEnableIndexForegroundBlur]
+[offset:0xa8ee, name_value:__isEnableIndexForegroundBlur]
+[offset:0xa90d, name_value:isSmallSquareScreen]
+[offset:0xa922, name_value:__isSmallSquareScreen]
+[offset:0xa939, name_value:isPXSecScreen]
+[offset:0xa948, name_value:__isPXSecScreen]
+[offset:0xa959, name_value:isClearData]
+[offset:0xa966, name_value:__isClearData]
+[offset:0xa975, name_value:isRolling]
+[offset:0xa980, name_value:__isRolling]
+[offset:0xa98d, name_value:currentHeightBreakpoint]
+[offset:0xa9a6, name_value:__heightBp]
+[offset:0xa9b2, name_value:currentWidthBreakpoint]
+[offset:0xa9ca, name_value:__widthBp]
+[offset:0xa9d5, name_value:paddingButtom]
+[offset:0xa9e4, name_value:__paddingButtom]
+[offset:0xa9f5, name_value:tabCurrentPage]
+[offset:0xaa05, name_value:__tabCurrentPage]
+[offset:0xaa17, name_value:curOffsetRemain]
+[offset:0xaa28, name_value:__curOffsetRemain]
+[offset:0xaa3b, name_value:heightTop]
+[offset:0xaa46, name_value:__heightTop]
+[offset:0xaa53, name_value:curYOffset]
+[offset:0xaa5f, name_value:__curYOffset]
+[offset:0xaa6d, name_value:currentTouchConfigData]
+[offset:0xaa85, name_value:__currentTouchConfigData]
+[offset:0xaa9f, name_value:Configuration]
+[offset:0xaaae, name_value:configList]
+[offset:0xaaba, name_value:__configList]
+[offset:0xaac8, name_value:currentRadioConfigData]
+[offset:0xaae0, name_value:__currentRadioConfigData]
+[offset:0xaafa, name_value:fontSize]
+[offset:0xab04, name_value:fontColor]
+[offset:0xab0f, name_value:configListLongPressCtxMenuForUnFavorite]
+[offset:0xab38, name_value:configListLongPressCtxMenuForFavorite]
+[offset:0xab5f, name_value:CustomDialogController]
+[offset:0xab77, name_value:DialogAlignment]
+[offset:0xab88, name_value:Center]
+[offset:0xab90, name_value:configCustomDialogController]
+[offset:0xabae, name_value:declareWatch]
+[offset:0xabbc, name_value:onChangeConfig]
+[offset:0xabcc, name_value:onForwardChange]
+[offset:0xabdd, name_value:onConfigListChange]
+[offset:0xabf1, name_value:Color]
+[offset:0xabf8, name_value:Transparent]
+[offset:0xac05, name_value:ViewPU]
+[offset:0xac0d, name_value:cancelFavoriteConfig]
+[offset:0xac23, name_value:favoriteConfig]
+[offset:0xac33, name_value:deleteConfig]
+[offset:0xac41, name_value:If]
+[offset:0xac45, name_value:SymbolGlyph]
+[offset:0xac52, name_value:LoadingProgress]
+[offset:0xac63, name_value:List]
+[offset:0xac69, name_value:ForEach]
+[offset:0xac72, name_value:#aboutToAppear executed]
+[offset:0xac8b, name_value:find]
+[offset:0xac91, name_value:getUIContext]
+[offset:0xac9f, name_value:#aboutToDisappear executed]
+[offset:0xacbb, name_value:#aboutToDisappear#置空[配置页`bindSheet`内提示是否删除配置信息的自定义弹框]]
+[offset:0xad1e, name_value:all]
+[offset:0xad23, name_value:#favoriteConfig#取消收藏配置: configName is []
+[offset:0xad58, name_value:configName]
+[offset:0xad64, name_value:]]
+[offset:0xad67, name_value:isFavorite]
+[offset:0xad73, name_value:Scroll]
+[offset:0xad7b, name_value:Menu]
+[offset:0xad81, name_value:MenuItem]
+[offset:0xad8b, name_value:disableUpdate]
+[offset:0xad9a, name_value:length]
+[offset:0xada2, name_value:sourceType]
+[offset:0xadae, name_value:#deleteConfig#删除配置: configName is []
+[offset:0xaddb, name_value:currentProxyName]
+[offset:0xaded, name_value:currentProfileName]
+[offset:0xae01, name_value:������]
+[offset:0xae09, name_value:#editConfig#编辑配置: configName is []
+[offset:0xae34, name_value:configUrl]
+[offset:0xae3f, name_value:toLowerCase]
+[offset:0xae4c, name_value:startsWith]
+[offset:0xae58, name_value:file://]
+[offset:0xae61, name_value:#exportConfig #导出配置文件: configName is []
+[offset:0xae95, name_value:getHostContext]
+[offset:0xaea5, name_value:lastIndexOf]
+[offset:0xaeb2, name_value:.]
+[offset:0xaeb5, name_value:slice]
+[offset:0xaebc, name_value:console]
+[offset:0xaec5, name_value:debug]
+[offset:0xaecc, name_value:待导出配置文件的 fileName: ]
+[offset:0xaef1, name_value:filesDir]
+[offset:0xaefb, name_value:/ClashBox/profiles/]
+[offset:0xaf10, name_value:/config.yaml]
+[offset:0xaf1e, name_value:getUriFromPath]
+[offset:0xaf2e, name_value:DocumentViewPicker]
+[offset:0xaf42, name_value:DocumentSaveOptions]
+[offset:0xaf57, name_value:newFileNames]
+[offset:0xaf65, name_value:fileSuffixChoices]
+[offset:0xaf78, name_value:DocumentPickerMode]
+[offset:0xaf8c, name_value:DOWNLOAD]
+[offset:0xaf96, name_value:pickerMode]
+[offset:0xafa2, name_value:/]
+[offset:0xafa5, name_value:.yaml]
+[offset:0xafac, name_value:待导出配置文件的 沙箱目录Uri: ]
+[offset:0xafd8, name_value: 下载目录Uri: ]
+[offset:0xafec, name_value:copy]
+[offset:0xaff2, name_value:then]
+[offset:0xaff8, name_value:catch]
+[offset:0xafff, name_value:配置文件导出失败，name：]
+[offset:0xb023, name_value: message：]
+[offset:0xb030, name_value:配置文件导出失败. Code: ]
+[offset:0xb052, name_value:, message: ]
+[offset:0xb05f, name_value:#favoriteConfig#收藏配置: configName is []
+[offset:0xb08e, name_value:size]
+[offset:0xb094, name_value:#generateQRcode#生成二维码: configName is []
+[offset:0xb0c6, name_value:radio]
+[offset:0xb0cd, name_value:touch]
+[offset:0xb0d4, name_value:/shared.jpg]
+[offset:0xb0e1, name_value:openSync]
+[offset:0xb0eb, name_value:OpenMode]
+[offset:0xb0f5, name_value:READ_WRITE]
+[offset:0xb101, name_value:CREATE]
+[offset:0xb109, name_value:writeSync]
+[offset:0xb114, name_value:fd]
+[offset:0xb118, name_value:resourceManager]
+[offset:0xb129, name_value:getMediaContentSync]
+[offset:0xb13e, name_value:buffer]
+[offset:0xb146, name_value:closeSync]
+[offset:0xb151, name_value:将背景图写入沙箱中并获取: ]
+[offset:0xb179, name_value:error: ]
+[offset:0xb182, name_value:UniformDataType]
+[offset:0xb193, name_value:HYPERLINK]
+[offset:0xb19e, name_value:?configUrl=]
+[offset:0xb1ab, name_value:&configName=]
+[offset:0xb1b9, name_value:碰一碰 - 分享的 configUrl: ]
+[offset:0xb1dc, name_value:Stack]
+[offset:0xb1e3, name_value:EditConfig UpdateConfig #loadConfig#加载配置: configName is []
+[offset:0xb226, name_value:] 是否需要更新：]
+[offset:0xb23f, name_value: 更新时间：]
+[offset:0xb251, name_value:updateTime]
+[offset:0xb25d, name_value:animateTo]
+[offset:0xb268, name_value:animationSpeed]
+[offset:0xb278, name_value:PlayMode]
+[offset:0xb282, name_value:Normal]
+[offset:0xb28a, name_value:Curve]
+[offset:0xb291, name_value:Ease]
+[offset:0xb297, name_value:currentProfileId]
+[offset:0xb2a9, name_value:socketProxy]
+[offset:0xb2b6, name_value:配置页-加载]
+[offset:0xb2c8, name_value:EditConfig #loadConfig#更新并加载完成 configName is []
+[offset:0xb306, name_value:loadConfigList]
+[offset:0xb316, name_value:选中项变更取消监听分享 - error: ]
+[offset:0xb343, name_value:openShare]
+[offset:0xb34e, name_value:EditConfig #onConfigListChange#配置列表长度: []
+[offset:0xb384, name_value:isFirstImportConfig]
+[offset:0xb399, name_value:EditConfig #onConfigListChange#设置数据清除: []
+[offset:0xb3cf, name_value:toggleAnim]
+[offset:0xb3db, name_value:EditConfig #onConfigListChange: 首次导入：]
+[offset:0xb40c, name_value: configName is []
+[offset:0xb41e, name_value:log]
+[offset:0xb423, name_value:onForwardChange 解除碰一碰事件]
+[offset:0xb44a, name_value:canIUse]
+[offset:0xb453, name_value:SystemCapability.Collaboration.HarmonyShare]
+[offset:0xb480, name_value:getShareData]
+[offset:0xb48e, name_value:#updateConfig#更新配置{单个}: configUrl is []
+[offset:0xb4c2, name_value:], configId is []
+[offset:0xb4d4, name_value:#updateConfig#更新配置{所有}]
+[offset:0xb4f8, name_value:100%]
+[offset:0xb4fe, name_value:Alignment]
+[offset:0xb509, name_value:Top]
+[offset:0xb50e, name_value:bindSheet]
+[offset:0xb519, name_value:SheetSize]
+[offset:0xb524, name_value:LARGE]
+[offset:0xb52b, name_value:SheetType]
+[offset:0xb536, name_value:CENTER]
+[offset:0xb53e, name_value:ScrollSizeMode]
+[offset:0xb54e, name_value:CONTINUOUS]
+[offset:0xb55a, name_value:ifElseBranchUpdateFunction]
+[offset:0xb576, name_value:isFloatButtonVisible]
+[offset:0xb58c, name_value:call]
+[offset:0xb592, name_value:setTimeout]
+[offset:0xb59e, name_value:#button#bindSheet#onWillAppear() executed]
+[offset:0xb5c9, name_value:DismissReason]
+[offset:0xb5d8, name_value:CLOSE_BUTTON]
+[offset:0xb5e6, name_value:dismiss]
+[offset:0xb5ef, name_value:clear]
+[offset:0xb5f6, name_value:#button#bindSheet#onWillDismiss()#关闭配置添加按钮的bindSheet：DismissSheetAction.dismiss()]
+[offset:0xb65e, name_value:#button#bindSheet#onWillDismiss()#关闭配置添加按钮的bindSheet：DismissSheetAction.dismiss() ConfigSort Xb_PreferenceUtil 首选项保存成功]
+[offset:0xb6f9, name_value:#button#bindSheet#onWillDismiss()#关闭配置添加按钮的bindSheet：DismissSheetAction.dismiss() ConfigSort Xb_PreferenceUtil 首选项保存失败，message：]
+[offset:0xb7a1, name_value:zIndex]
+[offset:0xb7a9, name_value:alignItems]
+[offset:0xb7b5, name_value:VerticalAlign]
+[offset:0xb7c4, name_value:updateStateVarsOfChildByElmtId]
+[offset:0xb7e4, name_value:#button#onClick()#更新配置]
+[offset:0xb804, name_value:updateConfig]
+[offset:0xb812, name_value:__Common__]
+[offset:0xb81e, name_value:Refresh]
+[offset:0xb827, name_value:90%]
+[offset:0xb82c, name_value:bind]
+[offset:0xb832, name_value:refreshOffset]
+[offset:0xb841, name_value:pullToRefresh]
+[offset:0xb850, name_value:onRefreshing]
+[offset:0xb85e, name_value:onScrollFrameBegin]
+[offset:0xb872, name_value:padding]
+[offset:0xb87b, name_value:contentEndOffset]
+[offset:0xb88d, name_value:lanes]
+[offset:0xb894, name_value:edgeEffect]
+[offset:0xb8a0, name_value:EdgeEffect]
+[offset:0xb8ac, name_value:Spring]
+[offset:0xb8b4, name_value:chainAnimation]
+[offset:0xb8c4, name_value:nestedScroll]
+[offset:0xb8d2, name_value:NestedScrollMode]
+[offset:0xb8e4, name_value:PARENT_FIRST]
+[offset:0xb8f2, name_value:SELF_FIRST]
+[offset:0xb8fe, name_value:forEachUpdateFunction]
+[offset:0xb915, name_value:Blank]
+[offset:0xb91c, name_value:ListItem]
+[offset:0xb926, name_value:Radio]
+[offset:0xb92d, name_value:ViewStackProcessor]
+[offset:0xb941, name_value:StartGetAccessRecordingFor]
+[offset:0xb95d, name_value:StopGetAccessRecording]
+[offset:0xb975, name_value:clickEffect]
+[offset:0xb982, name_value:ObservedObject]
+[offset:0xb992, name_value:GetRawObject]
+[offset:0xb9a0, name_value:borderRadius]
+[offset:0xb9ae, name_value:hoverEffect]
+[offset:0xb9bb, name_value:HoverEffect]
+[offset:0xb9c8, name_value:Scale]
+[offset:0xb9cf, name_value:transition]
+[offset:0xb9db, name_value:bindContextMenu]
+[offset:0xb9ec, name_value:MenuPreviewMode]
+[offset:0xb9fd, name_value:IMAGE]
+[offset:0xba04, name_value:Placement]
+[offset:0xba0f, name_value:BottomRight]
+[offset:0xba1c, name_value:Gesture]
+[offset:0xba25, name_value:GesturePriority]
+[offset:0xba36, name_value:Low]
+[offset:0xba3b, name_value:TapGesture]
+[offset:0xba47, name_value:onAction]
+[offset:0xba51, name_value:onMouse]
+[offset:0xba5a, name_value:LongPressGesture]
+[offset:0xba6c, name_value:bindPopup]
+[offset:0xba77, name_value:ShowConfigPop]
+[offset:0xba86, name_value:#TapGesture 配置列表项双击]
+[offset:0xbaa9, name_value:#TapGesture 配置列表项单击]
+[offset:0xbacc, name_value:action]
+[offset:0xbad4, name_value:MouseAction]
+[offset:0xbae1, name_value:Press]
+[offset:0xbae8, name_value:button]
+[offset:0xbaf0, name_value:MouseButton]
+[offset:0xbafd, name_value:Right]
+[offset:0xbb04, name_value:isVibrate]
+[offset:0xbb0f, name_value:HorizontalAlign]
+[offset:0xbb20, name_value:Start]
+[offset:0xbb27, name_value:maxLines]
+[offset:0xbb31, name_value:textOverflow]
+[offset:0xbb3f, name_value:TextOverflow]
+[offset:0xbb4d, name_value:Ellipsis]
+[offset:0xbb57, name_value:lastUpdateDateTime]
+[offset:0xbb6b, name_value:subscriptionInfo]
+[offset:0xbb7d, name_value:justifyContent]
+[offset:0xbb8d, name_value:FlexAlign]
+[offset:0xbb98, name_value:End]
+[offset:0xbb9d, name_value:checked]
+[offset:0xbba6, name_value:radioStyle]
+[offset:0xbbb2, name_value:hitTestBehavior]
+[offset:0xbbc3, name_value:HitTestMode]
+[offset:0xbbd0, name_value:None]
+[offset:0xbbd6, name_value:tabStyle]
+[offset:0xbbe0, name_value:custom]
+[offset:0xbbe8, name_value:buttonPositionIndex]
+[offset:0xbbfd, name_value:onClick]
+[offset:0xbc06, name_value:editConfig]
+[offset:0xbc12, name_value:shareConfigUrl]
+[offset:0xbc22, name_value:generateQRcode]
+[offset:0xbc32, name_value:backdropBlur]
+[offset:0xbc40, name_value:isBlurr]
+[offset:0xbc49, name_value:margin]
+[offset:0xbc51, name_value:shadow]
+[offset:0xbc59, name_value:ShadowType]
+[offset:0xbc65, name_value:COLOR]
+[offset:0xbc6c, name_value:menuItemDivider]
+[offset:0xbc7d, name_value:vp]
+[offset:0xbc81, name_value:auto]
+[offset:0xbc87, name_value:isAnimation]
+[offset:0xbc94, name_value:TransitionEffect]
+[offset:0xbca6, name_value:asymmetric]
+[offset:0xbcb2, name_value:move]
+[offset:0xbcb8, name_value:TransitionEdge]
+[offset:0xbcc8, name_value:END]
+[offset:0xbccd, name_value:START]
+[offset:0xbcd4, name_value:animation]
+[offset:0xbcdf, name_value:combine]
+[offset:0xbce8, name_value:OPACITY]
+[offset:0xbcf1, name_value:has]
+[offset:0xbcf6, name_value:contentFontColor]
+[offset:0xbd08, name_value:open]
+[offset:0xbd0e, name_value:Context]
+[offset:0xbd17, name_value:fontWeight]
+[offset:0xbd23, name_value:FontWeight]
+[offset:0xbd2f, name_value:Bold]
+[offset:0xbd35, name_value:MARQUEE]
+[offset:0xbd3e, name_value:onMove]
+[offset:0xbd46, name_value:splice]
+[offset:0xbd4e, name_value:config_sort]
+[offset:0xbd5b, name_value:map]
+[offset:0xbd60, name_value:ConfigSort  Xb_PreferenceUtil config_sort 更新为，]
+[offset:0xbd98, name_value:SpaceBetween]
+[offset:0xbda6, name_value:Succeeded in copying.]
+[offset:0xbdbd, name_value:: ]
+[offset:0xbdc1, name_value:Failed to copy. Code: ]
+[offset:0xbdd9, name_value:ClickEffectLevel]
+[offset:0xbdeb, name_value:LIGHT]
+[offset:0xbdf2, name_value:__info]
+[offset:0xbdfa, name_value:Reflect]
+[offset:0xbe03, name_value:16fp]
+[offset:0xbe09, name_value:clashbox://share]
+[offset:0xbe1b, name_value:#99000000]
+[offset:0xbe26, name_value:onDidBuild]
+[offset:0xbe32, name_value:onIndexChange]
+[offset:0xbe41, name_value:getEntryName]
+[offset:0xbe4f, name_value:registerNamedRoute]

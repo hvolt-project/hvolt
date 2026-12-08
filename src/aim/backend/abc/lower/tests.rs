@@ -2446,7 +2446,7 @@ mod codegen {
                 continue;
             };
             let mut scratch = LowerReport::default();
-            let sources = flattened_sources(&aim_file, &record, &mut scratch, false);
+            let sources = flattened_sources(&aim_file, &record, &mut scratch);
             // --- whole-program emission ------------------------------------------
             //
             // One `Program` per **staged source file**, and `progsInfo_` is a
@@ -2488,7 +2488,7 @@ mod codegen {
                 record.clone(),
             ));
             staged.sort_by(|left, right| left.0.cmp(&right.0));
-            let mut lowering = ProgramLowering::new(false);
+            let mut lowering = ProgramLowering::new();
             let mut page_report: Option<LowerReport> = None;
             for (_, lowered_page, text, staged_record) in &staged {
                 let owned;
@@ -3001,7 +3001,6 @@ fn an_implicit_constructor_sendable_class_carries_its_field_type_buffer() {
         &mut program,
         &file,
         "entry/src/main/ets/pages/Index",
-        false,
     )
     .expect("lower");
     let names = report.class_buffer_names.clone();

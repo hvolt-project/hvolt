@@ -3619,7 +3619,7 @@ mod dialog_equivalence {
     const RECORD: &str = "entry/src/main/ets/pages/Index";
 
     fn abc_of(file: &aim::AimFile) -> Vec<u8> {
-        let mut lowering = ProgramLowering::new(false);
+        let mut lowering = ProgramLowering::new();
         lowering.push(file, RECORD).expect("the AIM must lower");
         write_program(&lowering.finish().program).expect("the program must write")
     }

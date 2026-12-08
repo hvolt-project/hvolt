@@ -53,7 +53,7 @@ import shutil
 import subprocess
 import sys
 
-CLOSING_TESTS_MD5 = "e68fa3c8d3ee468bd02562d88c39890d"
+CLOSING_TESTS_MD5 = "e41108e380b77a2faa5c2065fba46371"
 ENTRY_NAME = "retire-verify-entry.rs"
 
 CATEGORIES = (
@@ -171,7 +171,7 @@ def binary_identity(binary):
     return f"md5={md5(binary)} hvolt::syntax::={symbols} path={binary}"
 
 
-def run_entry(repo, out, binary):
+def run_entry(repo, out, binary, fixtures):
     """Append the Rust entry to tests.rs, run it, then restore tests.rs byte for byte."""
     tests = repo / "src" / "aim" / "backend" / "abc" / "lower" / "tests.rs"
     entry = pathlib.Path(__file__).resolve().parent / ENTRY_NAME
@@ -199,6 +199,7 @@ def run_entry(repo, out, binary):
     env = dict(os.environ)
     env["HVOLT_RETIRE_OUT"] = str(out)
     env["HVOLT_BIN"] = str(binary)
+    env["HVOLT_RETIRE_FIXTURES"] = str(fixtures)
     env.setdefault("HVOLT_RETIRE_JOBS", "2")
     env["TMPDIR"] = str(out / "tmp")
     command = [
@@ -274,7 +275,7 @@ def reconcile(args):
     repo = pathlib.Path(args.repo_root).resolve()
     out = pathlib.Path(args.out).resolve()
     binary = binary_path(repo, args.bin)
-    if args.run and not run_entry(repo, out, binary):
+    if args.run and not run_entry(repo, out, binary, pathlib.Path(args.fixtures).resolve()):
         return 1
     print(f"RETIRE BINARY {binary_identity(binary)}")
     report = out / "report.jsonl"

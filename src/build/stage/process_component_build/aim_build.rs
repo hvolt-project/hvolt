@@ -119,7 +119,7 @@ pub(crate) fn builder_method_body(
     let _classify = super::ClassifyScope::enter(super::ClassifyCtx::of(comp, local));
     let context = typed_ui::read_context(comp, local);
     let items = typed_ui::block_items(block, source, &context);
-    let mut payloads = Payloads::read_body(source, input, &context, block.items())?;
+    let mut payloads = Payloads::read_body(source, input, &context, block.items(), &comp.name)?;
     let classify = super::ClassifyCtx::of(comp, local);
     // The `const parent = …` head is **not** written here: the class assembly owns it
     // (`ets_component::struct_builder_method_aim` unshifts `builder_parent_statement()` for a
@@ -224,7 +224,7 @@ impl Payloads {
             .ok_or_else(|| "build() payloads: no build() body".to_string())?;
         let input = crate::build::lower::ets2aim::frontend::typed_input::TypedInput::new(&tree);
         let context = typed_ui::read_context(comp, local);
-        Self::read_body(source, &input, &context, body.items())
+        Self::read_body(source, &input, &context, body.items(), &comp.name)
     }
 
     /// The payloads of one statement body, walked the way `build()`'s is. A `@Builder` method's
@@ -235,6 +235,7 @@ impl Payloads {
         input: &TypedInputRef<'_>,
         context: &typed_ui::ReadCtx,
         items: crate::syntax::ast::Items,
+        component: &str,
     ) -> Result<Payloads, String> {
         let mut out = Payloads {
             nodes: std::collections::HashMap::new(),
@@ -243,7 +244,13 @@ impl Payloads {
             locals: context.locals.clone(),
             style_bodies: crate::build::lower::ets2aim::payload::declarative_declarations(source)
                 .into_iter()
-                .filter(|declaration| !declaration.chain.is_empty())
+                .filter(|declaration| {
+                    !declaration.chain.is_empty()
+                        && declaration
+                            .owner
+                            .as_deref()
+                            .is_none_or(|owner| owner == component)
+                })
                 .map(|declaration| (declaration.name, declaration.chain))
                 .collect(),
         };

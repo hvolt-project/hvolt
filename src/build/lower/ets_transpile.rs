@@ -387,7 +387,7 @@ struct TypeArgPage {
                 other.text()
             ),
         };
-        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new(false);
+        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
         lowering
             .push(&nodes, "entry/src/main/ets/pages/Index")
             .expect("the AIM must lower");

@@ -893,7 +893,7 @@ fn the_route_sends_a_helper_only_file_here() {
         crate::build::lower::ets_transpile::Transpiled::Aim { nodes, .. } => nodes,
         other => panic!("expected direct AIM, got text: {}", other.text()),
     };
-    let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new(false);
+    let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
     lowering
         .push(&nodes, "entry/src/main/ets/pages/Index")
         .expect("the AIM must lower");

@@ -3544,7 +3544,7 @@ fn assigned_field(tokens: &[crate::build::lex::Token], at: usize) -> Option<Stri
             break prev_idx.checked_sub(1)?;
         }
         if prev.kind == crate::build::lex::Kind::Ident
-            || matches!(prev.text, "." | "<" | ">" | "," | "[" | "]")
+            || matches!(prev.text, "." | "<" | ">" | "," | "[" | "]" | "|" | "&")
         {
             cursor = prev_idx;
             continue;
@@ -6149,7 +6149,7 @@ mod tests {
         let staged = direct
             .get(&out.join(package.staging_dir()).join("Nav.ts"))
             .expect("the direct aim");
-        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new(false);
+        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
         lowering
             .push(&staged.aim, "entry/src/main/ets/pages/Index")
             .expect("the AIM must lower");
@@ -6763,6 +6763,13 @@ mod dialog_builder_tests {
         let text = "a\n\t\tthis.x = 1;\n";
         assert_eq!(line_indent(text, 4), "\t\t");
         assert_eq!(line_indent("plain", 0), "");
+    }
+    #[test]
+    fn a_nullable_controller_declaration_uses_the_field_name() {
+        let content = "class P extends ViewPU {\n    dialog: CustomDialogController | null = new CustomDialogController({ builder: () => { } });\n}\n";
+        let found = dialog_controllers(content);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].field.as_deref(), Some("dialog"));
     }
 }
 
