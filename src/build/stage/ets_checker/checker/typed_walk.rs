@@ -3335,11 +3335,7 @@ impl TypeRun<'_, '_> {
             return !allowed;
         }
         // Lower-case `object` is the keyword, not a type reference.
-        if annotation.form() == TyForm::Predefined && annotation.name().as_deref() == Some("object")
-        {
-            return false;
-        }
-        true
+        !(annotation.form() == TyForm::Predefined && annotation.name().as_deref() == Some("object"))
     }
 
     /// `lifecycle_method_anchor`: the previous token's end, i.e. the name's start walked back
