@@ -5,6 +5,17 @@ pub(crate) mod config;
 pub(crate) mod http;
 pub(crate) mod lsp;
 pub(crate) mod platform;
+// Public where the siblings are crate-visible: the result contract is consumed by later batches
+// before any command emits it, and external reachability is what keeps the API free of
+// `dead_code` suppression.
+pub mod result;
+// The command contract surface — output shapes, the registry that connects them, and the JSON
+// Schema renderer over both — is public: later batches and the registry tests consume it
+// before any CLI wiring. `skill` stays crate-visible like its other siblings; its machine
+// payloads get their production callers at the wiring batch.
+pub mod registry;
+pub mod registry_schema;
+pub mod shapes;
 pub(crate) mod skill;
 
 /// Exit the CLI. Inside the embedder (`ohos`) the process is shared with a host

@@ -1,0 +1,642 @@
+// shapes: the output-data contract — what each command payload and each JSONL event line
+// carries, field by field.
+//
+// The three-way truth split gives every fact one home: output shape lives here, the command →
+// shape / event / capability links live in `registry`, and the support verdict lives in
+// `registry::CAPABILITIES`. A schema renderer (`registry_schema`) turns these tables into JSON
+// Schema; a payload that drifts from its row fails `validate`, not a human review.
+
+use std::hash::{Hash, Hasher};
+
+/// A JSON type the contract admits.
+///
+/// `Obj` is any JSON object; the nested contract behind it (a rendered schema, a
+/// `result::Diagnostic`) is owned by the batch that emits it. `Ref`/`RefList` point at another
+/// shape in [`SHAPES`] by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ty {
+    Str,
+    Bool,
+    UInt,
+    Int,
+    Obj,
+    StrList,
+    UIntList,
+    Ref(&'static str),
+    RefList(&'static str),
+}
+
+/// Where a field sits in a payload: always there, possibly absent, or present but null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Presence {
+    Required,
+    Optional,
+    Nullable,
+}
+
+/// One payload field: name, type, presence, and the one-line description consumers read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Field {
+    pub name: &'static str,
+    pub ty: Ty,
+    pub presence: Presence,
+    pub doc: &'static str,
+}
+
+/// A command payload shape, keyed by `id` (the string a `CommandSpec.data` points at).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Shape {
+    pub id: &'static str,
+    pub doc: &'static str,
+    pub fields: &'static [Field],
+}
+
+/// One JSONL event line shape, keyed by `id` (the line's `type`). The `schema` and `type`
+/// members themselves are the renderer's business, not a field here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EventSpec {
+    pub id: &'static str,
+    pub doc: &'static str,
+    pub fields: &'static [Field],
+}
+
+/// Shorthand for the field tables below.
+pub const fn field(name: &'static str, ty: Ty, presence: Presence, doc: &'static str) -> Field {
+    Field {
+        name,
+        ty,
+        presence,
+        doc,
+    }
+}
+
+/// The payload shapes registered so far. Only commands whose payload exists register a shape;
+/// an unimplemented command claims no data (see `registry::check`).
+pub static SHAPES: &[Shape] = &[
+    Shape {
+        id: "skill.entry",
+        doc: "一条内嵌 skill 文档的条目",
+        fields: &[
+            field("id", Ty::Str, Presence::Required, "skill 文档 id"),
+            field("description", Ty::Str, Presence::Required, "一句话说明"),
+        ],
+    },
+    Shape {
+        id: "skill.list.data",
+        doc: "`skill.list` 的结果载荷：内嵌文档清单",
+        fields: &[
+            field("version", Ty::Str, Presence::Required, "hvolt 版本"),
+            field(
+                "content_hash",
+                Ty::Str,
+                Presence::Required,
+                "内嵌文档内容指纹（16 hex）",
+            ),
+            field(
+                "registry_hash",
+                Ty::Str,
+                Presence::Required,
+                "命令注册表指纹（16 hex）；变化即契约变过",
+            ),
+            field(
+                "skills",
+                Ty::RefList("skill.entry"),
+                Presence::Required,
+                "内嵌 skill 文档清单",
+            ),
+        ],
+    },
+    Shape {
+        id: "skill.show.data",
+        doc: "`skill.show` 的结果载荷：一篇文档",
+        fields: &[
+            field("id", Ty::Str, Presence::Required, "skill 文档 id"),
+            field("description", Ty::Str, Presence::Required, "一句话说明"),
+            field("content", Ty::Str, Presence::Required, "文档全文"),
+        ],
+    },
+    Shape {
+        id: "event.schema.entry",
+        doc: "一条事件线的 schema 包装",
+        fields: &[
+            field(
+                "id",
+                Ty::Str,
+                Presence::Required,
+                "事件名（hvolt.event/v1 行的 type）",
+            ),
+            field(
+                "schema",
+                Ty::Obj,
+                Presence::Required,
+                "该事件行的 JSON Schema",
+            ),
+        ],
+    },
+    Shape {
+        id: "command.schema.entry",
+        doc: "一条命令的 schema 条目",
+        fields: &[
+            field("path", Ty::Str, Presence::Required, "命令路径（`.` 连接）"),
+            field("about", Ty::Str, Presence::Required, "一句话说明"),
+            field(
+                "support",
+                Ty::Str,
+                Presence::Required,
+                "supported|tested|blocked|untested",
+            ),
+            field(
+                "data",
+                Ty::Obj,
+                Presence::Nullable,
+                "结果 data 的 JSON Schema；未声明形状的命令为 null",
+            ),
+            field(
+                "events",
+                Ty::RefList("event.schema.entry"),
+                Presence::Required,
+                "可发出事件的 JSON Schema",
+            ),
+        ],
+    },
+    Shape {
+        id: "skill.schema.data",
+        doc: "`skill.schema` 的结果载荷",
+        fields: &[
+            field("version", Ty::Str, Presence::Required, "hvolt 版本"),
+            field(
+                "registry_hash",
+                Ty::Str,
+                Presence::Required,
+                "命令注册表指纹",
+            ),
+            field(
+                "scope",
+                Ty::Str,
+                Presence::Nullable,
+                "限定单条命令的路径；未限定时为 null",
+            ),
+            field(
+                "commands",
+                Ty::RefList("command.schema.entry"),
+                Presence::Required,
+                "匹配的命令 schema 条目",
+            ),
+        ],
+    },
+    Shape {
+        id: "command.state.entry",
+        doc: "一条命令的支持状态条目",
+        fields: &[
+            field("path", Ty::Str, Presence::Required, "命令路径（`.` 连接）"),
+            field(
+                "support",
+                Ty::Str,
+                Presence::Required,
+                "supported|tested|blocked|untested",
+            ),
+            field(
+                "blocked_reason",
+                Ty::Str,
+                Presence::Nullable,
+                "Blocked 时的原因；其余状态为 null",
+            ),
+            field(
+                "capabilities",
+                Ty::StrList,
+                Presence::Required,
+                "声明覆盖的能力矩阵行 id",
+            ),
+        ],
+    },
+    Shape {
+        id: "capability.state.entry",
+        doc: "一条能力矩阵行的状态条目",
+        fields: &[
+            field(
+                "id",
+                Ty::Str,
+                Presence::Required,
+                "ALIGNED-CAPABILITIES 行 id",
+            ),
+            field("title", Ty::Str, Presence::Required, "对齐裁定的一句话"),
+            field(
+                "support",
+                Ty::Str,
+                Presence::Required,
+                "supported|tested|blocked|untested",
+            ),
+            field(
+                "blocked_reason",
+                Ty::Str,
+                Presence::Nullable,
+                "Blocked 时的原因；其余状态为 null",
+            ),
+            field(
+                "commands",
+                Ty::StrList,
+                Presence::Required,
+                "声明该能力的命令路径",
+            ),
+        ],
+    },
+    Shape {
+        id: "skill.capabilities.data",
+        doc: "`skill.capabilities` 的结果载荷",
+        fields: &[
+            field("version", Ty::Str, Presence::Required, "hvolt 版本"),
+            field(
+                "registry_hash",
+                Ty::Str,
+                Presence::Required,
+                "命令注册表指纹",
+            ),
+            field(
+                "capabilities",
+                Ty::RefList("capability.state.entry"),
+                Presence::Required,
+                "能力矩阵行状态",
+            ),
+            field(
+                "commands",
+                Ty::RefList("command.state.entry"),
+                Presence::Required,
+                "命令支持状态",
+            ),
+        ],
+    },
+    Shape {
+        id: "pack.data",
+        doc: "`pack` 的结果载荷：一次不重编译的重组装",
+        fields: &[
+            field("product", Ty::Str, Presence::Required, "产品名"),
+            field("package", Ty::Str, Presence::Required, "包名（模块名）"),
+            field("unsigned", Ty::Str, Presence::Required, "未签名产物路径"),
+            field(
+                "signed",
+                Ty::Str,
+                Presence::Nullable,
+                "签名产物路径；无签名声明时为 null",
+            ),
+            field(
+                "bytes",
+                Ty::UInt,
+                Presence::Required,
+                "最终产物字节数（signed 存在时为签名产物，否则为未签名产物）",
+            ),
+            field("sha256", Ty::Str, Presence::Required, "同一产物的 SHA-256"),
+        ],
+    },
+    Shape {
+        id: "device.shell.data",
+        doc: "`device.shell` 的结果载荷：一次远端命令的结束状态",
+        fields: &[
+            field(
+                "end",
+                Ty::Str,
+                Presence::Required,
+                "exited|exit_unknown|timed_out|transport_broken",
+            ),
+            field(
+                "remote_exit",
+                Ty::UInt,
+                Presence::Nullable,
+                "远端退出码；只有 end=exited 时有",
+            ),
+            field(
+                "output",
+                Ty::Str,
+                Presence::Required,
+                "命令输出（UTF-8 lossy；--json 时 stdout 只有本载荷）",
+            ),
+            field("output_bytes", Ty::UInt, Presence::Required, "输出字节数"),
+            field(
+                "trailing_after_exit",
+                Ty::Bool,
+                Presence::Required,
+                "退出记录之后是否还有输出（后台子进程）",
+            ),
+        ],
+    },
+    Shape {
+        id: "device.log.line",
+        doc: "一行日志：始终带原始文本，表头可解析时附结构化事件",
+        fields: &[
+            field("raw", Ty::Str, Presence::Required, "设备打印的原始行"),
+            field(
+                "event",
+                Ty::Ref("device.log.event"),
+                Presence::Nullable,
+                "表头可解析时的事件；不可解析为 null",
+            ),
+        ],
+    },
+    Shape {
+        id: "device.log.event",
+        doc: "hilog 表头的结构化读法",
+        fields: &[
+            field(
+                "ts",
+                Ty::Str,
+                Presence::Required,
+                "打印的时间戳（不含年份）",
+            ),
+            field("pid", Ty::UInt, Presence::Nullable, "进程号"),
+            field("tid", Ty::UInt, Presence::Nullable, "线程号"),
+            field("level", Ty::Str, Presence::Required, "D|I|W|E|F"),
+            field("domain", Ty::Str, Presence::Required, "hilog domain"),
+            field("process", Ty::Str, Presence::Required, "进程名（表头段）"),
+            field("tag", Ty::Str, Presence::Required, "hilog tag"),
+            field("message", Ty::Str, Presence::Required, "正文"),
+        ],
+    },
+    Shape {
+        id: "device.log.data",
+        doc: "`device.log` 的结果载荷：设备侧过滤后的行，原始流字节数单独记录",
+        fields: &[
+            field(
+                "lines",
+                Ty::RefList("device.log.line"),
+                Presence::Required,
+                "保留下来的行",
+            ),
+            field("count", Ty::UInt, Presence::Required, "保留的行数"),
+            field(
+                "unparsed",
+                Ty::UInt,
+                Presence::Required,
+                "表头不可解析的行数",
+            ),
+            field(
+                "raw_bytes",
+                Ty::UInt,
+                Presence::Required,
+                "设备原始输出的字节数（--out 写出的就是它）",
+            ),
+            field("filter", Ty::Obj, Presence::Required, "本次过滤条件的回显"),
+        ],
+    },
+    Shape {
+        id: "device.fault.record",
+        doc: "一条故障记录；设备 API 不提供的字段为 null",
+        fields: &[
+            field(
+                "record_id",
+                Ty::Str,
+                Presence::Nullable,
+                "modern 表的记录 id（legacy 为 null）",
+            ),
+            field(
+                "name",
+                Ty::Str,
+                Presence::Nullable,
+                "legacy 文件名（modern 为 null）",
+            ),
+            field("time", Ty::Str, Presence::Nullable, "记录时间"),
+            field(
+                "foreground",
+                Ty::Bool,
+                Presence::Nullable,
+                "是否前台崩溃（modern 才有）",
+            ),
+            field(
+                "reason",
+                Ty::Str,
+                Presence::Nullable,
+                "modern 表的 reason（legacy 为 null）",
+            ),
+            field("process", Ty::Str, Presence::Nullable, "进程/模块名"),
+            field(
+                "fault_type",
+                Ty::Str,
+                Presence::Nullable,
+                "legacy 文件名里的类型（cppcrash/jscrash…）",
+            ),
+            field(
+                "path",
+                Ty::Str,
+                Presence::Nullable,
+                "legacy 记录在设备上的完整路径",
+            ),
+        ],
+    },
+    Shape {
+        id: "device.fault.data",
+        doc: "`device.fault` 的结果载荷：list/show/export 共用，按 action 取用",
+        fields: &[
+            field("action", Ty::Str, Presence::Required, "list|show|export"),
+            field(
+                "backend",
+                Ty::Str,
+                Presence::Required,
+                "hidumper-e|faultlogger-sa",
+            ),
+            field(
+                "records",
+                Ty::RefList("device.fault.record"),
+                Presence::Optional,
+                "list 的记录",
+            ),
+            field(
+                "record",
+                Ty::Ref("device.fault.record"),
+                Presence::Optional,
+                "show/export 的目标记录",
+            ),
+            field("body", Ty::Str, Presence::Optional, "show 的正文"),
+            field("bytes", Ty::UInt, Presence::Optional, "export 的字节数"),
+            field("sha256", Ty::Str, Presence::Optional, "export 的字节摘要"),
+            field(
+                "bytes_from",
+                Ty::Str,
+                Presence::Optional,
+                "file-pull（原始字节）或 hidumper-print（dump 文本）",
+            ),
+            field("local", Ty::Str, Presence::Optional, "export 的本机路径"),
+            field("count", Ty::UInt, Presence::Optional, "list 的条数"),
+            field(
+                "truncated",
+                Ty::Bool,
+                Presence::Optional,
+                "list 是否被 -n 截断",
+            ),
+        ],
+    },
+    Shape {
+        id: "device.file.push.data",
+        doc: "`device.file.push` 的结果载荷",
+        fields: &[
+            field("local", Ty::Str, Presence::Required, "本机源路径"),
+            field("remote", Ty::Str, Presence::Required, "设备侧目标路径"),
+            field("bytes", Ty::UInt, Presence::Required, "发送字节数"),
+            field(
+                "sha256",
+                Ty::Str,
+                Presence::Required,
+                "流式计算的本机内容摘要（小写十六进制）",
+            ),
+            field(
+                "device_message",
+                Ty::Str,
+                Presence::Nullable,
+                "设备在成功传输时附带的消息；没有为 null",
+            ),
+            field(
+                "bundle",
+                Ty::Str,
+                Presence::Nullable,
+                "沙箱包名（-b）；未指定为 null",
+            ),
+        ],
+    },
+    Shape {
+        id: "device.file.pull.data",
+        doc: "`device.file.pull` 的结果载荷",
+        fields: &[
+            field("remote", Ty::Str, Presence::Required, "设备侧源路径"),
+            field("local", Ty::Str, Presence::Required, "本机落盘路径"),
+            field("bytes", Ty::UInt, Presence::Required, "接收字节数"),
+            field(
+                "sha256",
+                Ty::Str,
+                Presence::Required,
+                "流式计算的接收内容摘要（小写十六进制）",
+            ),
+            field(
+                "device_message",
+                Ty::Str,
+                Presence::Nullable,
+                "设备在成功传输时附带的消息；没有为 null",
+            ),
+        ],
+    },
+    Shape {
+        id: "skill.check.data",
+        doc: "`skill.check` 的结果载荷：注册表自检",
+        fields: &[
+            field("ok", Ty::Bool, Presence::Required, "自检是否通过"),
+            field(
+                "registry_hash",
+                Ty::Str,
+                Presence::Required,
+                "命令注册表指纹",
+            ),
+            field("commands", Ty::UInt, Presence::Required, "登记的命令数"),
+            field(
+                "capabilities",
+                Ty::UInt,
+                Presence::Required,
+                "登记的能力行数",
+            ),
+            field(
+                "errors",
+                Ty::StrList,
+                Presence::Required,
+                "发现的问题；为空即通过",
+            ),
+        ],
+    },
+];
+
+/// The event shapes registered so far: the pipeline events `result::event` emits. Nested
+/// objects (`result::Diagnostic` etc.) stay `Obj` until the batch that owns them registers
+/// their own shape.
+pub static EVENTS: &[EventSpec] = &[
+    EventSpec {
+        id: "run",
+        doc: "流的开头：本次运行的命令与进程",
+        fields: &[
+            field("command", Ty::Str, Presence::Required, "命令路径"),
+            field("pid", Ty::UInt, Presence::Required, "进程 id"),
+            field(
+                "started_at_unix_ms",
+                Ty::UInt,
+                Presence::Required,
+                "开始时刻（Unix 毫秒）",
+            ),
+        ],
+    },
+    EventSpec {
+        id: "stage",
+        doc: "一个阶段的生命周期",
+        fields: &[
+            field("id", Ty::Str, Presence::Required, "阶段 id"),
+            field("state", Ty::Str, Presence::Required, "start|ok|failed"),
+            field(
+                "ms",
+                Ty::UInt,
+                Presence::Optional,
+                "已用时毫秒；start 行没有",
+            ),
+        ],
+    },
+    EventSpec {
+        id: "diagnostic",
+        doc: "一条结构化发现",
+        fields: &[field(
+            "diagnostic",
+            Ty::Obj,
+            Presence::Required,
+            "result::Diagnostic 对象（code/severity/stage/message/…）",
+        )],
+    },
+    EventSpec {
+        id: "progress",
+        doc: "一次进度汇报",
+        fields: &[
+            field("id", Ty::Str, Presence::Required, "进度项 id"),
+            field("done", Ty::UInt, Presence::Required, "已完成量"),
+            field("total", Ty::UInt, Presence::Required, "总量"),
+            field("unit", Ty::Str, Presence::Required, "计量单位"),
+        ],
+    },
+    EventSpec {
+        id: "artifact",
+        doc: "一个已写出的产物",
+        fields: &[field(
+            "artifact",
+            Ty::Obj,
+            Presence::Required,
+            "result::Artifact 对象（path/bytes）",
+        )],
+    },
+    EventSpec {
+        id: "summary",
+        doc: "流的收尾行：终态投影",
+        fields: &[field(
+            "summary",
+            Ty::Obj,
+            Presence::Required,
+            "result::Summary 对象（ok/exit_code/duration_ms/diagnostics/artifacts/error）",
+        )],
+    },
+];
+
+/// Look a shape up by id.
+pub fn shape(id: &str) -> Option<&'static Shape> {
+    SHAPES.iter().find(|shape| shape.id == id)
+}
+
+/// Look an event shape up by id.
+pub fn event(id: &str) -> Option<&'static EventSpec> {
+    EVENTS.iter().find(|event| event.id == id)
+}
+
+/// The whole shape table, in registration order.
+pub fn shapes() -> &'static [Shape] {
+    SHAPES
+}
+
+/// The whole event table, in registration order.
+pub fn events() -> &'static [EventSpec] {
+    EVENTS
+}
+
+/// Content fingerprint of both tables (16 hex). Any field, presence or doc change turns it,
+/// so a cached schema consumer can tell the contract moved without reading a changelog.
+pub fn hash() -> String {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    SHAPES.hash(&mut h);
+    EVENTS.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
