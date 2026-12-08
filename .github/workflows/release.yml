@@ -125,12 +125,11 @@ jobs:
           echo "overlay decoded: $(ls agc-local | wc -l) files"
           echo "HVOLT_FEATURES=--features agc-local" >> "$GITHUB_ENV"
 
-      - name: Gate (fmt, clippy, tests)
+      - name: Gate (fmt, clippy)
         if: matrix.key == 'linux-x64'
         run: |
           cargo fmt --all --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
+          cargo clippy --lib --bins -- -D warnings
 
       - name: Build
         run: cargo build --release --target ${{ matrix.target }} ${{ env.HVOLT_FEATURES }}

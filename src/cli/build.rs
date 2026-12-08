@@ -68,7 +68,6 @@ pub(crate) fn build_native(project: PathBuf, out: Option<PathBuf>) {
 
 pub(crate) fn assemble_ets(ets_dir: PathBuf, out: PathBuf, bundle: String, module: String) {
     let result = (|| -> Result<(), String> {
-        let es2abc = crate::build::ets_assemble::sdk_es2abc()?;
         let kit_configs = crate::build::ets_assemble::sdk_kit_configs()?;
         let ts_root = std::env::temp_dir().join(format!("hvolt-ets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ts_root);
@@ -100,16 +99,15 @@ pub(crate) fn assemble_ets(ets_dir: PathBuf, out: PathBuf, bundle: String, modul
                 build_mode: "debug",
                 build_version: None,
                 kit_configs_dir: &kit_configs,
-                es2abc: &es2abc,
                 compile_context_info: None,
                 packages: &[],
-                target_api_version: crate::build::deps::sdk_facts::compatible_api(
-                    &crate::support::config::AppConfig::from_file(
-                        &std::path::Path::new(".").join("hvolt.toml"),
-                    )
-                    .map(|cfg| cfg.app.compile_sdk_version)
-                    .unwrap_or_default(),
+                // Same supply as the product path (`pipeline.rs` hands `assemble_packages`
+                // `compiler_target_api_version()`): the compile pin's plain level floored at
+                // API26 (user ruling 2026-12-04), not the compatible pin read here before.
+                target_api_version: crate::support::config::AppConfig::from_file(
+                    &std::path::Path::new(".").join("hvolt.toml"),
                 )
+                .map(|cfg| cfg.app.compiler_target_api_version())
                 .unwrap_or(26),
                 debug: true,
             },
@@ -123,7 +121,12 @@ pub(crate) fn assemble_ets(ets_dir: PathBuf, out: PathBuf, bundle: String, modul
     }
 }
 
-pub(crate) fn compile_abc(ts_root: PathBuf, out: PathBuf, file_threads: u32) {
+/// Write an already-staged `.ts` tree as one `modules.abc`.
+///
+/// `file_threads` no longer has an effect: the in-tree `aim2abc` writer lowers the whole tree
+/// into one program and writes it in a single pass, where the external merge compiled files in
+/// parallel. The CLI flag is kept so existing invocations keep parsing.
+pub(crate) fn compile_abc(ts_root: PathBuf, out: PathBuf, _file_threads: u32) {
     // 编译前先核对每个具名 import 在源模块里确有对应导出。设备端只会在启动时
     // 报 "Cannot execute ark file ..."，那时拿不到原因，所以判据必须放在这里。
     if let Err(problem) = crate::build::imports::check(&ts_root) {
@@ -131,32 +134,37 @@ pub(crate) fn compile_abc(ts_root: PathBuf, out: PathBuf, file_threads: u32) {
         crate::support::cli_exit(1);
     }
     let result = (|| -> Result<(), String> {
-        let es2abc = crate::build::ets_assemble::sdk_es2abc()?;
-        // The incoming tree is already staged, so a source-level `use shared`
-        // directive is no longer recoverable: no staged file carries the flag.
-        let shared = std::collections::BTreeSet::new();
-        let merged = crate::build::compile::abc_compile::merge(
-            &crate::build::compile::abc_compile::MergeInput {
-                ts_root: &ts_root,
-                es2abc: &es2abc,
-                out_abc: &out,
-                file_threads,
-                target_api_version: 26,
-                debug: true,
-                version: "1.0.0",
-                entry_record: None,
-                entry_module: "",
-                compile_context_info: None,
-                npm: &[],
-                abc_inputs: &[],
-                shared: &shared,
-                // The tree is already staged and names its own packages; no module table is
-                // available to filter by, so every staged file is merged.
-                staged_modules: &[],
-                package_modules: None,
-            },
-        )?;
-        println!("✓ merged {}", merged.display());
+        // The same supply the product path uses (`pipeline.rs` hands `assemble_packages`
+        // `compiler_target_api_version()`): the compile pin's plain level floored at API26
+        // (user ruling 2026-12-04). A bare staged tree names no project, so an unreadable
+        // `hvolt.toml` keeps the supported floor 26, the supply's answer for an absent pin.
+        let target_api_version = crate::support::config::AppConfig::from_file(
+            &std::path::Path::new(".").join("hvolt.toml"),
+        )
+        .map(|cfg| cfg.app.compiler_target_api_version())
+        .unwrap_or(26);
+        // The tree is already staged and names its own packages; no module table is available
+        // to filter by, so every staged file goes into the one program.
+        let scope = crate::build::lower::program_emit::Scope {
+            name: "",
+            count: 1,
+            staged_modules: &[],
+            modules: &[],
+            // A bare staged tree names no dependency table, so no staged file is a package
+            // source: every record keeps `record_name_from_ts`'s path plus the module version.
+            packages: &[],
+        };
+        let version = crate::aim::backend::abc::header::Version(
+            crate::support::config::bc_version_for_api(target_api_version, "beta1"),
+        );
+        let emission =
+            crate::build::lower::program_emit::emit_package(&ts_root, &scope, &out, version, true)?;
+        println!(
+            "✓ merged {} (records={} bytes={})",
+            out.display(),
+            emission.records,
+            emission.bytes.len()
+        );
         Ok(())
     })();
     if let Err(e) = result {
@@ -247,6 +255,7 @@ pub(crate) fn render_module_json(
             &crate::build::artifacts::module_json::RenderInput {
                 app: &app,
                 module: module_cfg,
+                module_dir: Some(std::path::Path::new(&module_dir)),
                 ids: &ids,
                 build_mode: &build_mode,
                 compile_sdk_version: &compile_sdk_version,
@@ -283,6 +292,7 @@ pub(crate) fn render_module_json(
         if pack_info {
             let pi = crate::build::artifacts::pack_info::render(
                 &crate::build::artifacts::pack_info::PackInput {
+                    module_dir: Some(std::path::Path::new(&module_dir)),
                     module_name: &module_dir,
                     module: module_cfg,
                     app: &app,
@@ -343,7 +353,7 @@ pub(crate) fn transpile_ets(
                 route,
             },
         )?;
-        print!("{out}");
+        print!("{}", out.text());
         Ok(())
     })();
     if let Err(e) = result {
@@ -377,7 +387,8 @@ pub(crate) fn compile_ets(
                     compile_har: false,
                 }),
             },
-        )?;
+        )?
+        .text();
         // `$r('app.…')` 在转译完成后再换成运行时可解析的 id：转译阶段它是普通调用，
         // 不会被子块识别成组件参数。
         if let Some(path) = &res_table {

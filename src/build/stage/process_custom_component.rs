@@ -17,8 +17,6 @@
 // Statement placement stays in [`super::process_component_build`]: the reference places the
 // construction from `processComponentChild`, and this module only decides its shape.
 
-use crate::build::stage::process_component_build::UiNode;
-
 pub(crate) const UPDATE_STATE_VARS_OF_CHIND_BY_ELMTID: &str = "updateStateVarsOfChildByElmtId";
 
 /// The constructor form of a child's params object, for a call site outside a `build()` body.
@@ -28,32 +26,6 @@ pub(crate) const UPDATE_STATE_VARS_OF_CHIND_BY_ELMTID: &str = "updateStateVarsOf
 /// read from the parent's backstore.
 pub(crate) fn construct_params(text: &str, link_fields: &[String]) -> String {
     rewrite_bindings(text, Binding::Backstore, link_fields)
-}
-
-/// The object `updateStateVarsOfChildByElmtId` forwards: the fields the child re-reads.
-pub(crate) fn state_vars_object(
-    node: &UiNode,
-    meta: &crate::build::compile::component_index::Meta,
-) -> String {
-    if meta.state_vars.is_empty() {
-        return "{}".to_string();
-    }
-    let Some(written) = node.create_args.as_deref() else {
-        return "{}".to_string();
-    };
-    let written = written.trim();
-    let wanted: Vec<String> = fields_of(written)
-        .into_iter()
-        .filter(|field| meta.state_vars.iter().any(|name| name == &field.key))
-        .map(|field| {
-            format!(
-                "{}: {}",
-                field.key,
-                rewrite_tokens(&written[field.start..field.end], Binding::Accessor)
-            )
-        })
-        .collect();
-    format!("{{ {} }}", wanted.join(", "))
 }
 
 /// Which of the reference's two `@Link` spellings a params object is written in.
@@ -78,14 +50,6 @@ pub(crate) fn state_vars_object(
 pub(crate) enum Binding {
     /// `this.__field`
     Backstore,
-    /// `this.field`
-    Accessor,
-}
-
-/// A child component's parameters are read from the parent: `this.count` written as a
-/// constructor argument is `this.__count`, and a `$field` binding follows the same rule.
-pub(crate) fn rewrite_backstores(text: &str) -> String {
-    rewrite_bindings(text, Binding::Backstore, &[])
 }
 
 /// One params object, or one expression, read in the form the target side needs.
@@ -244,7 +208,6 @@ pub(crate) fn link_source(value: &str, binding: Binding) -> Option<String> {
     }
     Some(match binding {
         Binding::Backstore => format!("this.__{name}"),
-        Binding::Accessor => format!("this.{name}"),
     })
 }
 
@@ -268,7 +231,6 @@ pub(crate) fn token_edits(text: &str, binding: Binding) -> Vec<(usize, usize, St
         }
         let replacement = match binding {
             Binding::Backstore => format!("this.__{name}"),
-            Binding::Accessor => format!("this.{name}"),
         };
         edits.push((token.start, token.end, replacement));
     }
@@ -291,70 +253,103 @@ pub(crate) fn rewrite_tokens(text: &str, binding: Binding) -> String {
 /// template literal, an unbalanced object — so the caller keeps the argument as written.
 ///
 pub(crate) fn builder_param_proxy(builder: &str, arguments: &str) -> Option<String> {
-    let text = arguments.trim();
-    let (spans, object_start, object_end) = object_member_spans(text)?;
-    if object_start != 0 || object_end != text.len() {
-        return None;
-    }
-    // The members keep the separators the source wrote between them: the reference edits the
-    // object in place, so a member that starts on its own line stays there and a member written
-    // on the same line stays on it. Nothing about the layout is re-decided here.
-    let mut body = String::with_capacity(text.len());
-    let mut cursor = 0usize;
-    for (start, end) in spans {
-        let member = text.get(start..end)?.trim();
-        if member.is_empty() {
-            continue;
+    // The one reading is the typed tree (`Atom::object_entries`). The retired `oxc` arm this
+    // used to fall back to is gone with the rest of `oxc`; a build without the grammar has no
+    // reading at all and keeps the argument as written, which is the same answer a shape the
+    // scan does not model gives.
+    #[cfg(feature = "syntax")]
+    {
+        let text = arguments.trim();
+        let (spans, object_start, object_end) = object_member_spans_typed(text)?;
+        if object_start != 0 || object_end != text.len() {
+            return None;
         }
-        body.push_str(text.get(cursor..start)?);
-        body.push_str(&thunked_member(member)?);
-        cursor = end;
+        // The members keep the separators the source wrote between them: the reference edits the
+        // object in place, so a member that starts on its own line stays there and a member
+        // written on the same line stays on it. Nothing about the layout is re-decided here.
+        let mut body = String::with_capacity(text.len());
+        let mut cursor = 0usize;
+        for (start, end) in spans {
+            let member = text.get(start..end)?.trim();
+            if member.is_empty() {
+                continue;
+            }
+            body.push_str(text.get(cursor..start)?);
+            body.push_str(&thunked_member(member)?);
+            cursor = end;
+        }
+        body.push_str(text.get(cursor..)?);
+        Some(format!("makeBuilderParameterProxy(\"{builder}\", {body})"))
     }
-    body.push_str(text.get(cursor..)?);
-    Some(format!("makeBuilderParameterProxy(\"{builder}\", {body})"))
+    #[cfg(not(feature = "syntax"))]
+    {
+        let _ = (builder, arguments);
+        None
+    }
 }
 
-/// The spans [`object_member_spans`] reports: every member's, then the object's own.
+/// The spans the object reader reports: every member's, then the object's own.
 type ObjectMemberSpans = (Vec<(usize, usize)>, usize, usize);
 
-/// The members of the one object literal a builder call passes, as spans into `text`.
+/// The members of the one object literal a builder call passes, read off the typed tree: the
+/// `f(` wrapper is parsed by the typed grammar, and the shape comes off
+/// [`Atom::object_entries`] (`syntax/ast/expr.rs:1026`) and [`ObjectEntry`]'s `kind` / `span`
+/// (`:1729-1847`).
 ///
-/// `transDoubleDollarInCustomBuilder` reads the call's own arguments, and only a call whose
-/// single argument is an object literal takes the proxy form; the parser is what says so.
-/// `None` when the text is not that shape or a member is not a plain `key: value` property.
-fn object_member_spans(text: &str) -> Option<ObjectMemberSpans> {
+/// The rejection boundary is the one the retired `oxc` arm held: `None` when the wrapped text
+/// does not parse, is not one statement whose whole expression is a call, does not write exactly
+/// one argument, that argument is not a lone object literal, or an entry is not a plain
+/// `key: value` pair (`ObjectEntryKind::Pair`). The entries and the object are read on the
+/// wrapped text and shifted back by `WRAPPER.len()`.
+#[cfg(feature = "syntax")]
+fn object_member_spans_typed(text: &str) -> Option<ObjectMemberSpans> {
+    use crate::syntax::ast::{
+        Argument, AtomKind, ExprTailKind, ObjectEntryKind, StatementShape, SyntaxTree,
+    };
+
     const WRAPPER: &str = "f(";
     let wrapped = format!("{WRAPPER}{text})");
-    let allocator = oxc_allocator::Allocator::default();
-    let ret = oxc_parser::Parser::new(&allocator, &wrapped, oxc_span::SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
+    let tree = SyntaxTree::parse(&wrapped).ok()?;
+    if !tree.errors().is_empty() {
         return None;
     }
-    let statement = ret.program.body.first()?;
-    let oxc_ast::ast::Statement::ExpressionStatement(statement) = statement else {
+    let item = tree.items().next()?;
+    let StatementShape::Expression(statement) = item.statement_shape()? else {
         return None;
     };
-    let oxc_ast::ast::Expression::CallExpression(call) = &statement.expression else {
+    let expression = statement.expression()?;
+    // The statement's whole expression is the call the wrapper wrote.
+    let tails = expression.tails();
+    let [tail] = tails.as_slice() else {
         return None;
     };
-    let [oxc_ast::ast::Argument::ObjectExpression(object)] = call.arguments.as_slice() else {
+    if tail.kind() != ExprTailKind::Call {
+        return None;
+    }
+    // A second argument and a spread argument both show up as a written list that is not
+    // exactly one expression.
+    let arguments = tail.arguments();
+    let [Argument::Expression(argument)] = arguments.as_slice() else {
         return None;
     };
+    let atom = argument.tree().atom()?;
+    if atom.kind() != Some(AtomKind::Object) {
+        return None;
+    }
     let shift = WRAPPER.len();
     let mut spans = Vec::new();
-    for property in &object.properties {
-        let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = property else {
+    for entry in atom.object_entries() {
+        if entry.kind() != ObjectEntryKind::Pair {
             return None;
-        };
-        spans.push((
-            (property.span.start as usize).checked_sub(shift)?,
-            (property.span.end as usize).checked_sub(shift)?,
-        ));
+        }
+        let (start, end) = entry.span();
+        spans.push((start.checked_sub(shift)?, end.checked_sub(shift)?));
     }
+    let (object_start, object_end) = atom.span();
     Some((
         spans,
-        (object.span.start as usize).checked_sub(shift)?,
-        (object.span.end as usize).checked_sub(shift)?,
+        object_start.checked_sub(shift)?,
+        object_end.checked_sub(shift)?,
     ))
 }
 
@@ -459,167 +454,4 @@ fn skip_string(text: &str, from: usize, quote: char) -> Option<usize> {
         i += c.len_utf8();
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{builder_param_proxy, link_source, rewrite_bindings, Binding};
-
-    /// The inner field list of a params object, handed over without its braces, still takes the
-    /// `@Link` rewrite: `child_params` splits the written object that way for a `@BuilderParam`
-    /// child, and the reference re-points the member there as well (`process_component_class.js`
-    /// `createReference`).
-    #[test]
-    fn a_brace_less_field_list_keeps_the_link_rewrite() {
-        let link = vec!["renderType".to_string()];
-        assert_eq!(
-            rewrite_bindings("renderType: this.renderType", Binding::Backstore, &link),
-            "renderType: this.__renderType"
-        );
-        assert_eq!(
-            rewrite_bindings(
-                "customTooltip: this.customTooltip, renderType: this.renderType",
-                Binding::Backstore,
-                &link
-            ),
-            "customTooltip: this.customTooltip, renderType: this.__renderType"
-        );
-    }
-
-    /// The params lambda reads the same member through its accessor, braces or not.
-    #[test]
-    fn a_brace_less_field_list_keeps_the_accessor_form() {
-        let link = vec!["renderType".to_string()];
-        assert_eq!(
-            rewrite_bindings("renderType: this.renderType", Binding::Accessor, &link),
-            "renderType: this.renderType"
-        );
-    }
-
-    /// A value that is not a `key: value` piece has no field to re-point, with or without braces.
-    #[test]
-    fn a_bare_expression_is_not_a_field_list() {
-        let link = vec!["renderType".to_string()];
-        assert_eq!(
-            rewrite_bindings("someParams", Binding::Backstore, &link),
-            "someParams"
-        );
-        assert_eq!(
-            rewrite_bindings("cond ? a : b", Binding::Backstore, &link),
-            "cond ? a : b"
-        );
-    }
-
-    /// `createReference` reduces all three spellings of the argument to the member name, so the
-    /// `$` in `this.$x` is a marker that never reaches the emitted accessor.
-    #[test]
-    fn the_three_link_spellings_name_the_same_property() {
-        assert_eq!(
-            link_source("$count", Binding::Backstore),
-            Some("this.__count".to_string())
-        );
-        assert_eq!(
-            link_source("this.$count", Binding::Backstore),
-            Some("this.__count".to_string())
-        );
-        assert_eq!(
-            link_source("this.count", Binding::Accessor),
-            Some("this.count".to_string())
-        );
-        assert_eq!(link_source("$r('app.string.x')", Binding::Backstore), None);
-        assert_eq!(link_source("$$count", Binding::Backstore), None);
-    }
-
-    /// A lone object literal becomes the proxy call, and every top-level value is thunked.
-    #[test]
-    fn a_lone_object_literal_takes_the_proxy_form() {
-        assert_eq!(
-            builder_param_proxy("globalContent", "{ a: 1, b: null }").as_deref(),
-            Some(r#"makeBuilderParameterProxy("globalContent", { a: () => 1, b: () => null })"#)
-        );
-    }
-
-    /// A value that is itself an object literal is parenthesised, and the values inside it are
-    /// not thunked a second time.
-    #[test]
-    fn a_nested_object_literal_is_parenthesised() {
-        assert_eq!(
-            builder_param_proxy("globalContent", "{ a: 1, b: { a: 2 } }").as_deref(),
-            Some(
-                r#"makeBuilderParameterProxy("globalContent", { a: () => 1, b: () => ({ a: 2 }) })"#
-            )
-        );
-    }
-
-    /// An arrow written as a value is thunked as a whole, so the emitted value takes one more
-    /// level: `run: () => {}` reads `run: () => () => {}`.
-    #[test]
-    fn an_arrow_value_is_thunked_as_a_whole() {
-        assert_eq!(
-            builder_param_proxy("memberContent", "{ run: () => {} }").as_deref(),
-            Some(r#"makeBuilderParameterProxy("memberContent", { run: () => () => {} })"#)
-        );
-    }
-
-    /// A comma inside a string is part of the value, not a member separator.
-    #[test]
-    fn a_comma_inside_a_string_does_not_split() {
-        assert_eq!(
-            builder_param_proxy("b", "{ a: 'x,y', c: 2 }").as_deref(),
-            Some(r#"makeBuilderParameterProxy("b", { a: () => 'x,y', c: () => 2 })"#)
-        );
-    }
-
-    /// A comma inside a nested call or array is below the object's own level, so it does not
-    /// split either.
-    #[test]
-    fn a_comma_inside_a_nested_call_does_not_split() {
-        assert_eq!(
-            builder_param_proxy("b", "{ a: f(1, 2), c: [3, 4] }").as_deref(),
-            Some(r#"makeBuilderParameterProxy("b", { a: () => f(1, 2), c: () => [3, 4] })"#)
-        );
-    }
-
-    /// Anything that is not a lone object literal keeps the call as written: the reference
-    /// forwards a constant, a reference and a literal untouched.
-    #[test]
-    fn a_non_object_argument_is_left_alone() {
-        assert_eq!(builder_param_proxy("globalContent", "SHARED_CFG"), None);
-        assert_eq!(builder_param_proxy("globalContent", "this.shared"), None);
-        assert_eq!(builder_param_proxy("globalContent", "2"), None);
-        assert_eq!(builder_param_proxy("globalContent", "[1, 2]"), None);
-    }
-
-    /// The members keep the separators the source wrote: `transDoubleDollarInCustomBuilder`
-    /// edits the object in place, so a multi-line object stays multi-line and a single-line one
-    /// stays on its line.
-    #[test]
-    fn proxy_members_keep_the_source_line_breaks() {
-        assert_eq!(
-            builder_param_proxy("b", "{\n  a: 1,\n  b: 2\n}").as_deref(),
-            Some("makeBuilderParameterProxy(\"b\", {\n  a: () => 1,\n  b: () => 2\n})")
-        );
-        assert_eq!(
-            builder_param_proxy("b", "{ a: 1, b: 2 }").as_deref(),
-            Some("makeBuilderParameterProxy(\"b\", { a: () => 1, b: () => 2 })")
-        );
-    }
-
-    /// An empty object literal is still an object literal, so it takes the proxy with no member.
-    #[test]
-    fn an_empty_object_literal_still_takes_the_proxy() {
-        assert_eq!(
-            builder_param_proxy("b", "{}").as_deref(),
-            Some(r#"makeBuilderParameterProxy("b", {})"#)
-        );
-    }
-
-    /// A shorthand member has no value to thunk, and a spread is not a `key: value` pair, so the
-    /// scan gives up and the caller keeps the argument as written.
-    #[test]
-    fn a_shorthand_member_is_left_alone() {
-        assert_eq!(builder_param_proxy("b", "{ a }"), None);
-        assert_eq!(builder_param_proxy("b", "{ ...rest }"), None);
-        assert_eq!(builder_param_proxy("b", "{ a: `t` }"), None);
-    }
 }

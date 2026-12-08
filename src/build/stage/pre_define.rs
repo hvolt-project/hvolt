@@ -48,6 +48,36 @@ pub(crate) const COMPONENT_OBSERVEDV2_DECORATOR: &str = "@ObservedV2";
 pub(crate) const COMPONENT_SENDABLE_DECORATOR: &str = "@Sendable";
 pub(crate) const COMPONENT_CONCURRENT_DECORATOR: &str = "@Concurrent"; // COMPONENT_CONCURRENT_DECORATOR
 
+/// `COMPONENT_LIFECYCLE_MEMBER_DECORATOR` — **from `constant_define.js`, not `pre_define.js`**
+/// (byte offset 488 of that single-line bundle; the only two files that name it are
+/// `constant_define.js` and `validate_ui_syntax.js`). hvolt has no `constant_define.rs`, so the
+/// reference's vocabulary lives here with its source file named, the way `lower/ets_component.rs`
+/// already does for `HAR_DEFAULT_PAGE_PATH`.
+///
+/// The eight names are the member decorators the reference accepts on a `struct` method, spelled
+/// **with** the `@`: every consumer compares them against `getDecoratorName`
+/// (`process_struct_componentV2.js:14793`), which strips only the call arguments and keeps the
+/// `@`. Two consumers, both in `validate_ui_syntax.js`:
+///
+/// * `validateStructDecorator` (`:44459`) — outside a `struct`, each of the eight is `10905337`:
+///   `The '@X' decorator can only be used with 'struct'.`, anchored at the decorator's name (the
+///   character after `@`).
+/// * `checkComponentReuseSyntax` (`:18240`) → `handleLifecycleDecorator` (`:70965`) — on a
+///   `struct` method, the seven names other than `@ComponentReuse` with **any** parameter are
+///   `10905371`; `@ComponentReuse` in an `@Component` struct whose parameter is not the single
+///   `Record`/`Object`/`ESObject`/`object` is `10905369`. Both anchor at the method name's
+///   TypeScript `pos` (end of the previous token, i.e. end of the decorator), not `getStart()`.
+pub(crate) const COMPONENT_LIFECYCLE_MEMBER_DECORATOR: &[&str] = &[
+    "@ComponentInit",
+    "@ComponentAppear",
+    "@ComponentBuilt",
+    "@ComponentAttach",
+    "@ComponentDetach",
+    "@ComponentReuse",
+    "@ComponentRecycle",
+    "@ComponentDisappear",
+];
+
 /// The directive `processConcurrent` prepends to the body of a `@Concurrent` function
 /// declaration. The reference writes `createStringLiteral("use concurrent")` inline, so this
 /// literal has no exported symbol of its own.
@@ -65,11 +95,153 @@ pub(crate) const COMPONENT_BUTTON: &str = "Button";
 /// `TabContentAndNavDestination` (pre_define.js): the components `processTabAndNav` handles,
 /// where the child block becomes the argument of `create` — `X.create(() => { …children… })` —
 /// and the attribute chain is written after it, in source order.
+///
+/// These two names are the baseline; the set grows from the SDK. `pre_define.js` (read from the
+/// installed `lib/pre_define.js`, not inferred):
+///
+/// ```text
+/// TabContentAndNavDestination = new Set(["TabContent", "NavDestination"]);
+/// if (EXT_WHITE_LIST.length)
+///     for (const b of EXT_WHITE_LIST) CREATE_ROUTER_COMPONENT_COLLECT.add(b);
+/// if (2 <= EXT_WHITE_LIST.length)
+///     TabContentAndNavDestination.add(EXT_WHITE_LIST[1]);
+/// ```
+///
+/// Note which index moves where: **every** entry joins the `create`-coordinate set, but only
+/// `EXT_WHITE_LIST[1]` joins this one — `HdsNavigation` takes a route coordinate, its children
+/// still emit as siblings. Both halves are additionally gated on the *project*'s
+/// `compatibleSdkVersion >= 20` (`isCompatibleVersionOver20`), which is not the SDK's answer: the
+/// same probe harvested with `5.0.5(17)` and with `6.0.0(20)` gives two different trees —
+/// `HdsNavDestination.create();` with the children left as siblings, against
+/// `HdsNavDestination.create(() => { …children… }, { moduleName, pagePath })`.
+///
+/// `EXT_WHITE_LIST` is `WHITELISTNEW` from `external_component_map.js`: `process.env.
+/// externalApiPaths` is split on the path delimiter, each entry is resolved to
+/// `build-tools/ets-loader/components`, every file there is `require`d, and the one carrying
+/// `extWhiteList` becomes the list. That env is not user-set: hvigor pushes
+/// `sdkInfo.getHmsArkDir()` into it for every build
+/// (`hvigor-ohos-plugin/src/tasks/abstract/abstract-compile-node.js`), so the SDK decides the
+/// answer, and the two SDK shapes disagree (both measured):
+///
+/// * DevEco's `Contents/sdk/default` ships `hms/ets/build-tools/ets-loader/components/` with
+///   `externalconfig.json` `{"extWhiteList": ["HdsNavigation", "HdsNavDestination"]}`, so there
+///   this set grows by `HdsNavDestination` (index 1) and the router set by both.
+/// * The SDK hvolt installs, `~/.hvolt/sdk/default`, carries `hms/ets/{api,kits}` and no
+///   `hms/ets/build-tools`, so the resolved directory does not exist, `EXT_WHITE_LIST` stays
+///   empty, every branch guarded by it is dead, and this set is exactly the two names below. Its
+///   `openharmony/ets/build-tools/ets-loader/components` holds the 146 component files hvolt
+///   reads.
+///
+/// The table is published by the SDK scan (`ets_assemble::publish_component_attributes`, which
+/// reads the HMS component directory when the SDK has one) and read through
+/// [`in_tab_content_and_nav_destination`]; nothing here is hardcoded past the reference's own
+/// fallback. On an SDK with no `hms/ets/build-tools` — the one hvolt installs — the external half
+/// is dead and this set is exactly the two names below.
 pub(crate) const TAB_CONTENT_AND_NAV_DESTINATION: &[&str] = &["TabContent", "NavDestination"];
 
+/// `HDSNAVIGATION` / `HDSNAVDESTINATION` (`pre_define.js`): the two Hds nav component names.
+///
+/// `pre_define.js` exports both, and two releases of the transform disagree about whether they are
+/// consulted. The newer `lib/process_component_build.js` hvolt's SDK ships (26.0.0.38) adds
+/// `|| name === HDSNAVIGATION` to `equalToHiddenNav`, so an SDK with no HMS components still gets
+/// the treatment; the 26.0.0.23 build that harvested this tree's goldens does not — its
+/// predicates are the white list alone. The goldens are the judge, so the predicates below are the
+/// white-list-only form; these constants stay as the reference's own name for the pair.
+pub(crate) const HDS_NAVIGATION: &str = "HdsNavigation";
+pub(crate) const HDS_NAV_DESTINATION: &str = "HdsNavDestination";
+
+thread_local! {
+    /// `EXT_WHITE_LIST` (`component_map.js`): the external components whose names the SDK's
+    /// `externalconfig.json` declares as nav-related. `None` until the SDK scan publishes it, and
+    /// an unpublished / empty list is the fallback the whole module is written against.
+    static EXT_WHITE_LIST: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Publishes `EXT_WHITE_LIST`; see `ets_assemble::publish_component_attributes`.
+///
+/// An empty list is the SDK-has-no-HMS-components case, which is the reference's own behaviour
+/// there (`EXT_WHITE_LIST.length` is 0 and every branch guarded by it is skipped) — so it is
+/// published rather than skipped, and it is the same answer as never having been called.
+pub(crate) fn set_ext_white_list(names: Vec<String>) {
+    EXT_WHITE_LIST.with(|cell| *cell.borrow_mut() = Some(names));
+}
+
+fn with_ext_white_list<T>(read: impl FnOnce(&[String]) -> T) -> T {
+    EXT_WHITE_LIST.with(|cell| read(cell.borrow().as_deref().unwrap_or(&[])))
+}
+
+/// `isCompatibleVersionOver20` (`process_component_build.js`): every Hds branch is gated on the
+/// *project*'s `compatibleSdkVersion` reaching 20, not on the SDK alone.
+///
+/// Measured: the same probe source harvested twice — `compatible_sdk_version = "5.0.5(17)"` and
+/// `= "6.0.0(20)"` — produces two different trees; only the second one inlines the destination.
+///
+/// ADR §6.3: the value is taken from [`ProgramModel`] (`compatible_over_20`), not from a table of
+/// this module's own and not from a second read of the config. Two things that used to be
+/// assumptions are now measured:
+///
+/// * **the value agrees with the old reader.** This asked `api_available::uses_recycle_pop()` —
+///   the recycle frame's `>= 20` gate on the raw version string. Same `hvolt.toml` field, and on
+///   the three version shapes this tree contains both readings answer the same:
+///   `5.0.5(17)` → level 17, gate false; `5.0.0(12)` → level 12, gate false; `26.0.0` → level 26,
+///   gate true. So switching to the model changes no fixture's tree.
+/// * **the model is there when this runs.** Probed on `fixtures/attr-chain` (one `hvolt` build,
+///   one gate evaluation per candidate name): `ProgramModel::install` and this gate both run on
+///   `ThreadId(1)`, and the model already carries the project root and `Some(17)` at that point —
+///   `MODEL` is a `thread_local`, so "same thread" is the whole question.
+///
+/// The reference reads a **number** (`ets_checker.js::isStandardMode` compares
+/// `10 <= projectConfig.compatibleSdkVersion`), which is what the model's field is.
+fn compatible_over_20() -> bool {
+    crate::build::stage::program::current(|model| model.compatible_over_20())
+}
+
+/// `equalToHiddenNav` (`process_component_build.js`): `isCompatibleVersionOver20() && 2 <=
+/// EXT_WHITE_LIST.length && name === EXT_WHITE_LIST[0]`.
+pub(crate) fn equal_to_hidden_nav(name: &str) -> bool {
+    compatible_over_20() && with_ext_white_list(|list| list.len() >= 2 && list[0].as_str() == name)
+}
+
+/// `equalToHiddenNavDes` (`process_component_build.js`): `isCompatibleVersionOver20() && 2 <=
+/// EXT_WHITE_LIST.length && name === EXT_WHITE_LIST[1]`.
+pub(crate) fn equal_to_hidden_nav_des(name: &str) -> bool {
+    compatible_over_20() && with_ext_white_list(|list| list.len() >= 2 && list[1].as_str() == name)
+}
+
+/// The `create`-coordinate set the transform actually tests (`navigationCreateParam`):
+/// `CREATE_ROUTER_COMPONENT_COLLECT.has(name) || isCompatibleVersionOver20() && 2 <=
+/// EXT_WHITE_LIST.length && EXT_WHITE_LIST.includes(name)`.
+///
+/// `CREATE_ROUTER_COMPONENT_COLLECT` is `new Set([NAVIGATION, NAV_DESTINATION])`. The white-list
+/// half is added at the *use site* in the 26.0.0.23 lib that harvested this tree's goldens, and at
+/// *module load* in the 26.0.0.38 lib hvolt reads (`for (const b of EXT_WHITE_LIST) … .add(b)`);
+/// only the use-site form is version-gated, and the goldens follow it.
+pub(crate) fn in_create_router_component_collect(name: &str) -> bool {
+    name == COMPONENT_NAVIGATION
+        || name == COMPONENT_NAV_DESTINATION
+        || (compatible_over_20()
+            && with_ext_white_list(|list| {
+                list.len() >= 2 && list.iter().any(|entry| entry.as_str() == name)
+            }))
+}
+
+/// `TabContentAndNavDestination.has` (`process_ui_syntax.js`), plus the external half:
+/// `isCompatibleVersionOver20() && EXT_WHITE_LIST[1] === name`.
+///
+/// The built-ins are [`TAB_CONTENT_AND_NAV_DESTINATION`]; only the white list's **second** entry
+/// joins, and only above compatible version 20 — `HdsNavigation` (index 0) takes a `create`
+/// coordinate, its children stay siblings.
+pub(crate) fn in_tab_content_and_nav_destination(name: &str) -> bool {
+    TAB_CONTENT_AND_NAV_DESTINATION.contains(&name)
+        || (compatible_over_20()
+            && with_ext_white_list(|list| list.len() >= 2 && list[1].as_str() == name))
+}
+
 /// `NavDestination` (`pre_define.js`: `NAV_DESTINATION`). Only this one of the two takes the
-/// page coordinate its `create` call carries (`navigationOrNavDestinationCreateContent`); a
-/// `Navigation` takes a different second argument (`isUserCreateStack`) and a `TabContent` none.
+/// page coordinate its `create` call carries without `isUserCreateStack`
+/// (`navigationOrNavDestinationCreateContent`); a `Navigation` adds that flag to the same object
+/// (`isUserCreateStack`) and a `TabContent` takes no coordinate at all.
 pub(crate) const COMPONENT_NAV_DESTINATION: &str = "NavDestination";
 
 /// `CUSTOM_BUILDER_PROPERTIES` (`component_map.js`): the attribute names whose argument is a
@@ -312,3 +484,70 @@ pub(crate) const ATTRIBUTE_ANIMATETO_SET: &[&str] = &["animateTo", "animateToImm
 /// `WORKER_OBJECT` (`pre_define.js`): the property name `processWorker` recognises on a
 /// `new <namespace>.Worker(…)` construction.
 pub(crate) const WORKER_OBJECT: &str = "Worker";
+
+#[cfg(test)]
+mod ext_white_list_tests {
+    use super::*;
+
+    /// A compatible version below 20 keeps the Hds treatment off even with the white list
+    /// published — the shape measured on the probe harvested at `5.0.5(17)`.
+    #[test]
+    fn a_compatible_version_below_20_keeps_the_hds_treatment_off() {
+        crate::build::stage::program::set_compatible_sdk_version_for_test("5.0.5(17)");
+        set_ext_white_list(vec![
+            "HdsNavigation".to_string(),
+            "HdsNavDestination".to_string(),
+        ]);
+        assert!(!in_tab_content_and_nav_destination("HdsNavDestination"));
+        assert!(!in_create_router_component_collect("HdsNavigation"));
+        assert!(!in_create_router_component_collect("HdsNavDestination"));
+        assert!(!equal_to_hidden_nav("HdsNavigation"));
+        assert!(!equal_to_hidden_nav_des("HdsNavDestination"));
+        set_ext_white_list(Vec::new());
+    }
+
+    /// The white list an SDK publishes, plus compatible version 20, decides the two nav sets and
+    /// the two `equalToHiddenNav*` answers. The asymmetry is the reference's `[1]` index: only the
+    /// destination joins the inline set, both entries join the coordinate set.
+    #[test]
+    fn the_published_white_list_grows_the_two_nav_sets() {
+        crate::build::stage::program::set_compatible_sdk_version_for_test("6.0.0(20)");
+        set_ext_white_list(vec![
+            "HdsNavigation".to_string(),
+            "HdsNavDestination".to_string(),
+        ]);
+        assert!(in_create_router_component_collect("HdsNavigation"));
+        assert!(in_create_router_component_collect("HdsNavDestination"));
+        // `EXT_WHITE_LIST[1]` only
+        assert!(in_tab_content_and_nav_destination("HdsNavDestination"));
+        assert!(!in_tab_content_and_nav_destination("HdsNavigation"));
+        assert!(equal_to_hidden_nav("HdsNavigation"));
+        assert!(equal_to_hidden_nav_des("HdsNavDestination"));
+        assert!(!equal_to_hidden_nav("HdsNavDestination"));
+        assert!(!equal_to_hidden_nav_des("HdsNavigation"));
+        // The two built-ins do not move.
+        assert!(in_tab_content_and_nav_destination("TabContent"));
+        assert!(in_tab_content_and_nav_destination("NavDestination"));
+        assert!(in_create_router_component_collect("Navigation"));
+        set_ext_white_list(Vec::new());
+        crate::build::stage::program::set_compatible_sdk_version_for_test("5.0.5(17)");
+    }
+
+    /// No white list at all — the SDK hvolt installs, which has `hms/ets/{api,kits}` and no
+    /// `hms/ets/build-tools`: each set is its two built-ins, whatever the version says.
+    #[test]
+    fn an_empty_white_list_leaves_the_two_builtins() {
+        crate::build::stage::program::set_compatible_sdk_version_for_test("6.0.0(20)");
+        set_ext_white_list(Vec::new());
+        assert_eq!(
+            TAB_CONTENT_AND_NAV_DESTINATION,
+            &["TabContent", "NavDestination"]
+        );
+        assert!(!in_tab_content_and_nav_destination("HdsNavDestination"));
+        assert!(!in_tab_content_and_nav_destination("HdsNavigation"));
+        assert!(!in_create_router_component_collect("HdsNavigation"));
+        assert!(!in_create_router_component_collect("HdsNavDestination"));
+        assert!(!equal_to_hidden_nav("HdsNavigation"));
+        assert!(!equal_to_hidden_nav_des("HdsNavDestination"));
+    }
+}

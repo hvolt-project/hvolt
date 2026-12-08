@@ -45,13 +45,10 @@
 
 use std::cell::RefCell;
 
-use oxc_allocator::Allocator;
-use oxc_ast::ast::{Expression, MemberExpression};
-use oxc_ast_visit::{walk, Visit};
-use oxc_parser::Parser;
-use oxc_span::SourceType;
-
 use crate::build::lex::{tokenize, Kind};
+
+use crate::aim::node::{AimFile, ConstValue, Declaration, EnumMember};
+use crate::aim::pass::{visit_declarations, DeclarationPosition};
 
 /// One enum member's compile-time value.
 #[derive(Clone)]
@@ -101,7 +98,8 @@ pub(crate) fn set_const_enums(entries: &[ConstEnumTable]) {
     });
 }
 
-fn project_const_enums() -> Vec<ConstEnumTable> {
+/// The project tables published by [], for the passes and the text release.
+pub(crate) fn project_const_enums() -> Vec<ConstEnumTable> {
     PROJECT_CONST_ENUMS.with(|cell| cell.borrow().clone())
 }
 
@@ -109,6 +107,13 @@ fn project_const_enums() -> Vec<ConstEnumTable> {
 ///
 /// A name declared twice with different members is dropped: at a use site there is no way to
 /// tell which declaration is meant, and a wrong literal is worse than none.
+///
+/// The token scan is the **oracle** now: the project table is built from AIM
+/// (`aim::pass::const_enum::collect`), and this function is what that collection is held to over
+/// the corpus (`const_enum::tests::the_collected_tables_are_the_text_collected_tables`). It is
+/// kept because a table read off the text and a table read off the nodes are two independent
+/// readings of one fact, and the gate needs both.
+#[cfg(test)]
 pub(crate) fn collect_const_enums(sources: &[String]) -> Vec<ConstEnumTable> {
     let mut table: Vec<ConstEnumTable> = Vec::new();
     let mut ambiguous: Vec<String> = Vec::new();
@@ -130,33 +135,114 @@ pub(crate) fn collect_const_enums(sources: &[String]) -> Vec<ConstEnumTable> {
     table
 }
 
-/// Give every enum member the value TypeScript gives it, and inline a `const enum`'s uses.
-pub(crate) fn fill_enum_initializers(text: &str) -> String {
-    let tokens: Vec<crate::build::lex::Token<'_>> = tokenize(text)
+/// The edits that write the settled member values into `source`.
+///
+/// Enumeration comes from AIM — the declarations P3 settled — while positions come from the text
+/// (AIM keeps no spelling). Inside a member's own span the rule is the retired value half's: an
+/// implicit member takes ` = <literal>` right after its name token, an explicit initializer the
+/// source already spells as that literal is left alone (so a comment between the `=` and the
+/// value survives), and any other initializer is replaced by the canonical literal with the one
+/// leading space the old pass wrote. A string literal is spelled as the source wrote it (the old
+/// pass's canonical was the token's own text), so a single-token one is never rewritten.
+///
+/// Byte-identical to `fill_enum_values` (the oracle, `#[cfg(test)]`) over the corpus: the gate
+/// `the_renderer_writes_what_the_retired_text_pass_wrote` holds the renderer to that oracle, and
+/// the fixtures' staged text is compared before and after the batch.
+pub(crate) fn enum_member_edits(source: &str, file: &mut AimFile) -> Vec<(usize, usize, String)> {
+    let tokens: Vec<crate::build::lex::Token<'_>> = tokenize(source)
         .into_iter()
         .filter(|token| token.kind != Kind::Comment)
         .collect();
-    let (local, mut edits) = scan_enums(&tokens);
-    // The file's own declarations win over the project table: a use site in this file resolves
-    // in module scope first.
-    let mut tables = local;
-    for (name, members) in project_const_enums() {
-        if !tables.iter().any(|table| table.name == name) {
-            tables.push(ConstEnum { name, members });
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    visit_declarations(&mut file.statements, &mut |position| {
+        let DeclarationPosition::Declaration(Declaration::Enum(enumeration)) = position else {
+            return;
+        };
+        for member in &enumeration.members {
+            member_edits(&tokens, member, &mut edits);
         }
-    }
-    if !tables.is_empty() {
-        edits.extend(value_uses(text, &tables));
-    }
-    apply_edits(text, edits)
+    });
+    edits
 }
+
+/// One member's edit, inside its own span.
+fn member_edits(
+    tokens: &[crate::build::lex::Token<'_>],
+    member: &EnumMember,
+    edits: &mut Vec<(usize, usize, String)>,
+) {
+    let Some(value) = &member.value else {
+        return;
+    };
+    let start = member.span.start as usize;
+    let end = member.span.end as usize;
+    // The name token is the member's first: the old scanner read the same token after the
+    // `{`/`,` (comments are not tokens), and a string name carries its quotes inside its span.
+    let Some(name) = tokens
+        .iter()
+        .find(|token| token.start >= start && token.start < end)
+    else {
+        return;
+    };
+    if member.init.is_none() {
+        // `Off,` -> `Off = 0`: the value is inserted right after the name.
+        let crate::aim::node::ConstValue::Number(value_number) = value else {
+            return;
+        };
+        edits.push((name.end, name.end, format!(" = {}", number(*value_number))));
+        return;
+    }
+    // The canonical spelling is the old pass's: a number as `number()` writes it, a string as the
+    // source spelled the literal (its token text, quotes included).
+    let canonical = match value {
+        crate::aim::node::ConstValue::Number(value_number) => number(*value_number),
+        crate::aim::node::ConstValue::String(_) => {
+            let Some(literal) = tokens.iter().find(|token| {
+                token.start >= name.end && token.start < end && token.kind == Kind::Str
+            }) else {
+                return;
+            };
+            literal.text.to_string()
+        }
+    };
+    // The assignment's `=`: the first one after the name, exactly the token the old scanner took.
+    let Some(equals) = tokens
+        .iter()
+        .find(|token| token.start >= name.end && token.start < end && token.is_punct('='))
+    else {
+        return;
+    };
+    // The member's span ends at its last initializer token, which is where the old scanner's
+    // replacement ended (the comma/close brace is not part of the span).
+    let init_end = end;
+    // `spells_the_literal`: the initializer is already the one token the canonical literal reads
+    // as, so the source as written (comments included) is kept.
+    let inside: Vec<&crate::build::lex::Token<'_>> = tokens
+        .iter()
+        .filter(|token| token.start >= equals.end && token.end <= init_end)
+        .collect();
+    if matches!(
+        inside.as_slice(),
+        [one] if (one.kind == Kind::Number || one.kind == Kind::Str) && one.text == canonical
+    ) {
+        return;
+    }
+    edits.push((equals.end, init_end, format!(" {canonical}")));
+}
+
+/// What one token stream declares: the `const enum` tables that can be inlined, the edits that
+/// write each member's constant value into its declaration, and the spans of those declarations.
+type ConstEnumScan = (
+    Vec<ConstEnum>,
+    Vec<(usize, usize, String)>,
+    Vec<(usize, usize)>,
+);
 
 /// The `const enum` declarations of one token stream: the tables that can be inlined, and the
 /// edits that write each member's constant value into the declaration.
-fn scan_enums(
-    tokens: &[crate::build::lex::Token<'_>],
-) -> (Vec<ConstEnum>, Vec<(usize, usize, String)>) {
+fn scan_enums(tokens: &[crate::build::lex::Token<'_>]) -> ConstEnumScan {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut erased: Vec<(usize, usize)> = Vec::new();
     let mut consts: Vec<ConstEnum> = Vec::new();
     let mut index = 0usize;
     while index < tokens.len() {
@@ -238,6 +324,16 @@ fn scan_enums(
         }
 
         if is_const && complete && !values.is_empty() {
+            // The span TypeScript's own emit would drop: `export` and `declare` belong to the
+            // declaration, so they go with it.
+            let mut first = index - 1;
+            while first > 0
+                && tokens[first - 1].kind == Kind::Ident
+                && matches!(tokens[first - 1].text, "export" | "declare")
+            {
+                first -= 1;
+            }
+            erased.push((tokens[first].start, tokens[close].end));
             consts.push(ConstEnum {
                 name: enum_name,
                 members: values
@@ -248,7 +344,7 @@ fn scan_enums(
         }
         index = close + 1;
     }
-    (consts, edits)
+    (consts, edits, erased)
 }
 
 /// Whether `source` declares `name` as a `const enum`.
@@ -268,89 +364,133 @@ fn const_enums_in(source: &str) -> Vec<ConstEnumTable> {
         .into_iter()
         .filter(|token| token.kind != Kind::Comment)
         .collect();
-    let (tables, _edits) = scan_enums(&tokens);
+    let (tables, _edits, _erased) = scan_enums(&tokens);
     tables
         .into_iter()
         .map(|table| (table.name, table.members))
         .collect()
 }
 
-/// The `Name.Member` **value** uses of the given tables, as replacement edits.
+/// The literal a member value is written as when nothing of the source is available.
 ///
-/// Only value positions are collected. TypeScript parses `K.A` in a type position as a
-/// qualified type name, never as a member expression, which is why the walk below can decide
-/// this without a type checker (`fixtures/const-enum-inline`).
-fn value_uses(text: &str, tables: &[ConstEnum]) -> Vec<(usize, usize, String)> {
-    struct Uses<'t> {
-        tables: &'t [ConstEnum],
-        hits: Vec<(usize, usize, String)>,
+/// A canonical number, or a string in double quotes with the two escapes a JavaScript literal
+/// needs. The AIM pass (`aim::pass::const_enum::run`) uses this for the table it builds from a
+/// file's **own** declarations — it carries no text to spell from — while the project table, built
+/// from `(AIM, source)` pairs, carries the declaration's own spelling ([`member_literal`]); that
+/// one is what reaches the emitted text.
+pub(crate) fn canonical_literal(value: &ConstValue) -> String {
+    match value {
+        ConstValue::Number(value) => number(*value),
+        ConstValue::String(text) => quote(text),
     }
-
-    impl<'a> Visit<'a> for Uses<'_> {
-        fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
-            if let MemberExpression::StaticMemberExpression(member) = it {
-                if !member.optional {
-                    if let Expression::Identifier(object) = &member.object {
-                        let literal = self
-                            .tables
-                            .iter()
-                            .find(|table| table.name == object.name.as_str())
-                            .and_then(|table| {
-                                table
-                                    .members
-                                    .iter()
-                                    .find(|(name, _)| name == member.property.name.as_str())
-                            });
-                        if let Some((_, literal)) = literal {
-                            self.hits.push((
-                                member.span.start as usize,
-                                member.span.end as usize,
-                                literal.clone(),
-                            ));
-                        }
-                    }
-                }
-            }
-            walk::walk_member_expression(self, it);
-        }
-    }
-
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        // The lowering hands this pass valid TypeScript; if it does not parse, leave every use
-        // as written rather than substitute at a guessed position.
-        return Vec::new();
-    }
-    let mut visitor = Uses {
-        tables,
-        hits: Vec::new(),
-    };
-    visitor.visit_program(&parsed.program);
-    let mut hits = visitor.hits;
-    // `K.A.toString()`: substituting would leave `0.toString`, which is not valid TypeScript.
-    // The enum member is a value there, but the rewrite has to add parentheses the reference
-    // does not; leaving it is the smaller error.
-    hits.retain(|(_, end, _)| !text[*end..].trim_start().starts_with('.'));
-    hits
 }
 
-/// Write the edits into the text, from the back, skipping any that overlap one already applied.
-fn apply_edits(text: &str, mut edits: Vec<(usize, usize, String)>) -> String {
-    if edits.is_empty() {
-        return text.to_string();
+/// The literal a settled member's value is inlined as, spelled the way its declaration spelled it.
+///
+/// AIM keeps a string's **content**, not its quotes, and the reference re-emits the declaration's
+/// spelling at the use site (the retired pass kept `Value::Text` as the string token's own text),
+/// so the spelling is read back off the member's initializer span. A value that did not come from
+/// a string literal in this declaration falls back to [`canonical_literal`].
+pub(crate) fn member_literal(
+    value: &ConstValue,
+    init: Option<&crate::aim::node::Expression>,
+    source: &str,
+) -> String {
+    match value {
+        ConstValue::Number(_) => canonical_literal(value),
+        ConstValue::String(_) => init
+            .and_then(|init| string_spelling(init, source))
+            .unwrap_or_else(|| canonical_literal(value)),
     }
-    edits.sort_by_key(|(start, end, _)| (std::cmp::Reverse(*start), std::cmp::Reverse(*end)));
-    let mut out = text.to_string();
-    let mut previous_start = usize::MAX;
-    for (start, end, replacement) in edits {
-        if end > previous_start {
-            continue;
+}
+
+/// The source text of the string literal inside `expression`, if it has one.
+///
+/// The value of a string member can only come from a string literal, optionally inside the
+/// parentheses and the unary `+` a member may be spelled through (`A = ('a')`, `A = +'a'`), so the
+/// search follows exactly those wrappers.
+fn string_spelling(expression: &crate::aim::node::Expression, source: &str) -> Option<String> {
+    use crate::aim::node::Expression as Aim;
+    match expression {
+        Aim::String(literal) => source
+            .get(literal.span.start as usize..literal.span.end as usize)
+            .map(str::to_string),
+        Aim::Parenthesized(parenthesized) => string_spelling(&parenthesized.expression, source),
+        Aim::Unary(unary) => string_spelling(&unary.argument, source),
+        _ => None,
+    }
+}
+
+/// `"…"` with the two escapes a JavaScript string literal needs.
+fn quote(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for character in text.chars() {
+        if character == '"' || character == '\\' {
+            quoted.push('\\');
         }
-        out.replace_range(start..end, &replacement);
-        previous_start = start;
+        quoted.push(character);
     }
-    out
+    quoted.push('"');
+    quoted
+}
+
+/// The edits that put the settled `const enum` literals back into `source`: P4's text release.
+///
+/// Enumeration comes from AIM — the pass has already replaced each value read with a literal
+/// carrying the span of the access it replaced — while the literal itself is the table's, spelled
+/// the way its declaration spelled it. The rule is the retired text pass's: the access is replaced
+/// whole, and a substituted literal immediately followed by `.` is parenthesised
+/// (`K.A.toString()` becomes `(7).toString()`, which is the reference's `visitConstEnum` plus the
+/// synthetic comment that suppresses its printer's second dot).
+///
+/// The node is a substituted use when the source at its span spells `Name.Member` for a table
+/// entry: an access the source wrote cannot be a literal there, and a literal the source wrote
+/// cannot spell one, so the two are told apart without keeping a second tree.
+pub(crate) fn const_enum_uses_edits(
+    source: &str,
+    file: &mut AimFile,
+) -> Vec<(usize, usize, String)> {
+    let mut tables = crate::aim::pass::const_enum::tables_of(file, &mut |member, value| {
+        member_literal(value, member.init.as_ref(), source)
+    });
+    // The file's own declarations win over the project entry of the same name: a use site
+    // resolves in module scope first.
+    for (name, members) in project_const_enums() {
+        if !tables.iter().any(|(known, _)| *known == name) {
+            tables.push((name, members));
+        }
+    }
+    if tables.is_empty() {
+        return Vec::new();
+    }
+    let mut edits = Vec::new();
+    crate::aim::pass::visit_expressions(file, &mut |expression| {
+        let span = match expression {
+            crate::aim::node::Expression::Numeric(literal) => literal.span,
+            crate::aim::node::Expression::String(literal) => literal.span,
+            _ => return,
+        };
+        let Some(spelled) = source.get(span.start as usize..span.end as usize) else {
+            return;
+        };
+        let Some((name, property)) = spelled.split_once('.') else {
+            return;
+        };
+        let Some((_, literal)) = tables
+            .iter()
+            .find(|(known, _)| known == name)
+            .and_then(|(_, members)| members.iter().find(|(member, _)| member == property))
+        else {
+            return;
+        };
+        let mut replacement = literal.clone();
+        if source[span.end as usize..].trim_start().starts_with('.') {
+            replacement = format!("({replacement})");
+        }
+        edits.push((span.start as usize, span.end as usize, replacement));
+    });
+    edits
 }
 
 /// Whether `from..to` already spells `canonical` as one literal.
@@ -610,165 +750,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fills_a_run_from_zero() {
-        let src = "enum Mode {\n  Off,\n  On\n}\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "enum Mode {\n  Off = 0,\n  On = 1\n}\n"
-        );
-    }
-
-    #[test]
-    fn fills_from_the_explicit_value() {
-        let src = "enum Level {\n  Low = 3,\n  Mid,\n  High\n}\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "enum Level {\n  Low = 3,\n  Mid = 4,\n  High = 5\n}\n"
-        );
-    }
-
-    #[test]
-    fn fills_after_an_explicit_member_in_the_middle() {
-        let src = "enum Mixed {\n  A,\n  B = 5,\n  C\n}\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "enum Mixed {\n  A = 0,\n  B = 5,\n  C = 6\n}\n"
-        );
-    }
-
-    #[test]
-    fn leaves_string_members_alone() {
-        let src = "enum Named {\n  X = 'x',\n  Y = 'y'\n}\n";
-        assert_eq!(fill_enum_initializers(src), src);
-    }
-
-    #[test]
-    fn an_expression_stops_the_run() {
-        let src = "enum E {\n  A = compute(),\n  B\n}\n";
-        assert_eq!(fill_enum_initializers(src), src);
-    }
-
-    #[test]
-    fn counts_bases_and_signs() {
-        let src = "enum E {\n  A = 0x10,\n  B,\n  C = -1,\n  D\n}\n";
-        // The reference writes the constant, not the source spelling.
-        assert_eq!(
-            fill_enum_initializers(src),
-            "enum E {\n  A = 16,\n  B = 17,\n  C = -1,\n  D = 0\n}\n"
-        );
-    }
-
-    #[test]
-    fn folds_an_expression_initializer() {
-        // `fixtures/const-enum-inline`: `A = 1, B = A * 2` is emitted as `A = 1, B = 2`.
-        let src = "enum E {\n  A = 1,\n  B = A * 2\n}\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "enum E {\n  A = 1,\n  B = 2\n}\n"
-        );
-    }
-
-    #[test]
-    fn inlines_a_const_enum_member() {
-        let src = "const enum K {\n  A = 1\n}\nlet x = K.A;\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "const enum K {\n  A = 1\n}\nlet x = 1;\n"
-        );
-    }
-
-    #[test]
-    fn inlines_an_implicit_const_enum_member() {
-        let src = "const enum K {\n  A,\n  B = 5,\n  C\n}\nlet x = K.C;\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "const enum K {\n  A = 0,\n  B = 5,\n  C = 6\n}\nlet x = 6;\n"
-        );
-    }
-
-    #[test]
-    fn leaves_a_plain_enum_member_alone() {
-        // Only the declaration is rewritten; the use site stays (`fixtures/const-enum-inline`).
-        let src = "enum K {\n  A = 1\n}\nlet x = K.A;\n";
-        assert_eq!(fill_enum_initializers(src), src);
-    }
-
-    #[test]
-    fn a_const_enum_with_a_computed_member_is_not_inlined() {
-        let src = "const enum K {\n  A = compute()\n}\nlet x = K.A;\n";
-        assert_eq!(fill_enum_initializers(src), src);
-    }
-
-    #[test]
-    fn evaluates_with_javascript_bitwise_semantics() {
-        // int32, not int64: `1 << 31` is negative in JavaScript. No golden covers this yet;
-        // the reference evaluates an initializer as JavaScript, so the rule is the language's.
-        let src = "enum E {\n  A = 1 << 31,\n  B = ~1,\n  C = 0x10 | 1\n}\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "enum E {\n  A = -2147483648,\n  B = -2,\n  C = 17\n}\n"
-        );
-    }
-
-    #[test]
-    fn a_value_that_is_not_finite_keeps_the_source() {
-        // `10 ** 400` is `Infinity`, which is not a literal this pass may write.
-        let src = "enum E {\n  A = 10 ** 400\n}\n";
-        assert_eq!(fill_enum_initializers(src), src);
-    }
-
-    #[test]
-    fn a_member_type_in_a_parameter_is_kept() {
-        // `fixtures/const-enum-inline`: `function takesMember(a: ConstMix.A)` keeps the type.
-        let src = "const enum K {\n  A,\n  B = 5,\n  C\n}\nfunction takesMember(a: K.A): number {\n  return a;\n}\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "const enum K {\n  A = 0,\n  B = 5,\n  C = 6\n}\nfunction takesMember(a: K.A): number {\n  return a;\n}\n"
-        );
-    }
-
-    #[test]
-    fn a_member_type_in_a_return_annotation_is_kept() {
-        // `function returnsMember(): ConstMix.C { return ConstMix.C }` prints `return 6;`.
-        let src =
-            "const enum K {\n  A,\n  C = 6\n}\nfunction returnsMember(): K.C {\n  return K.C;\n}\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "const enum K {\n  A = 0,\n  C = 6\n}\nfunction returnsMember(): K.C {\n  return 6;\n}\n"
-        );
-    }
-
-    #[test]
-    fn a_member_type_in_a_union_is_kept() {
-        // `type MemberUnion = ConstMix.A | ConstMix.C` keeps both member types.
-        let src = "const enum K {\n  A,\n  C = 6\n}\ntype U = K.A | K.C;\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "const enum K {\n  A = 0,\n  C = 6\n}\ntype U = K.A | K.C;\n"
-        );
-    }
-
-    #[test]
-    fn a_project_table_inlines_a_use_in_another_file() {
-        // `fixtures/const-enum-import`: the table comes from the declaration's file.
-        let table = [("K".to_string(), vec![("A".to_string(), "1".to_string())])];
-        set_const_enums(&table);
-        let out = fill_enum_initializers("let x = K.A;\n");
-        set_const_enums(&[]);
-        assert_eq!(out, "let x = 1;\n");
-    }
-
-    #[test]
-    fn a_file_declaration_wins_over_the_project_table() {
-        // Module scope is what a use site means: the file's own `K` is the one `K.A` reads.
-        let table = [("K".to_string(), vec![("A".to_string(), "9".to_string())])];
-        set_const_enums(&table);
-        let out = fill_enum_initializers("const enum K {\n  A = 1\n}\nlet x = K.A;\n");
-        set_const_enums(&[]);
-        assert_eq!(out, "const enum K {\n  A = 1\n}\nlet x = 1;\n");
-    }
-
-    #[test]
     fn a_conflicting_project_name_is_dropped() {
         // Two files declare `K` with different members: no site can know which one it means,
         // and a wrong literal is worse than none.
@@ -792,24 +773,7 @@ mod tests {
         let source = "enum K {\n  A = 1\n}\n".to_string();
         assert!(collect_const_enums(&[source]).is_empty());
     }
-
-    #[test]
-    fn a_member_used_as_a_type_keeps_the_member_type() {
-        // `fixtures/const-enum-inline`: `let typedValue: ConstMix.A = ConstMix.A;` is emitted
-        // as `let typedValue: ConstMix.A = 0;` — the value is inlined, the type is not.
-        let src = "const enum K {\n  A,\n  B = 5,\n  C\n}\nlet typedValue: K.A = K.A;\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "const enum K {\n  A = 0,\n  B = 5,\n  C = 6\n}\nlet typedValue: K.A = 0;\n"
-        );
-    }
-
-    #[test]
-    fn a_string_member_is_inlined_with_its_spelling() {
-        let src = "const enum S {\n  X = 'x'\n}\nlet x = S.X;\n";
-        assert_eq!(
-            fill_enum_initializers(src),
-            "const enum S {\n  X = 'x'\n}\nlet x = 'x';\n"
-        );
-    }
 }
+
+#[cfg(test)]
+mod drop_const_enum_tests {}

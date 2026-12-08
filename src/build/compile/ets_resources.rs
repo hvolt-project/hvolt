@@ -148,11 +148,130 @@ fn sys_resource_path() -> Option<std::path::PathBuf> {
     None
 }
 
+/// One generated resource literal: the replacement text, and where each of its parts sits in
+/// that text (byte offsets relative to the replacement's first byte).
+///
+/// D11-6c-1 builds the same literal as AIM nodes; the offsets are what put each node's span on
+/// the position the staged text gives it, so the writer's debug columns are byte-identical to
+/// D11-6b's plain reading without lowering that text again. The table and the text are written
+/// from one place, so they cannot disagree.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ResourceLayout {
+    /// The whole object literal.
+    pub(crate) object: (usize, usize),
+    /// The `"id"` member's value (`-1` is a unary expression: [`Self::negative`] is its operand).
+    pub(crate) id: (usize, usize),
+    /// The `"type"` member's value.
+    pub(crate) type_member: (usize, usize),
+    /// The `params` array literal.
+    pub(crate) params: (usize, usize),
+    /// Each `params` element, in order (a copied argument's text, or a raw file name).
+    pub(crate) param_elements: Vec<(usize, usize)>,
+    pub(crate) bundle: (usize, usize),
+    pub(crate) module: (usize, usize),
+    /// `id: -1`: the unary expression's operand (`1`) when the id is written negative.
+    pub(crate) negative: Option<(usize, usize)>,
+    /// `$rawfile('x')`: the single string element that carries the file name.
+    pub(crate) raw_name: Option<(usize, usize)>,
+}
+
+/// `$r(…)` / `$rawfile(…)` one call site, decided.
+#[derive(Clone, Debug)]
+pub(crate) enum ResourcePlanKind {
+    /// A resolved `app.` / `sys.` resource: the numeric id and type code.
+    Named { id: u32, code: u32 },
+    /// `$rawfile('x')`: `id: 0`, the name carried in `params`.
+    RawFileName { name: String },
+    /// `$rawfile(expr)`: `id: -1`, every argument carried in `params`.
+    RawFileValue,
+}
+
+/// One `$r` / `$rawfile` call site and what the loader writes in its place.
+///
+/// A site the loader leaves as written (an unknown key, a missing table entry) has
+/// `kind: None`: the AIM pass must step over it in order, not rewrite it.
+#[derive(Clone, Debug)]
+pub(crate) struct ResourcePlan {
+    /// `$r` or `$rawfile` — the callee's name, so the tree walk can tell the call apart.
+    pub(crate) callee: &'static str,
+    /// The first argument when it is a string literal (`$r('app.string.x')`, `$rawfile('x')`);
+    /// `None` for `$rawfile(<expression>)` and for a call with no first argument.
+    pub(crate) first_string: Option<String>,
+    /// The call's byte range in the text the rewrite ran on (the coordinates of `content`).
+    pub(crate) start: usize,
+    /// The call's end offset (exclusive) in the text the rewrite ran on.
+    pub(crate) end: usize,
+    /// Where the replacement's first byte sits in the *rewritten* text: an earlier replacement
+    /// of a different length moves it, and the AIM pass anchors the generated nodes there.
+    pub(crate) final_start: usize,
+    /// The package and module the literal names.
+    pub(crate) bundle: String,
+    pub(crate) module: String,
+    pub(crate) text: String,
+    pub(crate) layout: ResourceLayout,
+    pub(crate) kind: Option<ResourcePlanKind>,
+}
+
+/// A buffer that records the byte offset of every part while it writes the replacement.
+struct Frag {
+    text: String,
+}
+
+impl Frag {
+    fn new() -> Frag {
+        Frag {
+            text: String::new(),
+        }
+    }
+    fn at(&self) -> usize {
+        self.text.len()
+    }
+    fn push(&mut self, piece: &str) {
+        self.text.push_str(piece);
+    }
+}
+
 /// The literal the runtime expects for one resolved raw file.
-fn rawfile_literal(name: &str, bundle: &str, module: &str) -> String {
-    format!(
-        "{{ \"id\": 0, \"type\": 30000, params: ['{name}'], \"bundleName\": '{bundle}', \"moduleName\": '{module}' }}"
-    )
+fn rawfile_literal_layout(name: &str, bundle: &str, module: &str) -> (String, ResourceLayout) {
+    let mut frag = Frag::new();
+    let mut layout = ResourceLayout::default();
+    layout.object.0 = frag.at();
+    frag.push("{ \"id\": ");
+    layout.id.0 = frag.at();
+    frag.push("0");
+    layout.id.1 = frag.at();
+    frag.push(", \"type\": ");
+    layout.type_member.0 = frag.at();
+    frag.push("30000");
+    layout.type_member.1 = frag.at();
+    frag.push(", params: ");
+    layout.params.0 = frag.at();
+    frag.push("[");
+    let quote = frag.at();
+    frag.push("'");
+    let name_start = frag.at();
+    frag.push(name);
+    let name_end = frag.at();
+    frag.push("'");
+    layout.raw_name = Some((quote, frag.at()));
+    // The string node's span covers the quotes, so its start is the quote's offset; the value
+    // is the file name. `param_elements` carries the same range for the caller's bookkeeping.
+    layout.param_elements.push((quote, frag.at()));
+    let _ = name_start;
+    let _ = name_end;
+    frag.push("]");
+    layout.params.1 = frag.at();
+    frag.push(", \"bundleName\": '");
+    layout.bundle.0 = frag.at();
+    frag.push(bundle);
+    layout.bundle.1 = frag.at();
+    frag.push("', \"moduleName\": '");
+    layout.module.0 = frag.at();
+    frag.push(module);
+    layout.module.1 = frag.at();
+    frag.push("' }");
+    layout.object.1 = frag.at();
+    (frag.text, layout)
 }
 
 /// The literal the runtime expects for a raw file named by an expression.
@@ -162,11 +281,44 @@ fn rawfile_literal(name: &str, bundle: &str, module: &str) -> String {
 /// reached from `processResourceData` for a non-literal `$rawfile`). Measured on clashbox:
 ///   `$rawfile(rawfileName)`     -> `{ "id": -1, "type": 30000, params: [rawfileName], … }`
 ///   `$rawfile(this.startImage)` -> `{ "id": -1, "type": 30000, params: [this.startImage], … }`
-fn rawfile_value_literal(params: &[String], bundle: &str, module: &str) -> String {
-    format!(
-        "{{ \"id\": -1, \"type\": 30000, params: [{}], \"bundleName\": \"{bundle}\", \"moduleName\": \"{module}\" }}",
-        params.join(", ")
-    )
+fn rawfile_value_layout(params: &[String], bundle: &str, module: &str) -> (String, ResourceLayout) {
+    let mut frag = Frag::new();
+    let mut layout = ResourceLayout::default();
+    layout.object.0 = frag.at();
+    frag.push("{ \"id\": ");
+    layout.id.0 = frag.at();
+    frag.push("-");
+    let one = frag.at();
+    frag.push("1");
+    layout.negative = Some((one, frag.at()));
+    layout.id.1 = frag.at();
+    frag.push(", \"type\": ");
+    layout.type_member.0 = frag.at();
+    frag.push("30000");
+    layout.type_member.1 = frag.at();
+    frag.push(", params: [");
+    layout.params.0 = frag.at();
+    for (index, param) in params.iter().enumerate() {
+        if index > 0 {
+            frag.push(", ");
+        }
+        let start = frag.at();
+        frag.push(param);
+        layout.param_elements.push((start, frag.at()));
+    }
+    frag.push("]");
+    layout.params.1 = frag.at();
+    frag.push(", \"bundleName\": \"");
+    layout.bundle.0 = frag.at();
+    frag.push(bundle);
+    layout.bundle.1 = frag.at();
+    frag.push("\", \"moduleName\": \"");
+    layout.module.0 = frag.at();
+    frag.push(module);
+    layout.module.1 = frag.at();
+    frag.push("\" }");
+    layout.object.1 = frag.at();
+    (frag.text, layout)
 }
 
 /// The literal the runtime expects for one resolved resource.
@@ -174,15 +326,48 @@ fn rawfile_value_literal(params: &[String], bundle: &str, module: &str) -> Strin
 /// `$r('app.string.x')` carries no argument and its `params` list stays empty; a call with
 /// arguments — `$r('app.string.copy_to_blacklist', item.name)` — carries them into `params` as
 /// written (measured on clashbox: `{ "id": 16777501, "type": 10003, params: [item.name], … }`).
-fn literal(id: u32, code: u32, params: &[String], bundle: &str, module: &str) -> String {
-    let params = if params.is_empty() {
-        "[]".to_string()
-    } else {
-        format!("[{}]", params.join(", "))
-    };
-    format!(
-        "{{ \"id\": {id}, \"type\": {code}, params: {params}, \"bundleName\": '{bundle}', \"moduleName\": '{module}' }}"
-    )
+fn literal_layout(
+    id: u32,
+    code: u32,
+    params: &[String],
+    bundle: &str,
+    module: &str,
+) -> (String, ResourceLayout) {
+    let mut frag = Frag::new();
+    let mut layout = ResourceLayout::default();
+    layout.object.0 = frag.at();
+    frag.push("{ \"id\": ");
+    layout.id.0 = frag.at();
+    frag.push(&id.to_string());
+    layout.id.1 = frag.at();
+    frag.push(", \"type\": ");
+    layout.type_member.0 = frag.at();
+    frag.push(&code.to_string());
+    layout.type_member.1 = frag.at();
+    frag.push(", params: ");
+    layout.params.0 = frag.at();
+    frag.push("[");
+    for (index, param) in params.iter().enumerate() {
+        if index > 0 {
+            frag.push(", ");
+        }
+        let start = frag.at();
+        frag.push(param);
+        layout.param_elements.push((start, frag.at()));
+    }
+    frag.push("]");
+    layout.params.1 = frag.at();
+    frag.push(", \"bundleName\": '");
+    layout.bundle.0 = frag.at();
+    frag.push(bundle);
+    layout.bundle.1 = frag.at();
+    frag.push("', \"moduleName\": '");
+    layout.module.0 = frag.at();
+    frag.push(module);
+    layout.module.1 = frag.at();
+    frag.push("' }");
+    layout.object.1 = frag.at();
+    (frag.text, layout)
 }
 
 /// Replace every `$r('app.<kind>.<name>')` / `$rawfile(…)` with the object literal the runtime
@@ -197,79 +382,182 @@ pub(crate) fn rewrite(
     bundle: &str,
     module: &str,
 ) -> (String, Vec<String>) {
-    // `$r('app.…')` / `$r('sys.…')` is a resource reference the runtime resolves through the
-    // table. The call sites come from the tree, so `$r` inside a string or a comment is data;
-    // the text between replacements is copied byte for byte.
-    let Some(calls) = crate::build::ets_transform::resource_calls(source) else {
+    let (edits, missing, _) = rewrite_edits(source, table, bundle, module);
+    (
+        crate::build::ets_assemble::apply_replacements(source, &edits),
+        missing,
+    )
+}
+
+/// [`rewrite`]'s replacements, in `source` coordinates, for the staging that carries the
+/// rewrite into the AIM it hands the writer (D11-6b). `missing` is the same list `rewrite`
+/// reports: keys the table (or the system table) does not resolve, left as written.
+pub(crate) fn rewrite_edits(
+    source: &str,
+    table: &ResourceTable,
+    bundle: &str,
+    module: &str,
+) -> (
+    crate::build::ets_transform::TextEdits,
+    Vec<String>,
+    Vec<ResourcePlan>,
+) {
+    let Some((plans, missing)) = resource_plans(source, table, bundle, module) else {
         if crate::build::ets_transform::parse_diagnostics_enabled() {
             eprintln!("resource rewrite skipped: the module does not parse");
         }
-        return (source.to_string(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     };
+    // The text half is the plans' own text: a plan records the replacement it decided, so the
+    // edits are read off the plans rather than decided a second time.
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for plan in &plans {
+        if plan.kind.is_some() {
+            edits.push((plan.start, plan.end, plan.text.clone()));
+        }
+    }
+    (edits, missing, plans)
+}
+
+/// The `$r` / `$rawfile` sites one file's text carries, decided -- the half D11-6c-2 splits out
+/// of [`rewrite_edits`] (the D11-6c-1 note: the layout offsets are the span source the AIM pass
+/// anchors on, and they must survive a staging whose text half is retired).
+///
+/// Every call site is one plan, in text order; a site the loader leaves as written has
+/// `kind: None`, so the tree walk steps over it in order instead of consuming the next site's
+/// plan. `None` when the module does not parse: the caller leaves the text as written.
+pub(crate) fn resource_plans(
+    source: &str,
+    table: &ResourceTable,
+    bundle: &str,
+    module: &str,
+) -> Option<(Vec<ResourcePlan>, Vec<String>)> {
+    // `$r('app.…')` / `$r('sys.…')` is a resource reference the runtime resolves through the
+    // table. The call sites come from the tree, so `$r` inside a string or a comment is data;
+    // the text between replacements is copied byte for byte.
+    let calls = crate::build::ets_transform::resource_calls(source)?;
     let mut missing = Vec::new();
+    let mut plans: Vec<ResourcePlan> = Vec::new();
+    // The running length change of the replacements already applied to the text.
+    let mut delta: i64 = 0;
     for call in calls {
-        let (key, params) = match &call.kind {
+        let mut plan = ResourcePlan {
+            callee: "$r",
+            first_string: None,
+            start: call.start,
+            end: call.end,
+            final_start: call.start,
+            bundle: bundle.to_string(),
+            module: module.to_string(),
+            text: String::new(),
+            layout: ResourceLayout::default(),
+            kind: None,
+        };
+        // A literal that must be parenthesised because it is an arrow function's whole body.
+        let wrap = |text: String, layout: &mut ResourceLayout| {
+            if source
+                .get(..call.start)
+                .is_some_and(|before| before.trim_end().ends_with("=>"))
+            {
+                shift_layout(layout, 1);
+                format!("({text})")
+            } else {
+                text
+            }
+        };
+        match &call.kind {
             // A raw file is not in the id table: the loader writes `id: 0` with the file name in
             // `params`, and the type code 30000 (`rawfile`) tells the runtime to read it that way
             // (measured: `ContributorListOp.ts`, `icon: { "id": 0, "type": 30000, params:
             // ['xiaobai.jpg'], … }`).
             crate::build::ets_transform::ResourceKind::RawFileName { name } => {
-                edits.push((call.start, call.end, rawfile_literal(name, bundle, module)));
-                continue;
+                plan.callee = "$rawfile";
+                plan.first_string = Some(name.clone());
+                let (text, mut layout) = rawfile_literal_layout(name, bundle, module);
+                plan.text = wrap(text, &mut layout);
+                plan.layout = layout;
+                plan.kind = Some(ResourcePlanKind::RawFileName { name: name.clone() });
             }
             // A raw file named by an expression has no id either: the loader cannot look it up
             // and keeps the expression for the runtime, with `id: -1`.
             crate::build::ets_transform::ResourceKind::RawFileValue { params } => {
-                edits.push((
-                    call.start,
-                    call.end,
-                    rawfile_value_literal(params, bundle, module),
-                ));
-                continue;
+                plan.callee = "$rawfile";
+                let (text, mut layout) = rawfile_value_layout(params, bundle, module);
+                plan.text = wrap(text, &mut layout);
+                plan.layout = layout;
+                plan.kind = Some(ResourcePlanKind::RawFileValue);
             }
-            crate::build::ets_transform::ResourceKind::Named { key, params } => (key, params),
-        };
-        // System resources resolve through the SDK's own table (`sysResource.js`), which is
-        // what the official loader reads; leaving `$r('sys.…')` in the output makes the id
-        // come out as 0 at runtime.
-        if let Some(rest) = key.strip_prefix("sys.") {
-            let resolved = rest.split_once('.').and_then(|(kind, name)| {
-                Some((kind, name, sys_resource_id(kind, name)?, type_code(kind)?))
-            });
-            match resolved {
-                Some((_, _, id, code)) => edits.push((
-                    call.start,
-                    call.end,
-                    literal(id, code, params, bundle, module),
-                )),
-                None => missing.push(key.to_string()),
+            crate::build::ets_transform::ResourceKind::Named { key, params } => {
+                plan.first_string = Some(key.clone());
+                // System resources resolve through the SDK's own table (`sysResource.js`), which
+                // is what the official loader reads; leaving `$r('sys.…')` in the output makes the
+                // id come out as 0 at runtime.
+                if let Some(rest) = key.strip_prefix("sys.") {
+                    let resolved = rest.split_once('.').and_then(|(kind, name)| {
+                        Some((sys_resource_id(kind, name)?, type_code(kind)?))
+                    });
+                    match resolved {
+                        Some((id, code)) => {
+                            let (text, mut layout) =
+                                literal_layout(id, code, params, bundle, module);
+                            plan.text = wrap(text, &mut layout);
+                            plan.layout = layout;
+                            plan.kind = Some(ResourcePlanKind::Named { id, code });
+                        }
+                        None => missing.push(key.to_string()),
+                    }
+                } else if let Some(rest) = key.strip_prefix("app.") {
+                    if let Some((kind, name)) = rest.split_once('.') {
+                        let resolved = table
+                            .get(&(kind.to_string(), name.to_string()))
+                            .copied()
+                            .zip(type_code(kind));
+                        match resolved {
+                            Some((id, code)) => {
+                                let (text, mut layout) =
+                                    literal_layout(id, code, params, bundle, module);
+                                plan.text = wrap(text, &mut layout);
+                                plan.layout = layout;
+                                plan.kind = Some(ResourcePlanKind::Named { id, code });
+                            }
+                            None => missing.push(key.to_string()),
+                        }
+                    }
+                }
             }
-            continue;
         }
-        let Some(rest) = key.strip_prefix("app.") else {
-            continue;
-        };
-        let Some((kind, name)) = rest.split_once('.') else {
-            continue;
-        };
-        let (Some(id), Some(code)) = (
-            table.get(&(kind.to_string(), name.to_string())),
-            type_code(kind),
-        ) else {
-            missing.push(key.to_string());
-            continue;
-        };
-        edits.push((
-            call.start,
-            call.end,
-            literal(*id, code, params, bundle, module),
-        ));
+        // Every earlier replacement of a different length moves this call in the rewritten
+        // text; the AIM pass needs where the literal really lands.
+        plan.final_start = (call.start as i64 + delta) as usize;
+        if plan.kind.is_some() {
+            delta += plan.text.len() as i64 - (call.end - call.start) as i64;
+        }
+        plans.push(plan);
     }
-    (
-        crate::build::ets_assemble::apply_replacements(source, &edits),
-        missing,
-    )
+    Some((plans, missing))
+}
+/// Move every recorded offset in `layout` by `by` bytes (the parenthesised form's one-byte
+/// prefix).
+fn shift_layout(layout: &mut ResourceLayout, by: usize) {
+    let shift = |range: &mut (usize, usize)| {
+        range.0 += by;
+        range.1 += by;
+    };
+    shift(&mut layout.object);
+    shift(&mut layout.id);
+    shift(&mut layout.type_member);
+    shift(&mut layout.params);
+    for element in &mut layout.param_elements {
+        shift(element);
+    }
+    shift(&mut layout.bundle);
+    shift(&mut layout.module);
+    if let Some(negative) = &mut layout.negative {
+        shift(negative);
+    }
+    if let Some(raw) = &mut layout.raw_name {
+        shift(raw);
+    }
 }
 
 #[cfg(test)]

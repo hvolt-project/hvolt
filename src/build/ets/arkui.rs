@@ -9,6 +9,14 @@ use crate::build::lex::{tokenize, Kind, Token};
 
 /// Move every property chain's trailing child block back behind its component call.
 pub(crate) fn rewrite_chain_blocks(source: &str) -> String {
+    // A chain block nested inside another component's block is only reachable after the outer
+    // block has moved: the scan skips a body once it has handled the component (),
+    // so the nested chain is still written the way the parser rejects. Re-run until the text
+    // stops changing; each pass handles the components the previous one exposed.
+    rewrite_chain_blocks_line(source)
+}
+
+fn rewrite_chain_blocks_line(source: &str) -> String {
     let tokens = tokenize(source);
     let mut out = String::with_capacity(source.len());
     let mut copied = 0usize;
@@ -74,8 +82,19 @@ pub(crate) fn rewrite_chain_blocks(source: &str) -> String {
         out.push_str(&source[copied..head.start]);
         out.push_str(&source[head.start..head_end]);
         out.push_str(if gap.is_empty() { " " } else { gap });
-        out.push_str(body);
+        // The body may hold a chain of its own, and the scan skips a handled component's body
+        // (), so a nested chain is never reached from the outer pass. Rewrite the
+        // body by the same rule; a body with nothing to move comes back unchanged.
+        out.push_str(&rewrite_chain_blocks(body));
         out.push_str(chain);
+        if std::env::var("HVOLT_ARKUI_HITS").is_ok() {
+            let head_text = &source[head.start..head_end.min(source.len())];
+            let short: String = head_text.chars().take(40).collect();
+            eprintln!(
+                "[arkui-hit] head_at={} block_at={} block_end_at={} head={:?}",
+                head.start, block_start, block_stop, short
+            );
+        }
         copied = block_stop;
         hits += 1;
         i = block_end;
@@ -97,7 +116,7 @@ pub(crate) fn rewrite_chain_blocks(source: &str) -> String {
                     cols.push(format!("{idx}:{tail:?}"));
                 }
             }
-            let after = format!("{:?}", &out[out.len().saturating_sub(2000)..]);
+            let after = format!("{:?}", out.as_str());
             let _ = writeln!(
                 log,
                 "hits={hits} in={} tokens={} columns={cols:?}\nTAIL={after}",

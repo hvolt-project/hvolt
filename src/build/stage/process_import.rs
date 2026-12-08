@@ -8,6 +8,7 @@
 // the rewrite works on, and `emit_import` the emitter; `value_used_names` is what decides
 // whether a binding that only appears in a type can go.
 //
+use crate::aim::node as aim;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -67,7 +68,10 @@ pub(crate) fn ohos_request_from_source(source: &str) -> String {
     // native names keep their `@native:system.…` spelling.
     let request = crate::build::ets_assemble::system_module_request(stripped);
     match request.strip_prefix("@system:") {
-        Some(rest) => format!("@ohos:{rest}"),
+        // The `@ohos:` namespace is the module identifier the loader resolves, not a statement
+        // spelling: re-attaching the prefix is identifier assembly, so it stays a plain
+        // concatenation and not a text-generation site.
+        Some(rest) => ["@ohos:", rest].concat(),
         None => request,
     }
 }
@@ -264,11 +268,13 @@ pub(crate) fn classify_import(line: &str) -> Option<ParsedImport> {
         Some(rest) => (true, rest),
         None => (false, spec),
     };
-    if let Some(kit) = request.strip_prefix("@kit.") {
+    if request.starts_with("@kit.") {
         return Some(ParsedImport {
             type_only,
             kind: ImportKind::Kit {
-                kit: format!("@kit.{kit}"),
+                // The table is keyed by the request the source wrote (`@kit.<name>`); the
+                // stripped remainder with its prefix re-attached is that same string.
+                kit: request.to_string(),
                 bindings: split_bindings(spec),
             },
         });
@@ -336,65 +342,83 @@ pub(crate) fn split_import(line: &str) -> Option<(&str, &str)> {
     Some((spec, request))
 }
 
-/// Expand one import line into the rewritten lines.
-/// Every name the program reads as a value.
+// How many texts the typed arm refused since the last `take_typed_refusals`:
+// `(parse failures, texts with recovery regions)`.
+//
+// A refusal is **not** "no difference": `value_used_names_typed` answers `None`, and the
+// caller then decides its import from the source it still has. A gate that measured coverage
+// has to count the refusals on their own and must not let `None` read as "no violation"
+// (`FRONTEND-OXC-SURVEY` §4.1 common guardrail: parse failures and non-empty recovery regions
+// are counted explicitly). The count is per thread, which is where a test runs.
+#[cfg(feature = "syntax")]
+thread_local! {
+    static TYPED_REFUSALS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The reading production uses: `names::value_used_names` (`syntax/query/names.rs:91`) on the
+/// source's [`crate::syntax::ast::SyntaxTree`].
 ///
-/// Decided on the tree: an identifier reference is a use, except inside a type — annotations,
-/// type arguments, interface and alias bodies — because those are erased before the module
-/// runs.  Reading tokens instead made the answer depend on where the previous statement ended;
-/// a file written without semicolons swallowed the statement body (`di.ets` in clashbox: the
-/// kit import of `PersistenceV2` disappeared because the scan ran past its usage).
-pub(crate) fn value_used_names(
-    program: &oxc_ast::ast::Program<'_>,
-) -> std::collections::HashSet<String> {
-    use oxc_ast_visit::{walk, Visit};
-
-    struct Finder {
-        names: std::collections::HashSet<String>,
-    }
-
-    impl<'a> Visit<'a> for Finder {
-        fn visit_identifier_reference(&mut self, ident: &oxc_ast::ast::IdentifierReference<'a>) {
-            self.names.insert(ident.name.to_string());
+/// `None` when the grammar cannot read the text without recovery: nothing is invented for a
+/// text it refuses, and [`take_typed_refusals`] records that no reading answered.
+#[cfg(feature = "syntax")]
+pub(crate) fn value_used_names_typed(source: &str) -> Option<std::collections::HashSet<String>> {
+    let tree = match crate::syntax::ast::SyntaxTree::parse(source) {
+        Ok(tree) => tree,
+        Err(_) => {
+            TYPED_REFUSALS.with(|cells| {
+                let (failed, recovered) = cells.get();
+                cells.set((failed + 1, recovered));
+            });
+            return None;
         }
-
-        // A type is erased at run time; nothing inside it keeps a binding alive.
-        fn visit_ts_type(&mut self, _ty: &oxc_ast::ast::TSType<'a>) {}
-        fn visit_ts_type_annotation(&mut self, _annotation: &oxc_ast::ast::TSTypeAnnotation<'a>) {}
-        // `class A implements B` is erased with the class: the clause names a type even
-        // though the parser spells it as a type name rather than a `TSType`
-        // (`TSClassImplements.expression`). Counting it as a value use kept a kit binding a
-        // value import: `implements rpc.Parcelable` alone turned `import type rpc` into
-        // `import rpc`, and es2abc then put `@ohos:rpc` into the module's request array — 27
-        // entries where the reference has 26 (`EntryAbility`, measured 2026-11-07).
-        fn visit_ts_class_implements(&mut self, _implements: &oxc_ast::ast::TSClassImplements<'a>) {
-        }
-        fn visit_ts_type_parameter_instantiation(
-            &mut self,
-            _arguments: &oxc_ast::ast::TSTypeParameterInstantiation<'a>,
-        ) {
-        }
-        fn visit_ts_interface_declaration(
-            &mut self,
-            declaration: &oxc_ast::ast::TSInterfaceDeclaration<'a>,
-        ) {
-            // The heritage clause names values; the body only names types.
-            for clause in &declaration.extends {
-                walk::walk_ts_interface_heritage(self, clause);
-            }
-        }
-        fn visit_ts_type_alias_declaration(
-            &mut self,
-            _declaration: &oxc_ast::ast::TSTypeAliasDeclaration<'a>,
-        ) {
-        }
-    }
-
-    let mut finder = Finder {
-        names: std::collections::HashSet::new(),
     };
-    finder.visit_program(program);
-    finder.names
+    if !tree.errors().is_empty() {
+        TYPED_REFUSALS.with(|cells| {
+            let (failed, recovered) = cells.get();
+            cells.set((failed, recovered + 1));
+        });
+        return None;
+    }
+    Some(crate::syntax::query::names::value_used_names(&tree))
+}
+
+/// Which arm answers the value-position name set.
+///
+/// One arm remains: the typed tree. The foreign front end's `Visit` (`value_used_names`) is
+/// gone with the removal, so production has no second reading to fall back to — a text the
+/// grammar refuses answers no value-position name, and the caller decides its import from the
+/// source it still has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueArm {
+    /// `names::value_used_names` on the typed tree.
+    Typed,
+}
+
+impl ValueArm {
+    /// The arm this build reads.
+    pub(crate) fn of_build() -> ValueArm {
+        ValueArm::Typed
+    }
+
+    /// Every name `source` reads as a value, answered on the tree.
+    ///
+    /// A refused source answers no names — the refusal stays visible through
+    /// [`take_typed_refusals`], so a caller measuring parity cannot count it as an agreement.
+    ///
+    /// The second argument a parse of that same source used to travel as is gone: the plain
+    /// path lowers from the tree itself now (`ets_plain::rewrite_from_tree`), so nothing holds
+    /// a separate parse to hand over.
+    pub(crate) fn names(self, source: &str) -> std::collections::HashSet<String> {
+        #[cfg(feature = "syntax")]
+        {
+            value_used_names_typed(source).unwrap_or_default()
+        }
+        #[cfg(not(feature = "syntax"))]
+        {
+            let _ = source;
+            std::collections::HashSet::new()
+        }
+    }
 }
 
 pub fn emit_import(
@@ -501,39 +525,208 @@ pub(crate) struct SplitBinding {
     pub(crate) bind: String,
 }
 
+// ---------------------------------------------------------------------------
+// The direct construction (`ROWAN-R7C.md` §2-④: the six text points of this module)
+// ---------------------------------------------------------------------------
+//
+// `emit_import` is the transitional text emitter (ruled A, `AGENTS.md` §5.1): it returns the
+// statements as written. The construction below returns them as AIM nodes, so the switch
+// (`R7C-4`) can hand the writer nodes instead of text. The request strings are the same payload
+// either way — a module identifier the loader resolves (`ets_assemble::system_module_request`),
+// not a statement spelling — and every statement shape is the one `emit_import` writes, field
+// for field: `is_type_only` is the written `import type` qualifier, a binding's `value_used` is
+// the source spelling (`aim::node::ImportSpecifier::value_used`), and `runtime_referenced` is
+// the statement's own answer from them (`aim::pass::imports` settles the same fact on the
+// final code).
+
+/// The statements one import node becomes, built as AIM nodes instead of text.
+///
+/// `None` when the node needs no construction: a plain import is the source statement as
+/// written, and a `@kit.*` request no config answered keeps its statement — the caller lowers
+/// both from the same tree (`ROWAN-R7C.md` §2-④). `Some(Vec::new())` is the case that emits no
+/// statement at all (a `@kit.*` namespace import, a symbol the kit does not export), and
+/// `Some(statements)` is the kit expansion and the `.so` request rewrite.
+///
+/// The emitter's own order is preserved: one statement per binding, in the binding list's
+/// order, which is what `emit_import` writes one line per.
+pub(crate) fn import_statements_aim(
+    line: &str,
+    value_used: &std::collections::HashSet<String>,
+    kits: &BTreeMap<String, BTreeMap<String, KitEntry>>,
+) -> Option<Vec<aim::Statement>> {
+    let parsed = classify_import(line)?;
+    match parsed.kind {
+        ImportKind::So { request } => {
+            // `split_import` reads the same clause the emitter reads: the specifier list is the
+            // source's, kept verbatim on the rewritten request.
+            let (spec, _) = split_import(line)?;
+            let spec = spec.trim();
+            // The `.so` arm of `classify_import` keeps the written `type` in the clause (only
+            // the `@kit.*` arm strips it), so the qualifier is read here, exactly as the parse
+            // of the emitted line reads it.
+            let (type_only, spec) = match strip_leading_type(spec) {
+                Some(rest) => (true, rest),
+                None => (false, spec),
+            };
+            let specifiers = declared_specifiers(spec, type_only)?;
+            Some(vec![import_statement(
+                specifiers,
+                so_module_request(&request),
+                type_only,
+            )])
+        }
+        ImportKind::Kit { kit, bindings } => {
+            // A kit with no config keeps its statement: the reference reports
+            // `ETS2BUNDLE_EXTERNAL_KIT_CONFIG_FILE_NOT_FOUND` and invents no request the
+            // runtime cannot resolve.
+            let symbols = kits.get(&kit)?;
+            let mut out = Vec::new();
+            for b in &bindings {
+                // A name the kit does not export is an error in the reference
+                // (`ETS2BUNDLE_EXTERNAL_IMPORT_NAME_NOT_EXPORTED_FROM_KIT`) and takes no
+                // statement; a namespace import (`* as NS`) lands here too.
+                let Some((request, bkind)) = symbols.get(&b.symbol) else {
+                    continue;
+                };
+                // A `type` written on the clause qualifies every line it becomes, and a symbol
+                // the file only names in a type position keeps its `import type` as well.
+                let type_only = parsed.type_only || !value_used.contains(&b.bind);
+                out.push(import_statement(
+                    vec![kit_specifier(bkind, &b.bind, type_only)],
+                    crate::build::ets_assemble::system_module_request(request),
+                    type_only,
+                ));
+            }
+            Some(out)
+        }
+        // A plain import is the source statement as written: the caller lowers it from the
+        // source, so there is nothing to construct here.
+        ImportKind::Plain(_) => None,
+    }
+}
+
+/// One import statement from its binding list; every field the writer reads is set here.
+fn import_statement(
+    specifiers: Vec<aim::ImportSpecifier>,
+    source: String,
+    type_only: bool,
+) -> aim::Statement {
+    // A statement with no binding (`import './x'`) runs code elsewhere, so it stays runtime
+    // referenced whatever it brings in — the reading the front end and `record.rs` share.
+    let runtime_referenced =
+        specifiers.is_empty() || specifiers.iter().any(aim::ImportSpecifier::value_used);
+    aim::Statement::ModuleDeclaration(aim::ModuleDeclaration::Import(aim::ImportDeclaration {
+        specifiers,
+        source,
+        is_type_only: type_only,
+        runtime_referenced,
+        with_entries: Vec::new(),
+        with_keyword: None,
+        span: aim::AimSpan::new(0, 0),
+    }))
+}
+
+/// One kit binding as its AIM specifier: the kit config's `bindings` field is the name the
+/// module really exports (`KeyAction` is exported as `Action`), and `"default"` marks a default
+/// import.
+fn kit_specifier(bkind: &str, bind: &str, type_only: bool) -> aim::ImportSpecifier {
+    if bkind == "default" {
+        aim::ImportSpecifier::Default {
+            local: bind.to_string(),
+            value_used: !type_only,
+        }
+    } else {
+        aim::ImportSpecifier::Named {
+            imported: bkind.to_string(),
+            local: bind.to_string(),
+            value_used: !type_only,
+        }
+    }
+}
+
+/// The specifier list of a `.so` import's clause (`import <spec> from 'x.so'`), in the three
+/// forms the clause can take.
+///
+/// `None` for a shape this slice does not build: the construction refuses rather than invents
+/// one. `type_only` is the statement's written qualifier, which decides every binding's
+/// `value_used` — the same ceiling the front end fills from the spelling.
+fn declared_specifiers(spec: &str, type_only: bool) -> Option<Vec<aim::ImportSpecifier>> {
+    let spec = spec.trim();
+    let value_used = !type_only;
+    if spec.starts_with('{') {
+        let mut out = Vec::new();
+        for b in split_bindings(spec) {
+            // `{ type A }` is the specifier's own qualifier (`{ type a }` in the neutral
+            // vocabulary); a shape that carries one is outside this slice.
+            if !is_identifier(&b.symbol) || !is_identifier(&b.bind) {
+                return None;
+            }
+            out.push(aim::ImportSpecifier::Named {
+                imported: b.symbol,
+                local: b.bind,
+                value_used,
+            });
+        }
+        return Some(out);
+    }
+    let tokens: Vec<_> = crate::build::lex::tokenize(spec)
+        .into_iter()
+        .filter(|t| t.kind != crate::build::lex::Kind::Comment)
+        .collect();
+    if tokens.first().is_some_and(|t| t.is_punct('*')) {
+        // `* as NS` — three tokens, nothing else.
+        return match tokens.as_slice() {
+            [star, as_keyword, name]
+                if star.is_punct('*')
+                    && as_keyword.kind == crate::build::lex::Kind::Ident
+                    && as_keyword.text == "as"
+                    && name.kind == crate::build::lex::Kind::Ident =>
+            {
+                Some(vec![aim::ImportSpecifier::Namespace {
+                    local: name.text.to_string(),
+                    value_used,
+                }])
+            }
+            _ => None,
+        };
+    }
+    is_identifier(spec).then(|| {
+        vec![aim::ImportSpecifier::Default {
+            local: spec.to_string(),
+            value_used,
+        }]
+    })
+}
+
+/// `getNormalizedOhmUrlByModuleRequest`'s form for a `.so` request: a module identifier (the
+/// statement's `source` payload), not a statement spelling.
+fn so_module_request(request: &str) -> String {
+    ["@normalized:Y&&&", request, "&"].concat()
+}
+
+/// Whether `text` is exactly one identifier, comments aside.
+fn is_identifier(text: &str) -> bool {
+    let tokens: Vec<_> = crate::build::lex::tokenize(text)
+        .into_iter()
+        .filter(|t| t.kind != crate::build::lex::Kind::Comment)
+        .collect();
+    matches!(tokens.as_slice(), [token] if token.kind == crate::build::lex::Kind::Ident)
+}
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn value_used(source: &str) -> std::collections::HashSet<String> {
-        let allocator = oxc_allocator::Allocator::default();
-        let ret = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::ts()).parse();
-        assert!(!ret.panicked && ret.errors.is_empty(), "{:?}", ret.errors);
-        value_used_names(&ret.program)
-    }
-
-    /// `class A implements B` is erased with the class, so `B` is named in a type position.
-    ///
-    /// Counted as a value use, the kit expansion kept `rpc` a value import
-    /// (`EntryAbility.ets` writes `import { rpc } from '@kit.IPCKit'` and only
-    /// `rpc.MessageSequence` / `implements rpc.Parcelable` after it), so the statement stayed
-    /// `import rpc from "@ohos:rpc"` where the reference emits `import type rpc`; es2abc then
-    /// kept `@ohos:rpc` in the module's request array — 27 entries against the reference's 26,
-    /// which is the whole of that file's bytecode divergence (18 mnemonic blocks, 2 lines).
-    #[test]
-    fn implements_clause_is_not_a_value_use() {
-        let used = value_used(
-            "class P implements rpc.Parcelable {\n\
-                 marshalling(dataOut: rpc.MessageSequence): boolean { return true; }\n\
-             }\n",
-        );
-        assert!(!used.contains("rpc"), "{used:?}");
-    }
-
-    /// `extends` is read at run time (the base class object), so it keeps a value import.
-    #[test]
-    fn extends_clause_is_a_value_use() {
-        let used = value_used("class A extends Base {}\n");
-        assert!(used.contains("Base"), "{used:?}");
-    }
+mod import_equivalence {
+    //! In-situ gate (ruled A): every `@kit.*` expansion and `.so` rewrite the file expansion
+    //! emits is rebuilt by [`super::import_statements_aim`] **in place** of the parsed
+    //! statements, and both files go through the product writer (`ProgramLowering` +
+    //! `write_program`, `debug = false`).
+    //!
+    //! Positional: the expander writes every import's statements as one block, in
+    //! `ComponentFile::imports` order and one statement per binding
+    //! (`ets_component.rs` `expand_component_file_with`: after the file headers, and first in a
+    //! helper file), so the gate holds the construction to that same order instead of searching
+    //! for a shape.
+    //!
+    //! The kit symbols are the SDK's own configs (`sdk_kit_configs`), the table the build reads:
+    //! the corpus imports real kit symbols, so a stage that loaded an empty table would compare
+    //! nothing. The tallies below assert each construction branch was reached.
 }

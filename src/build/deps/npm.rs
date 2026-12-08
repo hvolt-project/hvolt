@@ -164,7 +164,84 @@ pub fn discover(app: &AppConfig, project_dir: &Path) -> Result<Vec<Package>, Str
             declared.push((name, dep, base));
         }
     }
+    // A registry declaration carries no payload: its version and its vendor/ location live in
+    // hvolt.lock, which dep sync writes. Without the lock the build would have to guess, so it
+    // stops and names both the packages and the command to run.
+    if !project_dir.join("hvolt.lock").is_file() {
+        let missing: Vec<String> = declared
+            .iter()
+            .filter(|(_, dep, _)| dep.path.is_none())
+            .map(|(name, _, _)| format!("'{name}'"))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "hvolt.lock is missing in {}: {} declared in [dependencies] without a local path — run hvolt dep sync first",
+                project_dir.display(),
+                missing.join(", ")
+            ));
+        }
+    }
+    // A declared package may name dependencies of its own in its `oh-package.json5`. Those are
+    // compiled into the same abc, so an import of one would otherwise have no record — the
+    // failure shows up at run time as `cannot find record`, never at build time. Only `file:`
+    // entries are taken (a version range names a registry location this build cannot resolve
+    // without the lock), and a name the table already declares always wins.
+    for _round in 0..4 {
+        let mut added = false;
+        for (name, dep, base) in declared.clone() {
+            let Some(dir) = resolve_dir(&dep, &name, &base, &lock)? else {
+                continue;
+            };
+            let Some(deps) =
+                oh_package_field(&dir, "dependencies").and_then(|value| value.as_object().cloned())
+            else {
+                continue;
+            };
+            for (dep_name, spec) in deps {
+                if declared.iter().any(|(known, _, _)| *known == dep_name) {
+                    continue;
+                }
+                // A native binding is listed beside real packages (`libfoo.so`), but it names a
+                // `.so` and its types directory, not a package to compile.
+                if dep_name.ends_with(".so") || dep_name.ends_with(".d.ts") {
+                    continue;
+                }
+                let Some(rel) = spec.as_str().and_then(|spec| spec.strip_prefix("file:")) else {
+                    continue;
+                };
+                if !dir.join(rel).is_dir() {
+                    continue;
+                }
+                println!("dependency {dep_name}: added from {name}'s oh-package.json5");
+                declared.push((
+                    dep_name,
+                    crate::support::config::Dependency {
+                        path: Some(rel.to_string()),
+                        version: None,
+                        registry: None,
+                        kind: None,
+                        entry: None,
+                        alias: None,
+                        optional: false,
+                    },
+                    dir.clone(),
+                ));
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
     for (name, dep, base) in &declared {
+        // A native binding (`libentry.so`) names a `.so` and its types directory, not a package
+        // to compile: the native chain builds the `.so`, and the `path` written beside the name
+        // is relative to the project root (`entry/cpp/types/libentry`). Resolving it here
+        // applied the module base instead and reported `entry/entry/cpp/types/libentry` does
+        // not exist. The transitive round above and `verify_imported` already skip these names.
+        if name.ends_with(".so") || name.ends_with(".d.ts") {
+            continue;
+        }
         let Some(dir) = resolve_dir(dep, name, base, &lock)? else {
             continue;
         };
@@ -223,7 +300,44 @@ pub fn discover(app: &AppConfig, project_dir: &Path) -> Result<Vec<Package>, Str
                 .unwrap_or_else(|| "1.0.0".to_string()),
         };
         let package = layout(name, dep, &dir, kind, version)?;
+        if std::env::var("HVOLT_TRACE_LAYOUT").is_ok() {
+            eprintln!(
+                "made {} dir={} root={} rel={} prefix={} entry={}",
+                package.alias,
+                package.dir.display(),
+                package.source_root.display(),
+                package.source_root_relative(),
+                package.record_prefix_slash(),
+                package.entry
+            );
+        }
         packages.push(package);
+    }
+    // The record-name walk sees the staged directory name, which spells the scope with a dot
+    // (`@tencentcloud.foundation`), not the import name's slash form. Both keys are published so
+    // the lookup hits whichever the caller holds.
+    crate::build::compile::abc_compile::set_package_prefixes({
+        let mut map = std::collections::BTreeMap::new();
+        for package in &packages {
+            let prefix = package.record_prefix_slash();
+            map.insert(package.alias.clone(), prefix.clone());
+            let alias = &package.alias;
+            if let Some((scope, name)) = alias.split_once('/') {
+                map.insert(format!("{scope}.{name}"), prefix.clone());
+            }
+        }
+        map
+    });
+    if std::env::var("HVOLT_DEBUG_PACKAGES").is_ok() {
+        for package in &packages {
+            println!(
+                "pkg {} kind={:?} root={} entry={}",
+                package.alias,
+                package.kind,
+                package.source_root.display(),
+                package.entry
+            );
+        }
     }
     verify_imported(app, project_dir, &packages)?;
     packages.sort_by(|a, b| a.name.cmp(&b.name));
@@ -363,6 +477,13 @@ fn verify_imported(
 ) -> Result<(), String> {
     let mut imported = std::collections::BTreeSet::new();
     collect_imported_names(project_dir, &mut imported);
+    // A dependency may import packages of its own (`@tencentcloud/cos` imports
+    // `@tencentcloud/foundation` without naming it in its `oh-package.json5`). Those imports are
+    // compiled into the same abc, so an undeclared one has no record and fails on the device with
+    // `cannot find record` — never here. Scanning the packages makes the gap a build error.
+    for package in declared {
+        collect_imported_names(&package.dir, &mut imported);
+    }
     // A member module declares its own dependencies in its own `hvolt.toml`; those names are
     // legal imports of the project even though the root table does not carry them.
     let module_deps = module_dependency_names(project_dir, &app.app.members);
@@ -407,10 +528,12 @@ fn collect_imported_names(dir: &Path, out: &mut std::collections::BTreeSet<Strin
         let name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
             // Build outputs, installed packages and credentials hold no source of the project.
+            // `vendor` is the same case from the other side: those packages bring their own
+            // `oh-package.json5`, so their imports are not the project's declarations to make.
             if name.starts_with('.')
                 || matches!(
                     name.as_str(),
-                    "build" | "oh_modules" | "node_modules" | "signing" | "output"
+                    "build" | "oh_modules" | "node_modules" | "signing" | "output" | "vendor"
                 )
             {
                 continue;
@@ -521,6 +644,20 @@ pub(crate) fn dynamic_requests(text: &str) -> Vec<DynamicRequest> {
 ///
 /// A registry dependency's directory is keyed by the *resolved* version, never by the range
 /// it was declared with: `^2.8.0` is not a directory name, `2.8.0` is.
+pub fn unpack_archives(app: &AppConfig, project_dir: &Path) -> Result<(), String> {
+    // Archives are unpacked before anything reads them: the native chain needs the headers and
+    // libraries a  carries, and it runs before  resolves packages.
+    let lock = Lock::read(project_dir);
+    for (name, dep) in &app.dependencies {
+        let Some(path) = &dep.path else { continue };
+        if !path.ends_with(".har") {
+            continue;
+        }
+        let _ = resolve_dir(dep, name, project_dir, &lock)?;
+    }
+    Ok(())
+}
+
 fn resolve_dir(
     dep: &Dependency,
     name: &str,
@@ -528,7 +665,34 @@ fn resolve_dir(
     lock: &Lock,
 ) -> Result<Option<PathBuf>, String> {
     if let Some(path) = &dep.path {
-        return Ok(Some(project_dir.join(path)));
+        let full = project_dir.join(path);
+        // A  is an archive, not a directory: it is unpacked into the vendored layout the
+        // rest of the build reads, so declaring the archive itself is enough.
+        if full.is_file() && full.extension().is_some_and(|e| e == "har") {
+            let version = dep.version.clone().unwrap_or_else(|| "1.0.0".to_string());
+            let vendored = project_dir.join(format!("vendor/{name}@{version}"));
+            if !vendored.is_dir() {
+                let staging = project_dir.join(format!(".har-{}", name.replace('/', "+")));
+                if staging.exists() {
+                    let _ = std::fs::remove_dir_all(&staging);
+                }
+                crate::project::fetch::unpack_path(&full, &staging)?;
+                let shape = crate::project::dep_sync::flatten(&staging, &vendored)?;
+                let entry = crate::project::dep_sync::package_entry(&staging, shape);
+                crate::project::dep_sync::write_manifest(&vendored, name, shape, entry.as_deref())?;
+                let _ = std::fs::remove_dir_all(&staging);
+            }
+            return Ok(Some(vendored));
+        }
+        return Ok(Some(full));
+    }
+    // A recorded vendor location wins: that is the tree the build reads, and the cache is only
+    // where the download came from.
+    if let Some(vendor) = lock.vendored(name) {
+        let dir = project_dir.join(vendor);
+        if dir.is_dir() {
+            return Ok(Some(dir));
+        }
     }
     let resolved = match lock.version_of(name) {
         Some(version) => version,
@@ -560,6 +724,31 @@ pub fn is_exact(version: &str) -> bool {
 
 /// Detect a package's kind from its contents, per the layout table in the spec.
 /// `[module]` of a package's own `hvolt.toml`, the declaration a flattened dependency ships.
+/// The entry a package names in its own `oh-package.json5` / `oh-package.json`.
+fn oh_package_main(dir: &Path) -> Option<String> {
+    oh_package_field(dir, "main").and_then(|value| value.as_str().map(str::to_string))
+}
+
+/// One top-level field of a package's `oh-package.json5`.
+///
+/// The file is json5 by definition — DevEco writes comments and trailing commas into it — so it
+/// is parsed as json5. Reading it with a strict JSON parser made a manifest with a comment look
+/// like a package with no entry at all, which is one way a package quietly lost its root.
+fn oh_package_field(dir: &Path, field: &str) -> Option<serde_json::Value> {
+    for name in ["oh-package.json5", "oh-package.json"] {
+        let Ok(text) = std::fs::read_to_string(dir.join(name)) else {
+            continue;
+        };
+        let Ok(value) = json5::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if let Some(found) = value.get(field) {
+            return Some(found.clone());
+        }
+    }
+    None
+}
+
 fn package_manifest(dir: &Path) -> Option<toml::Value> {
     let text = std::fs::read_to_string(dir.join("hvolt.toml")).ok()?;
     let value: toml::Value = text.parse().ok()?;
@@ -571,7 +760,7 @@ fn manifest_kind(dir: &Path) -> Option<Kind> {
     let module = package_manifest(dir)?;
     match module.get("type").and_then(|value| value.as_str())? {
         "bytecode" | "byte-code" => Some(Kind::ByteCode),
-        "arkts" => Some(Kind::Arkts),
+        "arkts" | "shared" | "har" | "feature" | "entry" => Some(Kind::Arkts),
         "native" => Some(Kind::Native),
         "js" | "javascript" => Some(Kind::Js),
         _ => None,
@@ -579,7 +768,10 @@ fn manifest_kind(dir: &Path) -> Option<Kind> {
 }
 
 /// 只带声明的包（`index.d.ets` / `index.d.ts`）的入口名：`index`。
-fn declaration_entry(dir: &Path) -> Option<String> {
+///
+/// 公开给 `build::imports`：byte-code HAR 随包只发声明文件，它的入口（也就是预编译 abc 里
+/// 记录名的最后一段）只能从这里读——包目录里没有 `Index.ets` 可找。
+pub fn declaration_entry(dir: &Path) -> Option<String> {
     for candidate in ["index.d.ets", "Index.d.ets", "index.d.ts", "Index.d.ts"] {
         if dir.join(candidate).is_file() {
             return Some(strip_js_ext(candidate));
@@ -590,19 +782,47 @@ fn declaration_entry(dir: &Path) -> Option<String> {
 
 /// The entry a package declares for itself.
 fn manifest_main(dir: &Path) -> Option<String> {
+    // A standard HAR names its entry in `oh-package.json5`; the project-side `hvolt.toml` names
+    // the same thing in `[module]`. A package that keeps `Index.ets` at its own root while also
+    // owning a `src/main/ets` directory needs either read, or the root is placed at
+    // `src/main/ets` and the entry it names does not exist.
+    if let Some(dir_entry) = oh_package_main(dir) {
+        return Some(dir_entry);
+    }
     let module = package_manifest(dir)?;
+    // `main` is the manifest spelling this mirrors; `entry` is what the package's own
+    // `[module]` table uses for the same thing. A package that keeps its entry at its own root
+    // while also owning a `src/main/ets` directory needs this read, otherwise the root is placed
+    // at `src/main/ets` and names an entry that does not exist.
     module
         .get("main")
+        .or_else(|| module.get("entry"))
         .and_then(|value| value.as_str())
         .map(str::to_string)
+}
+
+/// 一个包是不是 byte-code HAR：`discover` 判 `Kind::ByteCode` 的同一套规则。
+///
+/// 给 `build::imports` 用的传递字段。判成 byte-code HAR 的包，import 解析不看源码路径，只看
+/// 随包发的声明文件与预编译 abc 的记录名；两处判据必须同源，否则同一个包在合并侧是
+/// byte-code、在 import 检查侧被当成源码包，检查就会对着包里根本没有的 `Index.ets` 报
+/// `Cannot find module`。
+pub fn is_byte_code_har(dir: &Path) -> bool {
+    // 包自己的 `hvolt.toml` `[module] type = "bytecode"` 也是一处声明。`discover` 先看声明
+    // 再看目录形状（`manifest_kind` → `detect_kind`），这里保持同一优先级。
+    ships_byte_code(dir) || matches!(manifest_kind(dir), Some(Kind::ByteCode))
+}
+
+/// 产品是预编译 abc、实现源码不在：这样的包只能合并，不能按源码编译。
+fn ships_byte_code(dir: &Path) -> bool {
+    (dir.join("modules.abc").is_file() || dir.join("ets/modules.abc").is_file())
+        && !has_implementation_sources(dir)
 }
 
 fn detect_kind(dir: &Path) -> Kind {
     // A package that ships its own bytecode and no implementation source has to be merged,
     // not compiled: compiling it would only see the `.d.ets` declarations.
-    if (dir.join("modules.abc").is_file() || dir.join("ets/modules.abc").is_file())
-        && !has_implementation_sources(dir)
-    {
+    if ships_byte_code(dir) {
         return Kind::ByteCode;
     }
     if dir.join("src/main/ets").is_dir()
@@ -632,14 +852,20 @@ fn layout(
     let alias = dep.import_name(name).to_string();
     let (source_root, entry) = match kind {
         Kind::Arkts => {
-            let ets = dir.join("src").join("main").join("ets");
+            let _unused_ets_root = dir.join("src").join("main").join("ets");
             // The declared entry decides the root: a package may keep `index.ets` at its own
             // root while every component lives under `src/main/ets`. Rooting at
             // `src/main/ets` in that case loses the entry file and names the records after a
             // path that never exists. The declaration is `[dependencies].entry`.
+            // The entry named by the dependency OR by the package manifest decides the root. A
+            // package may keep `Index.ets` at its own root while it also has a `src/main/ets`
+            // directory for its internals; rooting at `src/main/ets` then names an entry
+            // (`src/main/ets/Index`) that does not exist, while the record compiled from the real
+            // entry is named differently and the runtime cannot resolve the import.
             let declared = dep
                 .entry
-                .as_deref()
+                .clone()
+                .or_else(|| manifest_main(dir))
                 .map(|entry| entry.trim_start_matches("./").to_string())
                 .filter(|entry| dir.join(entry).is_file());
             if let Some(main) = declared {
@@ -654,7 +880,11 @@ fn layout(
                     kind,
                 });
             }
-            let root = if ets.is_dir() { ets } else { dir.to_path_buf() };
+            // The layout module owns this decision: a declared entry settles the root, and a
+            // directory only counts when it actually holds sources. `ets.is_dir()` alone picked
+            // an empty `src/main/ets` and named an entry that does not exist.
+            let layout = crate::build::layout::Layout::detect(dir, dep.entry.as_deref());
+            let root = layout.source_root(dir);
             let entry = dep
                 .entry
                 .clone()
@@ -980,6 +1210,31 @@ mod tests {
             None
         );
     }
+
+    /// byte-code HAR 的判据与 `detect_kind` 同源（`ships_byte_code`）：合并侧和 import 检查侧
+    /// 不能各判一套，否则同一个包在一侧是 byte-code、在另一侧被当成源码包。
+    #[test]
+    fn a_byte_code_har_is_its_abc_and_not_its_sources() {
+        let dir = std::env::temp_dir().join(format!("hvolt-bchar-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ets")).expect("create package");
+        std::fs::write(dir.join("ets").join("modules.abc"), b"abc").expect("write abc");
+        std::fs::write(
+            dir.join("Index.d.ets"),
+            "export declare function a(): void;\n",
+        )
+        .expect("write declaration");
+        assert!(is_byte_code_har(&dir));
+        assert_eq!(detect_kind(&dir), Kind::ByteCode);
+        assert_eq!(declaration_entry(&dir).as_deref(), Some("Index"));
+
+        // 有实现源码的包不是 byte-code HAR：它的 abc 是产物，不是它唯一的形态。
+        std::fs::write(dir.join("Index.ets"), "export function a(): void {}\n")
+            .expect("write source");
+        assert!(!is_byte_code_har(&dir));
+        assert_eq!(detect_kind(&dir), Kind::Arkts);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// The resolved dependency versions a build has to agree with.
@@ -989,6 +1244,8 @@ mod tests {
 #[derive(Debug, Default)]
 pub struct Lock {
     resolved: std::collections::BTreeMap<String, String>,
+    /// Where `hvolt.lock` recorded each package: the vendored tree `dep fetch`/`dep sync` wrote.
+    vendored: std::collections::BTreeMap<String, String>,
 }
 
 impl Lock {
@@ -996,6 +1253,8 @@ impl Lock {
     pub fn read(project_dir: &Path) -> Self {
         let text = std::fs::read_to_string(project_dir.join("hvolt.lock")).unwrap_or_default();
         let mut resolved = std::collections::BTreeMap::new();
+        let mut vendored = std::collections::BTreeMap::new();
+        let mut last: Option<String> = None;
         let mut current: Option<String> = None;
         for line in text.lines() {
             let line = line.trim();
@@ -1008,11 +1267,21 @@ impl Lock {
                 current = Some(value.to_string());
             } else if key == "version" {
                 if let Some(name) = current.take() {
+                    last = Some(name.clone());
                     resolved.insert(name, value.to_string());
+                }
+            } else if key == "vendor" {
+                if let Some(name) = last.clone() {
+                    vendored.insert(name, value.to_string());
                 }
             }
         }
-        Self { resolved }
+        Self { resolved, vendored }
+    }
+
+    /// The vendored tree `hvolt.lock` recorded for a package.
+    pub fn vendored(&self, name: &str) -> Option<&str> {
+        self.vendored.get(name).map(|value| value.as_str())
     }
 
     pub fn version_of(&self, name: &str) -> Option<String> {

@@ -8,10 +8,13 @@
 
 use std::collections::HashSet;
 
-use oxc_allocator::Allocator;
-use oxc_ast::ast::{Program, Statement};
-use oxc_parser::Parser;
-use oxc_span::SourceType;
+use crate::aim::pass::assembly::{ImportPlan, PlannedKeyword, PlannedStatement};
+use crate::build::lex::{tokenize, Kind};
+use crate::syntax::ast::SyntaxTree;
+
+/// One staged-text replacement: `(start, end, replacement)` in the coordinates of the text the
+/// rewrite ran on.
+pub(crate) type TextEdits = Vec<(usize, usize, String)>;
 
 /// One module specifier: the request as written, and the span of its quoted literal.
 pub(crate) struct Specifier {
@@ -22,50 +25,24 @@ pub(crate) struct Specifier {
     pub(crate) type_only: bool,
 }
 
-/// Every module specifier in `text`, or `None` when the program does not parse.
+/// Every module specifier in `text`, or `None` when the text does not parse.
 ///
-/// The lowering hands this module valid TypeScript, so a parse failure is a defect rather than
-/// an input the caller should fall back from; the caller reports it.
+/// The reading is the tree's: an `import` names one request, an `export … from` another, and a
+/// type-only statement is spelled with `type`. The span is the quoted literal's own range,
+/// because the caller replaces the request by span.
 pub(crate) fn module_specifiers(text: &str) -> Option<Vec<Specifier>> {
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    Some(specifiers_in(&ret.program))
-}
-
-fn specifiers_in(program: &Program<'_>) -> Vec<Specifier> {
-    let mut out = Vec::new();
-    for statement in &program.body {
-        match statement {
-            Statement::ImportDeclaration(decl) => {
-                // `import type …` carries the modifier on the kind.
-                push(&mut out, &decl.source, decl.import_kind.is_type());
-            }
-            Statement::ExportNamedDeclaration(export) => {
-                let type_only = export.export_kind.is_type();
-                if let Some(source) = &export.source {
-                    push(&mut out, source, type_only);
-                }
-            }
-            Statement::ExportAllDeclaration(export) => {
-                let type_only = export.export_kind.is_type();
-                push(&mut out, &export.source, type_only);
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-fn push(out: &mut Vec<Specifier>, source: &oxc_ast::ast::StringLiteral<'_>, type_only: bool) {
-    out.push(Specifier {
-        request: source.value.to_string(),
-        start: source.span.start as usize,
-        end: source.span.end as usize,
-        type_only,
-    });
+    let tree = typed_tree(text)?;
+    Some(
+        crate::syntax::query::assembly::module_specifiers(&tree)
+            .into_iter()
+            .map(|specifier| Specifier {
+                request: specifier.request,
+                start: specifier.start,
+                end: specifier.end,
+                type_only: specifier.type_only,
+            })
+            .collect(),
+    )
 }
 
 /// The requests a file loads at runtime: one per statement that keeps something the program
@@ -213,126 +190,31 @@ pub(crate) struct ImportStatement {
     pub(crate) explicit_alias: HashSet<String>,
 }
 
-/// Every top-level import/re-export statement, or `None` when the program does not parse.
+/// Every top-level import/re-export statement, or `None` when the text does not parse.
 pub(crate) fn import_statements(text: &str) -> Option<Vec<ImportStatement>> {
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    Some(import_statements_in(text, &ret.program))
+    let tree = typed_tree(text)?;
+    Some(import_statements_in(text, &tree))
 }
 
-fn import_statements_in(text: &str, program: &Program<'_>) -> Vec<ImportStatement> {
+fn import_statements_in(text: &str, tree: &SyntaxTree) -> Vec<ImportStatement> {
     let mut out = Vec::new();
-    for statement in &program.body {
-        match statement {
-            Statement::ImportDeclaration(decl) => {
-                let mut bindings = Vec::new();
-                let mut default_binding = None;
-                let mut namespace = None;
-                let mut inline_types = HashSet::new();
-                let mut explicit_alias = HashSet::new();
-                for specifier in decl.specifiers.iter().flatten() {
-                    match specifier {
-                        oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named) => {
-                            use oxc_span::GetSpan;
-                            let imported = named.imported.name().to_string();
-                            if named.import_kind.is_type() {
-                                inline_types.insert(imported.clone());
-                            }
-                            let local = named.local.name.to_string();
-                            if named.imported.span() != named.local.span {
-                                explicit_alias.insert(local.clone());
-                            }
-                            bindings.push((imported, local));
-                        }
-                        oxc_ast::ast::ImportDeclarationSpecifier::ImportDefaultSpecifier(
-                            default,
-                        ) => {
-                            default_binding = Some(default.local.name.to_string());
-                        }
-                        oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(ns) => {
-                            namespace = Some(ns.local.name.to_string());
-                        }
-                    }
-                }
-                out.push(ImportStatement {
-                    start: decl.span.start as usize,
-                    end: statement_end(text, decl.span.end as usize),
-                    is_export: false,
-                    type_only: decl.import_kind.is_type(),
-                    default_binding,
-                    request: decl.source.value.to_string(),
-                    request_start: decl.source.span.start as usize,
-                    request_end: decl.source.span.end as usize,
-                    bindings,
-                    namespace,
-                    star: false,
-                    namespace_export: None,
-                    inline_types,
-                    explicit_alias,
-                });
-            }
-            Statement::ExportNamedDeclaration(export) => {
-                let Some(source) = &export.source else {
-                    continue;
-                };
-                let mut inline_types = HashSet::new();
-                let mut explicit_alias = HashSet::new();
-                let bindings = export
-                    .specifiers
-                    .iter()
-                    .map(|specifier| {
-                        use oxc_span::GetSpan;
-                        let local = specifier.local.name().to_string();
-                        if specifier.export_kind.is_type() {
-                            inline_types.insert(local.clone());
-                        }
-                        let exported = specifier.exported.name().to_string();
-                        if specifier.local.span() != specifier.exported.span() {
-                            explicit_alias.insert(exported.clone());
-                        }
-                        (local, exported)
-                    })
-                    .collect();
-                out.push(ImportStatement {
-                    start: export.span.start as usize,
-                    end: statement_end(text, export.span.end as usize),
-                    is_export: true,
-                    type_only: export.export_kind.is_type(),
-                    default_binding: None,
-                    request: source.value.to_string(),
-                    request_start: source.span.start as usize,
-                    request_end: source.span.end as usize,
-                    bindings,
-                    namespace: None,
-                    star: false,
-                    namespace_export: None,
-                    inline_types,
-                    explicit_alias,
-                });
-            }
-            Statement::ExportAllDeclaration(export) => {
-                out.push(ImportStatement {
-                    start: export.span.start as usize,
-                    end: statement_end(text, export.span.end as usize),
-                    is_export: true,
-                    type_only: export.export_kind.is_type(),
-                    default_binding: None,
-                    request: export.source.value.to_string(),
-                    request_start: export.source.span.start as usize,
-                    request_end: export.source.span.end as usize,
-                    bindings: Vec::new(),
-                    namespace: None,
-                    star: true,
-                    namespace_export: export.exported.as_ref().map(|name| name.name().to_string()),
-                    inline_types: HashSet::new(),
-                    explicit_alias: HashSet::new(),
-                });
-            }
-            _ => {}
-        }
+    for clause in crate::syntax::query::assembly::import_clauses(tree) {
+        out.push(ImportStatement {
+            start: clause.start,
+            end: statement_end(text, clause.end),
+            is_export: clause.is_export,
+            type_only: clause.type_only,
+            default_binding: clause.default_binding,
+            request: clause.request,
+            request_start: clause.request_start,
+            request_end: clause.request_end,
+            bindings: clause.bindings,
+            namespace: clause.namespace,
+            star: clause.star,
+            namespace_export: clause.namespace_export,
+            inline_types: clause.inline_types,
+            explicit_alias: clause.explicit_alias,
+        });
     }
     out
 }
@@ -370,34 +252,13 @@ fn statement_end(text: &str, end: usize) -> usize {
 /// The offset is the `export` keyword's end: `export type { … }` is the same statement with one
 /// word added, and re-printing would move every line the file already has.
 fn type_only_local_exports(
-    program: &Program<'_>,
+    tree: &SyntaxTree,
     statements: &[ImportStatement],
 ) -> Vec<(usize, usize, String)> {
-    let mut types: HashSet<String> = HashSet::new();
-    for statement in &program.body {
-        let declaration = match statement {
-            Statement::TSInterfaceDeclaration(declaration) => {
-                types.insert(declaration.id.name.to_string());
-                continue;
-            }
-            Statement::TSTypeAliasDeclaration(declaration) => {
-                types.insert(declaration.id.name.to_string());
-                continue;
-            }
-            // `export interface X` is the same declaration behind a wrapper.
-            Statement::ExportNamedDeclaration(export) => export.declaration.as_ref(),
-            _ => None,
-        };
-        match declaration {
-            Some(oxc_ast::ast::Declaration::TSInterfaceDeclaration(declaration)) => {
-                types.insert(declaration.id.name.to_string());
-            }
-            Some(oxc_ast::ast::Declaration::TSTypeAliasDeclaration(declaration)) => {
-                types.insert(declaration.id.name.to_string());
-            }
-            _ => {}
-        }
-    }
+    // Every interface and type alias this file declares, `export`-wrapped or not.
+    let mut types: HashSet<String> = crate::syntax::query::assembly::module_type_names(tree)
+        .into_iter()
+        .collect();
     // A name the file imported as a type is a type where it is re-exported as well.
     for statement in statements {
         if statement.is_export {
@@ -414,24 +275,15 @@ fn type_only_local_exports(
             );
         }
     }
+    // A local `export { … }` that names nothing the program runs is printed `export type { … }`.
     let mut edits = Vec::new();
-    for statement in &program.body {
-        let Statement::ExportNamedDeclaration(export) = statement else {
-            continue;
-        };
-        if export.export_kind.is_type()
-            || export.source.is_some()
-            || export.declaration.is_some()
-            || export.specifiers.is_empty()
-        {
-            continue;
-        }
-        let every_name_is_a_type = export.specifiers.iter().all(|specifier| {
-            !specifier.export_kind.is_type() && types.contains(specifier.local.name().as_str())
-        });
+    for clause in crate::syntax::query::assembly::local_export_clauses(tree) {
+        let every_name_is_a_type = clause
+            .specifiers
+            .iter()
+            .all(|(name, inline_type)| !inline_type && types.contains(name));
         if every_name_is_a_type {
-            let at = export.span.start as usize + "export".len();
-            edits.push((at, at, " type".to_string()));
+            edits.push((clause.keyword_end, clause.keyword_end, " type".to_string()));
         }
     }
     edits
@@ -445,312 +297,21 @@ pub(crate) struct UsedNames {
     pub(crate) all: HashSet<String>,
 }
 
-/// The two readings of one parsed module. `value` is the resolved reading — a name a local
-/// declaration answers is not a value read of an import spelled the same way ([`value_uses`]) —
-/// so the pass takes the decision the reference's emit resolver makes.
-pub(crate) fn used_names(program: &Program<'_>) -> UsedNames {
-    use oxc_ast_visit::{walk, Visit};
-
-    struct Collector {
-        all: HashSet<String>,
-        reexported: HashSet<String>,
-    }
-
-    impl<'a> Visit<'a> for Collector {
-        fn visit_identifier_reference(&mut self, ident: &oxc_ast::ast::IdentifierReference<'a>) {
-            self.all.insert(ident.name.to_string());
-        }
-
-        // An import statement names its own bindings; naming a binding is not reading it.
-        fn visit_import_declaration(&mut self, _: &oxc_ast::ast::ImportDeclaration<'a>) {}
-
-        // `export { X }` hands a local binding to the module's consumers, so the value is
-        // needed even though no expression in this file reads it.
-        fn visit_export_named_declaration(
-            &mut self,
-            declaration: &oxc_ast::ast::ExportNamedDeclaration<'a>,
-        ) {
-            if declaration.source.is_none() && !declaration.export_kind.is_type() {
-                for specifier in &declaration.specifiers {
-                    self.reexported.insert(specifier.local.name().to_string());
-                }
-            }
-            walk::walk_export_named_declaration(self, declaration);
-        }
-    }
-
-    let mut collector = Collector {
-        all: HashSet::new(),
-        reexported: HashSet::new(),
-    };
-    collector.visit_program(program);
-    let mut value = value_uses(program);
-    value.extend(collector.reexported.iter().cloned());
-    collector.all.extend(collector.reexported);
+/// The two readings of one module, off the tree: `value` is the resolved reading — a name a
+/// local declaration answers is not a value read of an import spelled the same way — and `all`
+/// is every reference, type positions included (`names::used_names`, `syntax/query/names.rs`).
+fn used_names_of(tree: &SyntaxTree) -> UsedNames {
+    let names = crate::syntax::query::names::used_names(tree);
     UsedNames {
-        value,
-        all: collector.all,
+        value: names.value,
+        all: names.all,
     }
 }
 
-/// The names a module reads in a value position, resolved against the module's own scopes.
-///
-/// The reading is the lowering's own — a name written inside a type is not a value — with one
-/// difference: a reference a *local* declaration answers is not a read of an import that happens
-/// to have the same spelling. `GlobalContext.ets` writes `initWindow(window: window.Window)` and
-/// calls `window.getWindowProperties()` inside: every `window` there is the parameter, while the
-/// `window` the file takes from `@kit.ArkUI` appears only under a type.
-///
-/// The reference asks its emit resolver for exactly that (`process_kit_import.js`:
-/// `needSkipTypeSymbolOfNode` → `isReferencedAliasDeclaration`), which answers for the symbol a
-/// reference binds to rather than for its spelling, and so prints `import type window from
-/// "@ohos:window"`. A reading by name calls the parameter's uses reads of the import, prints a
-/// value import, and es2abc then keeps `@ohos:window` in the module request array with a
-/// `REGULAR_IMPORT` tag behind it (measured 2026-11-07: `lines 296/298`, `mnemonic_blocks 7`).
-///
-/// The scopes are the ones an expression can bind into: a function's parameters, a function
-/// body, a block, a `for` header, a `switch` body and a `catch` parameter. The module's own top
-/// level is not one of them — an import is a module-scope binding there, and a second
-/// declaration of the same spelling is an error rather than a shadow.
-fn value_uses(program: &Program<'_>) -> HashSet<String> {
-    use oxc_ast::ast_kind::AstKind;
-    use oxc_ast_visit::{walk, Visit};
-
-    struct Finder {
-        /// One entry per scope currently open, holding the names it declares.
-        scopes: Vec<HashSet<String>>,
-        names: HashSet<String>,
-    }
-
-    impl Finder {
-        fn is_shadowed(&self, name: &str) -> bool {
-            self.scopes.iter().any(|scope| scope.contains(name))
-        }
-    }
-
-    impl<'a> Visit<'a> for Finder {
-        // Scopes are tracked on the node boundary the walker already crosses, so the stack
-        // follows the nesting of the tree: every `enter_node` with a scope has its `leave_node`
-        // in the same subtree.
-        fn enter_node(&mut self, kind: AstKind<'a>) {
-            if let Some(declared) = scope_bindings(kind) {
-                self.scopes.push(declared);
-            }
-        }
-
-        fn leave_node(&mut self, kind: AstKind<'a>) {
-            if opens_scope(kind) {
-                self.scopes.pop();
-            }
-        }
-
-        fn visit_identifier_reference(&mut self, ident: &oxc_ast::ast::IdentifierReference<'a>) {
-            if !self.is_shadowed(ident.name.as_str()) {
-                self.names.insert(ident.name.to_string());
-            }
-        }
-
-        // A type is erased at run time; nothing inside it keeps a binding alive.
-        fn visit_ts_type(&mut self, _ty: &oxc_ast::ast::TSType<'a>) {}
-        fn visit_ts_type_annotation(&mut self, _annotation: &oxc_ast::ast::TSTypeAnnotation<'a>) {}
-        // `class A implements B` is erased with the class: the clause names a type even
-        // though the parser spells it as a type name rather than a `TSType`
-        // (`TSClassImplements.expression`).
-        fn visit_ts_class_implements(&mut self, _implements: &oxc_ast::ast::TSClassImplements<'a>) {
-        }
-        fn visit_ts_type_parameter_instantiation(
-            &mut self,
-            _arguments: &oxc_ast::ast::TSTypeParameterInstantiation<'a>,
-        ) {
-        }
-        fn visit_ts_interface_declaration(
-            &mut self,
-            declaration: &oxc_ast::ast::TSInterfaceDeclaration<'a>,
-        ) {
-            // The heritage clause names values; the body only names types.
-            for clause in &declaration.extends {
-                walk::walk_ts_interface_heritage(self, clause);
-            }
-        }
-        fn visit_ts_type_alias_declaration(
-            &mut self,
-            _declaration: &oxc_ast::ast::TSTypeAliasDeclaration<'a>,
-        ) {
-        }
-    }
-
-    let mut finder = Finder {
-        scopes: Vec::new(),
-        names: HashSet::new(),
-    };
-    finder.visit_program(program);
-    finder.names
-}
-
-/// The names a node declares in the scope it opens, or `None` when it opens none.
-fn scope_bindings(kind: oxc_ast::ast_kind::AstKind<'_>) -> Option<HashSet<String>> {
-    use oxc_ast::ast_kind::AstKind;
-
-    let mut names = HashSet::new();
-    match kind {
-        AstKind::Function(function) => {
-            for parameter in &function.params.items {
-                collect_pattern(&parameter.pattern, &mut names);
-            }
-        }
-        AstKind::ArrowFunctionExpression(arrow) => {
-            for parameter in &arrow.params.items {
-                collect_pattern(&parameter.pattern, &mut names);
-            }
-        }
-        AstKind::FunctionBody(body) => collect_declarations(&body.statements, &mut names),
-        AstKind::BlockStatement(block) => collect_declarations(&block.body, &mut names),
-        AstKind::CatchClause(clause) => {
-            if let Some(param) = &clause.param {
-                collect_pattern(&param.pattern, &mut names);
-            }
-        }
-        AstKind::ForStatement(statement) => {
-            if let Some(oxc_ast::ast::ForStatementInit::VariableDeclaration(declaration)) =
-                &statement.init
-            {
-                collect_variables(declaration, &mut names);
-            }
-        }
-        AstKind::ForInStatement(statement) => {
-            if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(declaration) =
-                &statement.left
-            {
-                collect_variables(declaration, &mut names);
-            }
-        }
-        AstKind::ForOfStatement(statement) => {
-            if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(declaration) =
-                &statement.left
-            {
-                collect_variables(declaration, &mut names);
-            }
-        }
-        AstKind::SwitchStatement(statement) => {
-            for case in &statement.cases {
-                collect_declarations(&case.consequent, &mut names);
-            }
-        }
-        _ => return None,
-    }
-    Some(names)
-}
-
-/// Whether a node opens a scope in [`scope_bindings`].
-fn opens_scope(kind: oxc_ast::ast_kind::AstKind<'_>) -> bool {
-    use oxc_ast::ast_kind::AstKind;
-
-    matches!(
-        kind,
-        AstKind::Function(_)
-            | AstKind::ArrowFunctionExpression(_)
-            | AstKind::FunctionBody(_)
-            | AstKind::BlockStatement(_)
-            | AstKind::CatchClause(_)
-            | AstKind::ForStatement(_)
-            | AstKind::ForInStatement(_)
-            | AstKind::ForOfStatement(_)
-            | AstKind::SwitchStatement(_)
-    )
-}
-
-/// The names a statement list declares in the scope it opens.
-fn collect_declarations(statements: &[oxc_ast::ast::Statement<'_>], out: &mut HashSet<String>) {
-    use oxc_ast::ast::Statement;
-
-    for statement in statements {
-        match statement {
-            Statement::VariableDeclaration(declaration) => collect_variables(declaration, out),
-            Statement::FunctionDeclaration(function) => {
-                if let Some(id) = &function.id {
-                    out.insert(id.name.to_string());
-                }
-            }
-            Statement::ClassDeclaration(class) => {
-                if let Some(id) = &class.id {
-                    out.insert(id.name.to_string());
-                }
-            }
-            Statement::TSEnumDeclaration(declaration) => {
-                out.insert(declaration.id.name.to_string());
-            }
-            // `export class X` declares `X` in this scope as much as a bare `class X` does.
-            Statement::ExportNamedDeclaration(export) => {
-                if let Some(declaration) = &export.declaration {
-                    collect_declaration(declaration, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The names one declaration binds.
-fn collect_declaration(declaration: &oxc_ast::ast::Declaration<'_>, out: &mut HashSet<String>) {
-    use oxc_ast::ast::Declaration;
-
-    match declaration {
-        Declaration::VariableDeclaration(declaration) => collect_variables(declaration, out),
-        Declaration::FunctionDeclaration(function) => {
-            if let Some(id) = &function.id {
-                out.insert(id.name.to_string());
-            }
-        }
-        Declaration::ClassDeclaration(class) => {
-            if let Some(id) = &class.id {
-                out.insert(id.name.to_string());
-            }
-        }
-        Declaration::TSEnumDeclaration(declaration) => {
-            out.insert(declaration.id.name.to_string());
-        }
-        _ => {}
-    }
-}
-
-/// The names a `var`/`let`/`const` statement binds.
-fn collect_variables(
-    declaration: &oxc_ast::ast::VariableDeclaration<'_>,
-    out: &mut HashSet<String>,
-) {
-    for declarator in &declaration.declarations {
-        collect_pattern(&declarator.id, out);
-    }
-}
-
-/// The names a binding pattern binds, destructuring included.
-fn collect_pattern(pattern: &oxc_ast::ast::BindingPattern<'_>, out: &mut HashSet<String>) {
-    use oxc_ast::ast::BindingPatternKind;
-
-    match &pattern.kind {
-        BindingPatternKind::BindingIdentifier(id) => {
-            out.insert(id.name.to_string());
-        }
-        BindingPatternKind::ObjectPattern(object) => {
-            for property in &object.properties {
-                collect_pattern(&property.value, out);
-            }
-            if let Some(rest) = &object.rest {
-                collect_pattern(&rest.argument, out);
-            }
-        }
-        BindingPatternKind::ArrayPattern(array) => {
-            for element in array.elements.iter().flatten() {
-                collect_pattern(element, out);
-            }
-            if let Some(rest) = &array.rest {
-                collect_pattern(&rest.argument, out);
-            }
-        }
-        BindingPatternKind::AssignmentPattern(assignment) => {
-            collect_pattern(&assignment.left, out);
-        }
-    }
+/// The tree of `text`, or `None` when the grammar refuses it.
+fn typed_tree(text: &str) -> Option<SyntaxTree> {
+    let tree = SyntaxTree::parse(text).ok()?;
+    tree.errors().is_empty().then_some(tree)
 }
 
 /// Settle the statements the lowering produced itself: the per-symbol lines a `@kit.*`
@@ -765,6 +326,115 @@ fn collect_pattern(pattern: &oxc_ast::ast::BindingPattern<'_>, out: &mut HashSet
 pub(crate) fn settle_system_imports(text: &str, source: &str) -> String {
     rewrite(text, Some(source), &|_| None, &|_, _| false, Scope::System)
         .unwrap_or_else(|| text.to_string())
+}
+
+/// The reference's `KEEPTS`: the one comment that keeps TypeScript's own emit out of the way
+/// (`process_kit_import.js`, `checkHasKeepTs`).
+const KEEP_TS: &str = "// @keepTs";
+
+/// Whether the reference produces this file with TypeScript's own JavaScript emit.
+///
+/// `getShouldEmitJs` (`lib/fast_build/ets_ui/rollup-plugin-ets-typescript.js`) answers
+/// `project.shouldEmitJs || (hasTsNoCheckOrTsIgnoreFlag(file) && !checkHasKeepTs(file))`, and the
+/// answer picks which half of the reference writes the file `es2abc` compiles:
+///
+/// - **false** — the transformed tree is printed back *as TypeScript* (`printSourceFile`), which
+///   is the shape this pipeline reproduces everywhere: `probe-ts-nocheck-plain` keeps
+///   `const enum E { A = 7 }` in `pages/helper.ts`, so `es2abc` records the enum (`#%#E` in the
+///   disassembly) and the packed abc is 9368 bytes;
+/// - **true** — TypeScript emits **JavaScript** for it (`program.emit`), which erases the
+///   `const enum` declaration outright and names the file `.js`: `probe-tsnocheck-ts` carries no
+///   `#%#E`, its source record reads `…/helper.js`, and its abc is 9120 bytes.
+///
+/// Those two flags are the whole gate, and neither of them reaches the type-export/const-enum
+/// transformer, which runs in **both** branches (`processUISyntax` calls
+/// `getTypeExportImportAndConstEnumTransformer` on every `.ts` file under `processTs`): `@keepTs`
+/// only cancels `@ts-nocheck`/`@ts-ignore` — `probe-keepTs` and `probe-ts-nocheck-plain` are
+/// byte-identical — and an import is marked `import type` either way.
+///
+/// hvolt prints TypeScript for `es2abc` on both branches, so what this answer changes here is the
+/// `const enum` half of the JavaScript emit
+/// ([`crate::build::lower::enum_init::drop_const_enums`]). The `.js` name of the staged file is
+/// decided in `ets_assemble` and is not reproduced.
+pub(crate) fn emits_js(source: &str) -> bool {
+    let tokens = tokenize(source);
+    // ① `checkHasKeepTs`: `getTrailingCommentRanges(text, 0)` stops at the first line break, so
+    // only a comment on the file's first line is the one it reports, and that comment has to be
+    // this text exactly — `// @keepTs`, never a `contains`.
+    if let Some(first) = tokens.iter().find(|token| token.kind == Kind::Comment) {
+        let on_first_line = source[..first.start]
+            .chars()
+            .all(|ch| ch.is_whitespace() && !matches!(ch, '\n' | '\r'));
+        if on_first_line && first.text.trim() == KEEP_TS {
+            return false;
+        }
+    }
+    // ② `@ts-nocheck`: `processCommentPragmas` reads the file's *leading* comments only
+    // (`getLeadingCommentRanges(text, 0)`), and the last `@ts-nocheck`/`@ts-check` among them
+    // decides `checkJsDirective.enabled`.
+    let mut disabled = false;
+    for token in tokens
+        .iter()
+        .take_while(|token| token.kind == Kind::Comment)
+    {
+        match single_line_pragma(token.text) {
+            Some(name) if name == "ts-nocheck" => disabled = true,
+            Some(name) if name == "ts-check" => disabled = false,
+            _ => {}
+        }
+    }
+    if disabled {
+        return true;
+    }
+    // ③ `@ts-ignore`: a comment directive, which the scanner records wherever it sits in the
+    // file.
+    tokens
+        .iter()
+        .any(|token| token.kind == Kind::Comment && is_ignore_directive(token.text))
+}
+
+/// The pragma a single-line comment declares (`// @ts-nocheck`), lowercased.
+///
+/// TypeScript's `singleLinePragmaRegEx` is `^//\/?\s*@(\S+)\s*(.*)\s*$` under the `/i` flag, and
+/// `commentPragmas` then looks the name up in a fixed table; `ts-nocheck` and `ts-check` are the
+/// only entries this gate reads.
+fn single_line_pragma(comment: &str) -> Option<String> {
+    let rest = comment.strip_prefix("//")?;
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let name: String = rest
+        .trim_start()
+        .strip_prefix('@')?
+        .chars()
+        .take_while(|ch| !ch.is_whitespace())
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_lowercase())
+    }
+}
+
+/// Whether a comment is the `@ts-ignore` comment directive (`commentDirective.type === Ignore`).
+///
+/// The scanner records one for the start of a `//` comment and for the **last line** of a
+/// `/* … */` (`commentDirectiveRegExSingleLine` / `commentDirectiveRegExMultiLine`), so the block
+/// form is read from its last line alone. The name is matched case-sensitively and as a prefix,
+/// which is what those regexes do. `@ts-expect-error` is the other directive type and is not part
+/// of the gate.
+fn is_ignore_directive(comment: &str) -> bool {
+    let rest = if let Some(rest) = comment.strip_prefix("//") {
+        rest.strip_prefix('/').unwrap_or(rest)
+    } else {
+        comment
+            .rsplit(&['\n', '\r'][..])
+            .next()
+            .unwrap_or(comment)
+            .trim_start()
+            .trim_start_matches(&['/', '*'][..])
+    };
+    rest.trim_start()
+        .strip_prefix('@')
+        .is_some_and(|name| name.starts_with("ts-ignore"))
 }
 
 /// Whether a request is addressed by the loader's system-module form.
@@ -816,7 +486,39 @@ pub(crate) fn rewrite_imports(
     request: &dyn Fn(&str) -> Option<String>,
     declares_type: &dyn Fn(&str, &str) -> bool,
 ) -> Option<String> {
-    rewrite(text, source, request, declares_type, Scope::All)
+    Some(crate::build::ets_assemble::apply_replacements(
+        text,
+        &rewrite_imports_edits(text, source, request, declares_type)?,
+    ))
+}
+
+/// [`rewrite_imports`]'s edits, in `text` coordinates, in the form the staging needs to carry
+/// the rewrite into the AIM it hands the writer (D11-6b): `(start, end, replacement)`.
+pub(crate) fn rewrite_imports_edits(
+    text: &str,
+    source: Option<&str>,
+    request: &dyn Fn(&str) -> Option<String>,
+    declares_type: &dyn Fn(&str, &str) -> bool,
+) -> Option<TextEdits> {
+    rewrite_edits(text, source, request, declares_type, Scope::All)
+}
+
+/// [`rewrite_imports_edits`] together with the **plans** each clause became.
+///
+/// The plans are what `D11-6c-1` hands the AIM pass: the statement(s) the text wrote in place of
+/// a clause, as fields rather than bytes, so the writer can read the rewrite without a second
+/// lowering of the staged text. From D11-6c-2 the two halves are separate entry points
+/// ([`import_plans`] decides, `rewrite_edits` spells) and both read the same
+/// [`import_decisions`], so they cannot disagree.
+pub(crate) fn rewrite_imports_plans(
+    text: &str,
+    source: Option<&str>,
+    request: &dyn Fn(&str) -> Option<String>,
+    declares_type: &dyn Fn(&str, &str) -> bool,
+) -> Option<(TextEdits, Vec<ImportPlan>)> {
+    let edits = rewrite_edits(text, source, request, declares_type, Scope::All)?;
+    let plans = import_plans(text, source, request, declares_type)?;
+    Some((edits, plans))
 }
 
 fn rewrite(
@@ -826,88 +528,108 @@ fn rewrite(
     declares_type: &dyn Fn(&str, &str) -> bool,
     scope: Scope,
 ) -> Option<String> {
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    let mut used = used_names(&ret.program);
-    let statements = import_statements_in(text, &ret.program);
-    // The lowering erases some decorators (`@InsightIntentLink` goes with the struct), and the
-    // reference's usage analysis runs on the source, so a name the source reads keeps its
-    // import even when the lowered text no longer mentions it (`fixtures/user-intent`).
-    if let Some(source) = source {
-        rescue_from_source(source, &statements, &mut used);
-    }
-    // The module-url resolution is a property of the request, not of the statement: a file
-    // that runs `proxy_core` somewhere addresses every `proxy_core` statement by the same url,
-    // including the type-only half (`components/Common/Common.ts` carries
-    // `import type { Provider } from "@normalized:N&&&proxy_core/Index&1.0.0"` next to the
-    // value import that made the request resolvable).
-    let mut resolved: HashSet<String> = HashSet::new();
-    for statement in &statements {
-        if classify(statement, &used, declares_type).keeps_value {
-            resolved.insert(statement.request.clone());
-        }
-    }
+    let edits = rewrite_edits(text, source, request, declares_type, scope)?;
+    Some(crate::build::ets_assemble::apply_replacements(text, &edits))
+}
+
+fn rewrite_edits(
+    text: &str,
+    source: Option<&str>,
+    request: &dyn Fn(&str) -> Option<String>,
+    declares_type: &dyn Fn(&str, &str) -> bool,
+    scope: Scope,
+) -> Option<TextEdits> {
+    let tree = typed_tree(text)?;
+    let statements = import_statements_in(text, &tree);
+    let decisions = import_decisions(source, request, declares_type, scope, &tree, &statements)?;
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     // A re-export written above the file's first class keeps that position: the reference
     // emits declarations in source order, while the component lowering defers `export { … }`
     // statements to the end of the file (it defers names it cannot resolve yet). The early
     // exports are expanded there and re-inserted before the first class in source order.
-    let early = source.map(early_kit_export_keys).unwrap_or_default();
     let mut early_blocks: Vec<(usize, String)> = Vec::new();
-    for statement in &statements {
-        // A re-export from a Kit names the Kit, not a module the runtime has: the reference
-        // expands it into one statement per underlying module before the file is printed
-        // (`process_kit_import.js`: `ExportSpecifierKitInfo` / `ExportStarKitInfo`).
-        if statement.is_export && statement.request.starts_with("@kit.") {
-            if let Some(replacement) = render_kit_export(text, statement) {
-                if let Some(position) = early.iter().position(|key| key.matches(statement)) {
-                    if !replacement.is_empty() {
-                        early_blocks.push((position, replacement));
-                    }
-                    let mut end = statement.end;
-                    if text[end..].starts_with("\r\n") {
-                        end += 2;
-                    } else if text[end..].starts_with('\n') {
-                        end += 1;
-                    }
-                    edits.push((statement.start, end, String::new()));
-                    continue;
+    for decision in &decisions {
+        let statement = &statements[decision.statement];
+        let indent = line_indent(text, statement.start);
+        let quote = quote_of(&text[statement.start..statement.end], &statement.request);
+        // The text half spells what the decision half decided: it reads the plan, it never
+        // re-derives a decision (`import_decisions`). That is what keeps the two from drifting.
+        let replacement = match &decision.render {
+            DecisionRender::Keep { moved } => {
+                if *moved {
+                    replace_request(text, statement, &decision.plan.entries[0].source)
+                } else {
+                    text[statement.start..statement.end].to_string()
                 }
-                let mut end = statement.end;
-                if replacement.is_empty() {
-                    if text[end..].starts_with("\r\n") {
-                        end += 2;
-                    } else if text[end..].starts_with('\n') {
-                        end += 1;
-                    }
-                }
-                edits.push((statement.start, end, replacement));
-                continue;
+            }
+            DecisionRender::Erased => String::new(),
+            DecisionRender::Lines => decision
+                .plan
+                .entries
+                .iter()
+                .map(|entry| {
+                    let keyword = match entry.keyword {
+                        PlannedKeyword::Import => "import",
+                        PlannedKeyword::Export => "export",
+                    };
+                    render_one(
+                        indent,
+                        keyword,
+                        entry.type_only,
+                        entry.default.as_deref(),
+                        &entry.named,
+                        entry.namespace.as_deref(),
+                        entry.star,
+                        quote,
+                        &entry.source,
+                        &statement.explicit_alias,
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            DecisionRender::KitExport { type_only, clauses } => {
+                let keyword = if *type_only {
+                    "export type "
+                } else {
+                    "export "
+                };
+                clauses
+                    .iter()
+                    .map(|(request, specifiers)| match specifiers {
+                        None => format!("{indent}{keyword}* from \"{request}\";"),
+                        Some(specifiers) => format!(
+                            "{indent}{keyword}{{ {} }} from \"{request}\";",
+                            specifiers.join(", ")
+                        ),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        };
+        if let Some(position) = decision.early {
+            if !replacement.is_empty() {
+                early_blocks.push((position, replacement.clone()));
             }
         }
-        if matches!(scope, Scope::System) && !is_system_request(&statement.request) {
-            continue;
-        }
-        let rewrite = resolved.contains(&statement.request);
-        let replacement = render_import(text, statement, &used, request, declares_type, rewrite);
         let mut end = statement.end;
         // An erased statement takes its line with it, so a file whose imports were all unused
         // does not accumulate blank lines.
-        if replacement.is_empty() {
+        if replacement.is_empty() || decision.early.is_some() {
             if text[end..].starts_with("\r\n") {
                 end += 2;
             } else if text[end..].starts_with('\n') {
                 end += 1;
             }
+            if decision.early.is_some() {
+                edits.push((statement.start, end, String::new()));
+                continue;
+            }
         }
         edits.push((statement.start, end, replacement));
     }
-    edits.extend(type_only_local_exports(&ret.program, &statements));
+    edits.extend(type_only_local_exports(&tree, &statements));
     if !early_blocks.is_empty() {
-        if let Some(anchor) = first_class_start(&ret.program) {
+        if let Some(anchor) = crate::syntax::query::assembly::first_class_start(&tree) {
             early_blocks.sort_by_key(|(position, _)| *position);
             let block = early_blocks
                 .iter()
@@ -917,7 +639,141 @@ fn rewrite(
             edits.push((anchor, anchor, format!("{block}\n")));
         }
     }
-    Some(crate::build::ets_assemble::apply_replacements(text, &edits))
+    Some(edits)
+}
+
+/// One clause's rewrite, decided: the plan the AIM pass applies and the shape the text half
+/// spells. D11-6c-2 splits this out of `render_import` (the D11-6c-1 note): the decision no
+/// longer lives in the rendering function, so a build whose staging retires the text renderer
+/// still gets the same [`ImportPlan`]s.
+struct ImportDecision {
+    /// The statement this decision answers, by index into `import_statements_in`'s list.
+    statement: usize,
+    plan: ImportPlan,
+    render: DecisionRender,
+    /// A `@kit.*` re-export the reference writes above the first class: its position among the
+    /// early re-exports. The clause text is spelled by the renderer and goes there.
+    early: Option<usize>,
+}
+
+/// How the text half spells a decision. It carries no decision of its own: everything here was
+/// decided while the plan was built.
+enum DecisionRender {
+    /// The clause keeps the source's own spelling; only the request may move.
+    Keep { moved: bool },
+    /// Nothing survives, and the statement's line goes with it.
+    Erased,
+    /// One line per planned entry, in plan order.
+    Lines,
+    /// `@kit.*` re-exports: one clause per target module. `None` specifiers are a `*` clause.
+    KitExport {
+        type_only: bool,
+        clauses: Vec<(String, Option<Vec<String>>)>,
+    },
+}
+
+/// The import plans one file's clauses become, decided without rendering any text.
+///
+/// This is the entry point a staging without the text half calls (D11-6c-2, the D11-6c-1 note):
+/// the parse and the usage reading are the ones `rewrite_edits` makes, and both read
+/// [`import_decisions`], so the plans cannot drift from the text.
+pub(crate) fn import_plans(
+    text: &str,
+    source: Option<&str>,
+    request: &dyn Fn(&str) -> Option<String>,
+    declares_type: &dyn Fn(&str, &str) -> bool,
+) -> Option<Vec<ImportPlan>> {
+    let tree = typed_tree(text)?;
+    let statements = import_statements_in(text, &tree);
+    import_decisions(
+        source,
+        request,
+        declares_type,
+        Scope::All,
+        &tree,
+        &statements,
+    )
+    .map(|decisions| {
+        decisions
+            .into_iter()
+            .map(|decision| decision.plan)
+            .collect()
+    })
+}
+
+/// The decisions one file's import clauses become, in statement order.
+///
+/// The plans the AIM pass applies (`D11-6c-1`) and the text the renderer spells come from here:
+/// the AIM's statement list came from the same tree, so a plan is consumed in the same order and
+/// matches the clause it replaces on the fields a rewrite preserves, never on a text offset.
+fn import_decisions(
+    source: Option<&str>,
+    request: &dyn Fn(&str) -> Option<String>,
+    declares_type: &dyn Fn(&str, &str) -> bool,
+    scope: Scope,
+    tree: &SyntaxTree,
+    statements: &[ImportStatement],
+) -> Option<Vec<ImportDecision>> {
+    let mut used = used_names_of(tree);
+    let direct = source.map(direct_component_imports).unwrap_or_default();
+    // The lowering erases some decorators (`@InsightIntentLink` goes with the struct), and the
+    // reference's usage analysis runs on the source, so a name the source reads keeps its
+    // import even when the lowered text no longer mentions it (`fixtures/user-intent`).
+    if let Some(source) = source {
+        rescue_from_source(source, statements, &mut used);
+    }
+    // The module-url resolution is a property of the request, not of the statement: a file
+    // that runs `proxy_core` somewhere addresses every `proxy_core` statement by the same url,
+    // including the type-only half (`components/Common/Common.ts` carries
+    // `import type { Provider } from "@normalized:N&&&proxy_core/Index&1.0.0"` next to the
+    // value import that made the request resolvable).
+    let mut resolved: HashSet<String> = HashSet::new();
+    for statement in statements {
+        if classify(statement, &used, declares_type).keeps_value {
+            resolved.insert(statement.request.clone());
+        }
+    }
+    let early = source.map(early_kit_export_keys).unwrap_or_default();
+    let mut decisions: Vec<ImportDecision> = Vec::new();
+    for (index, statement) in statements.iter().enumerate() {
+        // A re-export from a Kit names the Kit, not a module the runtime has: the reference
+        // expands it into one statement per underlying module before the file is printed
+        // (`process_kit_import.js`: `ExportSpecifierKitInfo` / `ExportStarKitInfo`).
+        if statement.is_export && statement.request.starts_with("@kit.") {
+            if let Some((mut plan, clauses)) = plan_kit_export(statement) {
+                let early_position = early.iter().position(|key| key.matches(statement));
+                if early_position.is_some() {
+                    // The clause goes back where the source wrote it, so its nodes do too.
+                    for entry in &mut plan.entries {
+                        entry.early = true;
+                    }
+                }
+                decisions.push(ImportDecision {
+                    statement: index,
+                    plan,
+                    render: DecisionRender::KitExport {
+                        type_only: statement.type_only,
+                        clauses,
+                    },
+                    early: early_position,
+                });
+                continue;
+            }
+        }
+        if matches!(scope, Scope::System) && !is_system_request(&statement.request) {
+            continue;
+        }
+        let rewrite = resolved.contains(&statement.request);
+        let (plan, render) =
+            plan_import(statement, &used, request, declares_type, rewrite, &direct);
+        decisions.push(ImportDecision {
+            statement: index,
+            plan,
+            render,
+            early: None,
+        });
+    }
+    Some(decisions)
 }
 
 /// Re-root the relative requests a module entry leaves as written, for the flat layout.
@@ -933,6 +789,7 @@ fn rewrite(
 ///
 /// A request that already names the source root is left alone, so the pass is idempotent on a
 /// source tree laid out the way the reference expects.
+#[cfg(test)]
 pub(crate) fn reroot_entry_requests(text: &str) -> Option<String> {
     let specifiers = module_specifiers(text)?;
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
@@ -955,10 +812,34 @@ pub(crate) fn reroot_entry_requests(text: &str) -> Option<String> {
         );
         edits.push((specifier.start, specifier.end, rooted));
     }
-    if edits.is_empty() {
-        return Some(text.to_string());
-    }
     Some(crate::build::ets_assemble::apply_replacements(text, &edits))
+}
+
+/// [`reroot_entry_requests`]'s edits, in `text` coordinates (D11-6b's staging carries them
+/// into the AIM).
+pub(crate) fn reroot_entry_requests_edits(text: &str) -> Option<TextEdits> {
+    let specifiers = module_specifiers(text)?;
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for specifier in specifiers {
+        let Some(rest) = specifier.request.strip_prefix("./") else {
+            continue;
+        };
+        if rest == crate::build::compile::abc_compile::MODULE_SOURCE_ROOT
+            || rest.starts_with(&format!(
+                "{}/",
+                crate::build::compile::abc_compile::MODULE_SOURCE_ROOT
+            ))
+        {
+            continue;
+        }
+        let quote = &text[specifier.start..specifier.start + 1];
+        let rooted = format!(
+            "{quote}./{}/{rest}{quote}",
+            crate::build::compile::abc_compile::MODULE_SOURCE_ROOT
+        );
+        edits.push((specifier.start, specifier.end, rooted));
+    }
+    Some(edits)
 }
 
 /// A Kit re-export read from the source, before the lowering moved it.
@@ -967,6 +848,7 @@ pub(crate) fn reroot_entry_requests(text: &str) -> Option<String> {
 /// source wrote above the first class has to be recognised on the source and put back. The key
 /// is the statement's shape — request, clause, and the bindings in order — because the lowered
 /// text no longer carries the source position.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct KitExportKey {
     request: String,
     star: bool,
@@ -985,91 +867,31 @@ impl KitExportKey {
     }
 }
 
-/// The Kit re-exports the source writes above its first class, in source order.
+/// [`early_kit_export_keys`] through the tree alone: production has no mask fallback. A
+/// source the grammar refuses yields no keys — nothing is invented for a text it cannot read.
+#[cfg(feature = "syntax")]
 fn early_kit_export_keys(source: &str) -> Vec<KitExportKey> {
-    let prepared = prepared_source(source);
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, &prepared, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return Vec::new();
-    }
-    let mut keys = Vec::new();
-    let mut has_class = false;
-    for statement in &ret.program.body {
-        if matches!(statement, Statement::ClassDeclaration(_)) {
-            has_class = true;
-            break;
-        }
-        match statement {
-            // `export class X` is a class statement with a wrapper; it ends the "before the
-            // first class" range as much as a bare `class` does.
-            Statement::ExportNamedDeclaration(export) if export.declaration.is_some() => {
-                has_class = true;
-                break;
-            }
-            Statement::ExportNamedDeclaration(export) => {
-                let Some(source) = &export.source else {
-                    continue;
-                };
-                if !source.value.starts_with("@kit.") {
-                    continue;
-                }
-                keys.push(KitExportKey {
-                    request: source.value.to_string(),
-                    star: false,
-                    type_only: export.export_kind.is_type(),
-                    bindings: export
-                        .specifiers
-                        .iter()
-                        .map(|specifier| {
-                            (
-                                specifier.local.name().to_string(),
-                                specifier.exported.name().to_string(),
-                            )
-                        })
-                        .collect(),
-                    namespace: None,
-                });
-            }
-            Statement::ExportAllDeclaration(export) => {
-                if !export.source.value.starts_with("@kit.") {
-                    continue;
-                }
-                keys.push(KitExportKey {
-                    request: export.source.value.to_string(),
-                    star: true,
-                    type_only: export.export_kind.is_type(),
-                    bindings: Vec::new(),
-                    namespace: export.exported.as_ref().map(|name| name.name().to_string()),
-                });
-            }
-            _ => {}
-        }
-    }
-    // A file with no class has no deferral to compensate for: the exports are already in
-    // source order, and moving them would reorder the file.
-    if !has_class {
-        return Vec::new();
-    }
-    keys
+    early_kit_export_keys_typed(source).unwrap_or_default()
 }
 
-/// Where the first top-level class starts, the anchor a source-order re-export is put back at.
-fn first_class_start(program: &Program<'_>) -> Option<usize> {
-    for statement in &program.body {
-        match statement {
-            Statement::ClassDeclaration(class) => return Some(class.span.start as usize),
-            Statement::ExportNamedDeclaration(export) => {
-                if let Some(oxc_ast::ast::Declaration::ClassDeclaration(class)) =
-                    &export.declaration
-                {
-                    return Some(class.span.start as usize);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+/// The typed arm of [`early_kit_export_keys`] — the `KitExportKey` sequence read off the typed
+/// facade (`names::early_kit_export_keys`, `syntax/query/names.rs:431`), with no masking and no
+/// preparation.
+#[cfg(feature = "syntax")]
+fn early_kit_export_keys_typed(source: &str) -> Option<Vec<KitExportKey>> {
+    let tree = typed_tree(source)?;
+    Some(
+        crate::syntax::query::names::early_kit_export_keys(&tree)
+            .into_iter()
+            .map(|key| KitExportKey {
+                request: key.request,
+                star: key.star,
+                type_only: key.type_only,
+                bindings: key.bindings,
+                namespace: key.namespace,
+            })
+            .collect(),
+    )
 }
 
 /// One `export … from '@kit.X'` statement as the module statements it stands for.
@@ -1083,33 +905,59 @@ fn first_class_start(program: &Program<'_>) -> Option<usize> {
 /// `None` when the Kit has no config: the reference reports
 /// `ETS2BUNDLE_EXTERNAL_KIT_CONFIG_FILE_NOT_FOUND` and leaves the statement as written. A
 /// namespace clause takes the namespace error and is dropped
-/// (`ETS2BUNDLE_EXTERNAL_KIT_NAMESPACE_IMPORT_EXPORT_NOT_SUPPORTED`), matching the empty
-/// replacement this returns for it.
-fn render_kit_export(text: &str, statement: &ImportStatement) -> Option<String> {
-    let indent = line_indent(text, statement.start);
+/// (`ETS2BUNDLE_EXTERNAL_KIT_NAMESPACE_IMPORT_EXPORT_NOT_SUPPORTED`), matching the empty plan
+/// it decides for it.
+/// One `@kit.*` re-export clause: the target module, and the specifiers it writes (`None` is a
+/// `*` clause).
+type KitExportClauses = Vec<(String, Option<Vec<String>>)>;
+
+fn plan_kit_export(statement: &ImportStatement) -> Option<(ImportPlan, KitExportClauses)> {
     let kit = statement.request.as_str();
-    let keyword = if statement.type_only {
-        "export type "
+    let export_keyword = if statement.is_export {
+        PlannedKeyword::Export
     } else {
-        "export "
+        PlannedKeyword::Import
+    };
+    let plan = |entries: Vec<PlannedStatement>| ImportPlan {
+        is_export: true,
+        request: statement.request.clone(),
+        type_only: statement.type_only,
+        default: None,
+        named: statement.bindings.clone(),
+        namespace: statement.namespace_export.clone(),
+        star: statement.star,
+        entries,
     };
     if statement.namespace_export.is_some() {
         // `export * as ArkTS from '@kit.ArkUI'`: the reference reports the error and emits
         // nothing for the statement.
-        return Some(String::new());
+        return Some((plan(Vec::new()), Vec::new()));
     }
     if statement.star {
         let sources = crate::build::stage::process_import::kit_sources(kit)?;
         if sources.is_empty() {
             return None;
         }
-        return Some(
+        let entries = sources
+            .iter()
+            .map(|request| PlannedStatement {
+                keyword: export_keyword,
+                type_only: statement.type_only,
+                default: None,
+                named: Vec::new(),
+                namespace: None,
+                star: true,
+                source: request.clone(),
+                early: false,
+            })
+            .collect();
+        return Some((
+            plan(entries),
             sources
                 .iter()
-                .map(|request| format!("{indent}{keyword}* from \"{request}\";"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+                .map(|request| (request.clone(), None))
+                .collect(),
+        ));
     }
     let table = crate::build::stage::process_import::kit_table(kit)?;
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
@@ -1138,20 +986,237 @@ fn render_kit_export(text: &str, statement: &ImportStatement) -> Option<String> 
         }
     }
     if groups.is_empty() {
-        return Some(String::new());
+        return Some((plan(Vec::new()), Vec::new()));
     }
-    Some(
-        groups
+    // The specifiers the groups carry name the module's own export (`bindings`) under the name
+    // the source re-exported (`exported`), which is the AIM pair `(local, exported)` read the
+    // other way round: `export { imported as exported }` binds `local = imported`.
+    let mut entries: Vec<PlannedStatement> = Vec::new();
+    for (request, _) in &groups {
+        let named = statement
+            .bindings
             .iter()
-            .map(|(request, specifiers)| {
-                format!(
-                    "{indent}{keyword}{{ {} }} from \"{request}\";",
-                    specifiers.join(", ")
-                )
+            .filter_map(|(imported, exported)| {
+                let (module_request, bindings) = table.get(imported)?;
+                (module_request == request).then(|| (bindings.clone(), exported.clone()))
             })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+            .collect();
+        entries.push(PlannedStatement {
+            keyword: export_keyword,
+            type_only: statement.type_only,
+            default: None,
+            named,
+            namespace: None,
+            star: false,
+            source: request.clone(),
+            early: false,
+        });
+    }
+    Some((
+        plan(entries),
+        groups
+            .into_iter()
+            .map(|(request, specifiers)| (request, Some(specifiers)))
+            .collect(),
+    ))
+}
+
+thread_local! {
+    /// `compilerOptions.ets.extend.components` of the SDK's `externalconfig.json`: every
+    /// external component and the attribute class it is typed with.
+    ///
+    /// The reference reads this file itself, at loader start: `ets_checker.js` resolves each
+    /// entry of `process.env.externalApiPaths` to `<entry>/build-tools/ets-loader/components`,
+    /// `ts.readConfigFile`s that directory's `externalconfig.json`, and `concatenateEtsOptions`
+    /// folds its `ets.components` / `ets.extend.components` into the *loader's own* compiler
+    /// options — the ones its `tsconfig.json` fills with the 146 built-in components. The
+    /// transform then walks `compilerOptions.ets.extend.components`
+    /// (`node_modules/typescript/lib/typescript.js`:
+    /// `compilerOptions.ets?.extend.components.forEach(({ name, type, instance }) => …)`), so
+    /// `type` is where `HdsNavigationAttribute` comes from — no place in the loader ever
+    /// builds `<name> + "Attribute"`.
+    ///
+    /// Which field decides it was measured, not inferred. A probe importing `HdsTabs` — in
+    /// `ets.components` and in `ets.extend.components` (`type: "HdsTabsAttribute"`) but *not*
+    /// in `extWhiteList`, which is `["HdsNavigation", "HdsNavDestination"]` — is emitted as
+    /// `import { HdsTabs, HdsTabsAttribute } from "@hms:hds.hdsBaseComponent"`. So the field is
+    /// `ets.extend.components`, not `extWhiteList`: the latter carries no type names at all.
+    static EXTEND_COMPONENT_ATTRIBUTES: std::cell::RefCell<Option<Vec<(String, String)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The attribute class the SDK types an external component with, when it declares one.
+fn extend_component_attribute(name: &str) -> Option<String> {
+    EXTEND_COMPONENT_ATTRIBUTES.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(load_extend_component_attributes());
+        }
+        slot.as_ref()
+            .and_then(|rows| rows.iter().find(|(component, _)| component == name))
+            .map(|(_, attribute)| attribute.clone())
+    })
+}
+
+/// Every external `externalconfig.json` the installed SDK ships.
+///
+/// Three roots, not two, for the reason `ets_assemble::publish_component_attributes` records:
+/// hvigor pushes `sdkInfo.getHmsArkDir()` into `process.env.externalApiPaths` for every build,
+/// so on a DevEco SDK the external components — and this table — come from `hms`. An SDK with
+/// no `hms/ets/build-tools` (the one hvolt installs) resolves nothing, the table stays empty
+/// and no name is ever appended, which is the reference's own behaviour there.
+fn load_extend_component_attributes() -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let Some(sdk) = crate::sdk::manage::sdk_root() else {
+        return rows;
+    };
+    let Ok(entries) = std::fs::read_dir(&sdk) else {
+        return rows;
+    };
+    for entry in entries.flatten() {
+        let root = entry.path();
+        for base in [
+            root.join("ets"),
+            root.join("openharmony/ets"),
+            root.join("hms/ets"),
+        ] {
+            let config = base.join("build-tools/ets-loader/components/externalconfig.json");
+            let Ok(text) = std::fs::read_to_string(&config) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let Some(list) = value
+                .pointer("/compilerOptions/ets/extend/components")
+                .and_then(|list| list.as_array())
+            else {
+                continue;
+            };
+            for declared in list {
+                let Some(name) = declared.get("name").and_then(|value| value.as_str()) else {
+                    continue;
+                };
+                let Some(attribute) = declared.get("type").and_then(|value| value.as_str()) else {
+                    continue;
+                };
+                if !rows.iter().any(|(seen, _)| seen == name) {
+                    rows.push((name.to_string(), attribute.to_string()));
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// The components the *source* imports straight from a system module, before the lowering.
+///
+/// This is what tells the two measured cases apart. `hds-nav-direct` writes
+/// `import { HdsNavigation, HdsNavDestination } from '@hms.hds.hdsBaseComponent'` and the
+/// reference emits four names; `hds-nav-probe` writes `from '@kit.UIDesignKit'` and the
+/// reference emits two single-name statements with no attribute class. The lowered text is
+/// the same shape on both sides — one statement per symbol against the same module — so the
+/// import list it carries cannot decide it, and the source is the only place the difference
+/// still exists.
+fn direct_component_imports(source: &str) -> Vec<String> {
+    // Read on the token stream, not on the tree: the argument is the file the project wrote,
+    // and an `.ets` page is not TypeScript — `struct`, an attribute chain outside a call and a
+    // child block after `Column()` all fail the parser (`ret.errors` is non-empty for every
+    // page), so an AST reading would answer "no imports" for exactly the files that matter.
+    // The token reading is the one `value_requests` / `module_requests` already use for that
+    // reason.
+    use crate::build::lex::Kind;
+    let tokens: Vec<_> = crate::build::lex::tokenize(source)
+        .into_iter()
+        .filter(|token| token.kind != Kind::Comment)
+        .collect();
+    let mut names: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if tokens[index].kind != Kind::Ident || tokens[index].text != "import" {
+            index += 1;
+            continue;
+        }
+        index += 1;
+        // `import type { … }`: the keyword is not a binding.
+        let mut type_only = false;
+        if tokens
+            .get(index)
+            .is_some_and(|token| token.kind == Kind::Ident && token.text == "type")
+        {
+            type_only = true;
+            index += 1;
+        }
+        let mut clause: Vec<String> = Vec::new();
+        // `import X from '…'`
+        if tokens
+            .get(index)
+            .is_some_and(|token| token.kind == Kind::Ident && token.text != "from")
+        {
+            clause.push(tokens[index].text.to_string());
+            index += 1;
+            if tokens.get(index).is_some_and(|token| token.is_punct(',')) {
+                index += 1;
+            }
+        }
+        if tokens.get(index).is_some_and(|token| token.is_punct('*')) {
+            // `import * as X from '…'`
+            if tokens
+                .get(index + 2)
+                .is_some_and(|token| token.kind == Kind::Ident)
+            {
+                clause.push(tokens[index + 2].text.to_string());
+            }
+            index += 3;
+        } else if tokens.get(index).is_some_and(|token| token.is_punct('{')) {
+            index += 1;
+            // `{ A as B }` names `A`: the local half is not the module's export.
+            let mut alias = false;
+            while index < tokens.len() && !tokens[index].is_punct('}') {
+                if tokens[index].kind == Kind::Ident {
+                    if tokens[index].text == "as" {
+                        alias = true;
+                    } else if !alias
+                        && !clause
+                            .iter()
+                            .any(|seen| seen.as_str() == tokens[index].text)
+                    {
+                        clause.push(tokens[index].text.to_string());
+                    }
+                } else if tokens[index].is_punct(',') {
+                    alias = false;
+                }
+                index += 1;
+            }
+            index += 1;
+        }
+        if !tokens
+            .get(index)
+            .is_some_and(|token| token.kind == Kind::Ident && token.text == "from")
+        {
+            continue;
+        }
+        let Some(literal) = tokens
+            .get(index + 1)
+            .filter(|token| token.kind == Kind::Str)
+        else {
+            continue;
+        };
+        // The token carries its quotes; drop them by position, so `from ''` (which has no
+        // content at all, `fixtures/import-forms`) is just the empty request.
+        let request = literal.text[1..literal.text.len().saturating_sub(1)].to_string();
+        // A kit statement names an aggregate, not the declaration module, and a type import
+        // names no value: neither gets an attribute class.
+        if type_only || !is_system_request(&request) {
+            continue;
+        }
+        for name in clause {
+            if !names.iter().any(|seen| seen == &name) {
+                names.push(name);
+            }
+        }
+    }
+    names
 }
 
 /// One statement's bindings after the usage decision.
@@ -1258,16 +1323,33 @@ fn classify(
     }
 }
 
-/// The replacement for one statement: empty when it is erased, one statement per surviving
-/// binding group otherwise.
-fn render_import(
-    text: &str,
+/// Decide one clause: the plan the AIM pass applies, and how the text half spells it.
+///
+/// The decision is the whole of it: which bindings survive as values, which as types, which
+/// request the clause is addressed by, and whether the source's own spelling can be kept. The
+/// renderer only formats `plan.entries` (`rewrite_edits`).
+fn plan_import(
     statement: &ImportStatement,
     used: &UsedNames,
     request: &dyn Fn(&str) -> Option<String>,
     declares_type: &dyn Fn(&str, &str) -> bool,
     resolved: bool,
-) -> String {
+    direct: &[String],
+) -> (ImportPlan, DecisionRender) {
+    let plan = |entries: Vec<PlannedStatement>| ImportPlan {
+        is_export: statement.is_export,
+        request: statement.request.clone(),
+        type_only: statement.type_only,
+        default: statement.default_binding.clone(),
+        named: statement.bindings.clone(),
+        namespace: if statement.is_export {
+            statement.namespace_export.clone()
+        } else {
+            statement.namespace.clone()
+        },
+        star: statement.star,
+        entries,
+    };
     // The source's own `import type` / `export type` is a decision this pass reproduces, not
     // one it re-derives: the reference keeps the clause's flag on every line a kit statement
     // expands into (`process_kit_import.js`: `createImportClause(o.importClause.isTypeOnly, …)`).
@@ -1276,8 +1358,8 @@ fn render_import(
     // `fixtures/configuration-page` 的 `import { harmonyShare } from '@kit.ShareKit'`
     // 输出成 `import harmonyShare from "@hms:collaboration.harmonyShare"`。
     if !statement.is_export && !statement.type_only && statement.request.starts_with("@kit.") {
-        if let Some(replacement) = render_kit_default_import(text, statement, used) {
-            return replacement;
+        if let Some(entries) = plan_kit_default_import(statement, used) {
+            return (plan(entries), DecisionRender::Lines);
         }
     }
     let Classified {
@@ -1287,18 +1369,48 @@ fn render_import(
         default_type,
         keeps_value,
     } = classify(statement, used, declares_type);
-    let indent = line_indent(text, statement.start);
-    let quote = quote_of(&text[statement.start..statement.end], &statement.request);
-    let keyword = if statement.is_export {
-        "export"
+    // An external component's attribute class rides along with the import that names it:
+    // `import { HdsNavigation, HdsNavigationAttribute } from "@hms:hds.hdsBaseComponent"`.
+    // The class is a value the emitted file never reads, so the usage reading has already
+    // elided it; the reference keeps it because the transform put it there, and the file it
+    // comes from is the SDK's `ets.extend.components` table — see
+    // `EXTEND_COMPONENT_ATTRIBUTES`.
+    let mut values = values;
+    if !statement.is_export && is_system_request(&statement.request) {
+        let mut attributes: Vec<(String, String)> = Vec::new();
+        for (written, _) in &statement.bindings {
+            // Only a component this file imports *and* still reads: an elided binding leaves
+            // no statement behind, so it must not leave an attribute behind either.
+            if !direct.iter().any(|seen| seen == written)
+                || !values.iter().any(|(kept, _)| kept == written)
+            {
+                continue;
+            }
+            let Some(attribute) = extend_component_attribute(written) else {
+                continue;
+            };
+            if values.iter().any(|(kept, _)| kept == &attribute)
+                || attributes.iter().any(|(kept, _)| kept == &attribute)
+            {
+                continue;
+            }
+            attributes.push((attribute.clone(), attribute));
+        }
+        // Source order, and after the names the source wrote — which is the order the
+        // reference prints (`HdsNavigation, HdsNavDestination, HdsNavigationAttribute,
+        // HdsNavDestinationAttribute`).
+        values.extend(attributes);
+    }
+    let keyword_planned = if statement.is_export {
+        PlannedKeyword::Export
     } else {
-        "import"
+        PlannedKeyword::Import
     };
     if !keeps_value && default_type.is_none() && types.is_empty() {
         // Nothing survives: the module reads none of these bindings, and an `import type`
         // whose names are all unread is elided exactly like a value import
         // (`fixtures/kit-arkui-state`: the unread `PersistenceV2` leaves no statement).
-        return String::new();
+        return (plan(Vec::new()), DecisionRender::Erased);
     }
     // A system module is addressed with `@ohos:<name>` whether or not the statement runs:
     // the loader's system-api rewrite (`processSystemApi`) is not a usage decision, and the
@@ -1318,70 +1430,77 @@ fn render_import(
         && default_value.as_deref() == statement.default_binding.as_deref()
         && values.len() == statement.bindings.len()
         && values.iter().zip(&statement.bindings).all(|(a, b)| a == b);
-
     if unchanged {
-        return if request_text == statement.request {
-            text[statement.start..statement.end].to_string()
-        } else {
-            replace_request(text, statement, &request_text)
-        };
-    }
-    let mut lines: Vec<String> = Vec::new();
-    if has_value {
-        lines.push(render_one(
-            indent,
-            keyword,
-            false,
-            default_value.as_deref(),
-            &values,
-            if statement.star {
-                statement.namespace_export.as_deref()
+        let entries = vec![PlannedStatement {
+            keyword: keyword_planned,
+            type_only: statement.type_only,
+            default: statement.default_binding.clone(),
+            named: statement.bindings.clone(),
+            namespace: if statement.is_export {
+                statement.namespace_export.clone()
             } else {
-                statement.namespace.as_deref()
+                statement.namespace.clone()
             },
-            statement.star,
-            quote,
-            &request_text,
-            &statement.explicit_alias,
-        ));
+            star: statement.star,
+            source: request_text.clone(),
+            early: false,
+        }];
+        return (
+            plan(entries),
+            DecisionRender::Keep {
+                moved: request_text != statement.request,
+            },
+        );
+    }
+    let mut entries: Vec<PlannedStatement> = Vec::new();
+    if has_value {
+        entries.push(PlannedStatement {
+            keyword: keyword_planned,
+            type_only: false,
+            default: default_value.clone(),
+            named: values.clone(),
+            namespace: if statement.star {
+                statement.namespace_export.clone()
+            } else {
+                statement.namespace.clone()
+            },
+            star: statement.star,
+            source: request_text.clone(),
+            early: false,
+        });
     }
     if default_type.is_some() || !types.is_empty() {
-        lines.push(render_one(
-            indent,
-            keyword,
-            true,
-            default_type.as_deref(),
-            &types,
-            None,
-            false,
-            quote,
-            &request_text,
-            &statement.explicit_alias,
-        ));
+        entries.push(PlannedStatement {
+            keyword: keyword_planned,
+            type_only: true,
+            default: default_type.clone(),
+            named: types.clone(),
+            namespace: None,
+            star: false,
+            source: request_text.clone(),
+            early: false,
+        });
     }
-    lines.join("\n")
+    (plan(entries), DecisionRender::Lines)
 }
 
-/// A named import from an `@kit.*` aggregate, rendered as one default import per binding.
+/// A named import from an `@kit.*` aggregate, decided as one default import per binding.
 ///
 /// The kit file is a re-export layer (`import harmonyShare from
 /// '@hms.collaboration.harmonyShare'`), so the binding the runtime loads is that module's
 /// default export. Half-known lists are left alone: the kit table answers per name, and a
 /// statement mixing resolved and unresolved names keeps its written form.
-fn render_kit_default_import(
-    text: &str,
+fn plan_kit_default_import(
     statement: &ImportStatement,
     used: &UsedNames,
-) -> Option<String> {
+) -> Option<Vec<PlannedStatement>> {
     if statement.star || statement.namespace.is_some() || statement.bindings.is_empty() {
         return None;
     }
     if statement.default_binding.is_some() {
         return None;
     }
-    let indent = line_indent(text, statement.start);
-    let quote = quote_of(&text[statement.start..statement.end], &statement.request);
-    let mut lines = Vec::new();
+    let mut entries: Vec<PlannedStatement> = Vec::new();
     for (imported, local) in &statement.bindings {
         if !used.all.contains(local) {
             return None;
@@ -1389,11 +1508,20 @@ fn render_kit_default_import(
         let target =
             crate::build::stage::ets_checker::kit_member_module(&statement.request, imported)?;
         let request = normalize_system(&target);
-        lines.push(format!(
-            "{indent}import {local} from {quote}{request}{quote};"
-        ));
+        // The binding the runtime loads is the target module's default export, so the clause
+        // becomes `import <local> from '<target>'` on the tree as well.
+        entries.push(PlannedStatement {
+            keyword: PlannedKeyword::Import,
+            type_only: false,
+            default: Some(local.clone()),
+            named: Vec::new(),
+            namespace: None,
+            star: false,
+            source: request,
+            early: false,
+        });
     }
-    Some(lines.join("\n"))
+    Some(entries)
 }
 
 /// One emitted statement. `named` holds `(written, local-or-exported)` pairs; `explicit_alias`
@@ -1510,40 +1638,18 @@ fn replace_request(text: &str, statement: &ImportStatement, request: &str) -> St
 /// at all; no module source writes `ESObject` in a `.ts`. Discriminating exactly would need the
 /// extension threaded through `AssembleOptions`.
 pub(crate) fn es_object_to_any(text: &str) -> String {
-    use oxc_ast_visit::{walk, Visit};
-
-    struct Finder {
-        spans: Vec<(usize, usize)>,
-    }
-
-    impl<'a> Visit<'a> for Finder {
-        fn visit_ts_type_reference(&mut self, reference: &oxc_ast::ast::TSTypeReference<'a>) {
-            if let oxc_ast::ast::TSTypeName::IdentifierReference(name) = &reference.type_name {
-                if name.name == "ESObject" {
-                    self.spans
-                        .push((reference.span.start as usize, reference.span.end as usize));
-                }
-            }
-            walk::walk_ts_type_reference(self, reference);
-        }
-    }
-
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
+    let Some(tree) = typed_tree(text) else {
         return text.to_string();
-    }
-    let mut finder = Finder { spans: Vec::new() };
-    finder.visit_program(&ret.program);
-    if finder.spans.is_empty() {
+    };
+    let spans = crate::syntax::query::assembly::type_reference_spans(&tree, "ESObject");
+    if spans.is_empty() {
         return text.to_string();
     }
     // A nested reference inside an outer `ESObject<…>` shares its replacement: the outer span
     // starts first, and the applier drops the edit that starts inside an already rewritten one.
-    let edits: Vec<(usize, usize, String)> = finder
-        .spans
-        .iter()
-        .map(|(start, end)| (*start, *end, "any".to_string()))
+    let edits: Vec<(usize, usize, String)> = spans
+        .into_iter()
+        .map(|(start, end)| (start, end, "any".to_string()))
         .collect();
     crate::build::ets_assemble::apply_replacements(text, &edits)
 }
@@ -1639,33 +1745,15 @@ impl<'a> Reads<'a> {
     }
 }
 
-/// The names the source reads in a value position and anywhere at all, or `None` when it does
-/// not parse.
+/// The names the source reads, in the two readings [`UsedNames`] carries — parsed by the tree
+/// and read by `names::used_names` (`syntax/query/names.rs`), resolved by binding through
+/// `Symbols`.
 ///
-/// The text is prepared exactly the way the component pipeline prepares it before parsing a
-/// module (`struct` → `class`, the child blocks rewritten), and the reading is the same one
-/// the lowering applies to its own text — [`used_names`], whose `value` set skips type
-/// declarations and every type position while its `all` set keeps them.
+/// `None` when the grammar refuses the source: the caller answers with [`Reads::Textual`], the
+/// fallback a source the component pipeline cannot turn into TypeScript has always taken.
 fn source_reads(source: &str) -> Option<(HashSet<String>, HashSet<String>)> {
-    let prepared = prepared_source(source);
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, &prepared, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    let names = used_names(&ret.program);
+    let names = used_names_of(&typed_tree(source)?);
     Some((names.value, names.all))
-}
-
-/// The source in the shape the TypeScript parser accepts.
-fn prepared_source(source: &str) -> String {
-    let (masked, builders, _extends, _styles, locals) =
-        crate::build::ets_compile::mask_builder_decorators_with_locals(source);
-    crate::build::ets_compile::rewrite_builders_with_locals(
-        &crate::build::ets_compile::preprocess(&masked),
-        &builders,
-        &locals,
-    )
 }
 
 /// Whether `name` appears in `text` as an identifier outside an import or re-export statement.
@@ -1737,59 +1825,24 @@ pub(crate) struct BuilderSite {
 /// The site is an `ObjectProperty` whose value is a call to a component, so the decision reads
 /// the node rather than a `builder` token that a string or a comment could imitate.
 pub(crate) fn builder_sites(text: &str) -> Option<Vec<BuilderSite>> {
-    use oxc_ast_visit::{walk, Visit};
-    use oxc_span::GetSpan;
-
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-
-    struct Collector<'a> {
-        text: &'a str,
-        sites: Vec<BuilderSite>,
-    }
-
-    impl<'a> Visit<'a> for Collector<'a> {
-        fn visit_object_property(&mut self, property: &oxc_ast::ast::ObjectProperty<'a>) {
-            let is_builder = matches!(
-                &property.key,
-                oxc_ast::ast::PropertyKey::StaticIdentifier(name) if name.name == "builder"
-            );
-            if is_builder {
-                if let oxc_ast::ast::Expression::CallExpression(call) = &property.value {
-                    if let oxc_ast::ast::Expression::Identifier(callee) = &call.callee {
-                        let component = callee.name.to_string();
-                        if crate::build::compile::component_index::protocol_of(&component).is_some()
-                        {
-                            let arguments = if call.arguments.is_empty() {
-                                String::new()
-                            } else {
-                                let first = call.arguments[0].span();
-                                let last = call.arguments[call.arguments.len() - 1].span();
-                                self.text[first.start as usize..last.end as usize].to_string()
-                            };
-                            self.sites.push(BuilderSite {
-                                start: call.span.start as usize,
-                                end: call.span.end as usize,
-                                component,
-                                arguments,
-                            });
-                        }
-                    }
-                }
-            }
-            walk::walk_object_property(self, property);
+    let tree = typed_tree(text)?;
+    let mut sites = Vec::new();
+    for call in crate::syntax::query::assembly::property_call_sites(&tree, "builder") {
+        if crate::build::compile::component_index::protocol_of(&call.callee).is_none() {
+            continue;
         }
+        let arguments = match call.arguments {
+            Some((start, end)) => text[start..end].to_string(),
+            None => String::new(),
+        };
+        sites.push(BuilderSite {
+            start: call.start,
+            end: call.end,
+            component: call.callee,
+            arguments,
+        });
     }
-
-    let mut collector = Collector {
-        text,
-        sites: Vec::new(),
-    };
-    collector.visit_program(&ret.program);
-    Some(collector.sites)
+    Some(sites)
 }
 
 /// The `new CustomDialogController({ … })` constructions that take an owner argument.
@@ -1800,39 +1853,14 @@ pub(crate) fn builder_sites(text: &str) -> Option<Vec<BuilderSite>> {
 /// construction written any other way keeps its call. The offsets are the `new` keyword's,
 /// which is where the call site is recognised.
 pub(crate) fn dialog_controller_owner_sites(text: &str) -> Option<Vec<usize>> {
-    use oxc_ast_visit::{walk, Visit};
-
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-
-    struct Collector {
-        sites: Vec<usize>,
-    }
-
-    impl<'a> Visit<'a> for Collector {
-        fn visit_new_expression(&mut self, expression: &oxc_ast::ast::NewExpression<'a>) {
-            let names_controller = matches!(
-                &expression.callee,
-                oxc_ast::ast::Expression::Identifier(callee) if callee.name == "CustomDialogController"
-            );
-            let one_object = expression.arguments.len() == 1
-                && matches!(
-                    &expression.arguments[0],
-                    oxc_ast::ast::Argument::ObjectExpression(_)
-                );
-            if names_controller && one_object {
-                self.sites.push(expression.span.start as usize);
-            }
-            walk::walk_new_expression(self, expression);
-        }
-    }
-
-    let mut collector = Collector { sites: Vec::new() };
-    collector.visit_program(&ret.program);
-    Some(collector.sites)
+    let tree = typed_tree(text)?;
+    Some(
+        crate::syntax::query::assembly::constructor_sites(&tree)
+            .into_iter()
+            .filter(|site| site.callee == "CustomDialogController" && site.single_object)
+            .map(|site| site.start)
+            .collect(),
+    )
 }
 
 /// What a `$r` / `$rawfile` call site asks the loader to build.
@@ -1864,125 +1892,57 @@ pub(crate) struct ResourceCall {
 /// any first argument: the loader resolves a literal file name at build time, and keeps an
 /// expression for the runtime (`process_ui_syntax.js::processResourceData`).
 pub(crate) fn resource_calls(text: &str) -> Option<Vec<ResourceCall>> {
-    use oxc_ast_visit::{walk, Visit};
-
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-
-    struct Collector<'a> {
-        calls: Vec<ResourceCall>,
-        text: &'a str,
-    }
-
-    impl<'a> Collector<'a> {
-        /// The argument as written, which is what the loader copies into `params`.
-        fn argument_text(&self, argument: &oxc_ast::ast::Argument<'a>) -> String {
-            use oxc_span::GetSpan;
-            let span = argument.span();
-            self.text[span.start as usize..span.end as usize]
-                .trim()
-                .to_string()
-        }
-    }
-
-    impl<'a> Visit<'a> for Collector<'a> {
-        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-            // `$r` is a table resource: only a key literal can be resolved. `$rawfile` is a file
-            // asset, which the loader also turns into a resource literal; a literal name is
-            // resolved here, any other expression is handed to the runtime unchanged.
-            use oxc_ast::ast::Argument;
-            let kind = match &call.callee {
-                oxc_ast::ast::Expression::Identifier(name) if name.name == "$r" => {
-                    match call.arguments.first() {
-                        Some(Argument::StringLiteral(literal)) => Some(ResourceKind::Named {
-                            key: literal.value.to_string(),
+    let tree = typed_tree(text)?;
+    let mut calls = Vec::new();
+    for call in crate::syntax::query::assembly::call_sites(&tree) {
+        let argument_text = |(start, end): (usize, usize)| text[start..end].trim().to_string();
+        let kind = match call.callee.as_str() {
+            // `$r` is a table resource: only a key literal can be resolved.
+            "$r" => {
+                let Some(key) = call.first_string.clone() else {
+                    continue;
+                };
+                Some(ResourceKind::Named {
+                    key,
+                    params: call
+                        .arguments
+                        .iter()
+                        .skip(1)
+                        .map(|argument| argument_text(*argument))
+                        .collect(),
+                })
+            }
+            // `$rawfile` is a file asset: a literal name is resolved here, any other
+            // expression is handed to the runtime unchanged.
+            "$rawfile" => match call.arguments.first() {
+                Some(first) => {
+                    let _ = first;
+                    if let Some(name) = call.first_string.clone() {
+                        Some(ResourceKind::RawFileName { name })
+                    } else {
+                        Some(ResourceKind::RawFileValue {
                             params: call
                                 .arguments
                                 .iter()
-                                .skip(1)
-                                .map(|argument| self.argument_text(argument))
+                                .map(|argument| argument_text(*argument))
                                 .collect(),
-                        }),
-                        _ => None,
+                        })
                     }
                 }
-                oxc_ast::ast::Expression::Identifier(name) if name.name == "$rawfile" => {
-                    match call.arguments.first() {
-                        Some(Argument::StringLiteral(literal)) => Some(ResourceKind::RawFileName {
-                            name: literal.value.to_string(),
-                        }),
-                        Some(_) => Some(ResourceKind::RawFileValue {
-                            params: call
-                                .arguments
-                                .iter()
-                                .map(|argument| self.argument_text(argument))
-                                .collect(),
-                        }),
-                        None => None,
-                    }
-                }
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                self.calls.push(ResourceCall {
-                    start: call.span.start as usize,
-                    end: call.span.end as usize,
-                    kind,
-                });
-            }
-            walk::walk_call_expression(self, call);
-        }
-    }
-
-    let mut collector = Collector {
-        calls: Vec::new(),
-        text,
-    };
-    collector.visit_program(&ret.program);
-    Some(collector.calls)
-}
-
-/// Whether the module declares anything a running program can observe.
-///
-/// Decided on the tree, not by scanning for `{`/`;`: a body made only of `interface` / `type`
-/// aliases, `import type` lines, `export type` clauses and empty exports is erased by the
-/// reference compiler, so it leaves no record in the abc.  Anything else — a function, a
-/// `const`, a class, a non-type import — keeps the module.
-///
-/// `None` means the text does not parse; the caller must then keep the module rather than
-/// drop a record the runtime will ask for.
-pub(crate) fn has_runtime_code(text: &str) -> Option<bool> {
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
-    if ret.panicked || !ret.errors.is_empty() {
-        return None;
-    }
-    for statement in &ret.program.body {
-        let erased = match statement {
-            Statement::TSInterfaceDeclaration(_) | Statement::TSTypeAliasDeclaration(_) => true,
-            Statement::EmptyStatement(_) => true,
-            // A plain `import './side-effect'` runs code elsewhere, so it keeps the module.
-            Statement::ImportDeclaration(decl) => decl.import_kind.is_type(),
-            Statement::ExportNamedDeclaration(export) => {
-                export.export_kind.is_type()
-                    || (export.declaration.is_none()
-                        && export.source.is_none()
-                        && export.specifiers.is_empty())
-            }
-            // A directive prologue (`"use strict"`) is not a runtime declaration.
-            Statement::ExpressionStatement(expr) => {
-                matches!(&expr.expression, oxc_ast::ast::Expression::StringLiteral(_))
-            }
-            _ => false,
+                None => None,
+            },
+            _ => None,
         };
-        if !erased {
-            return Some(false);
-        }
+        let Some(kind) = kind else {
+            continue;
+        };
+        calls.push(ResourceCall {
+            start: call.start,
+            end: call.end,
+            kind,
+        });
     }
-    Some(true)
+    Some(calls)
 }
 
 #[cfg(test)]
@@ -2543,5 +2503,61 @@ mod tests {
             sites[0],
             text.find("new CustomDialogController({").expect("first")
         );
+    }
+}
+
+#[cfg(test)]
+mod emit_js_tests {
+    use super::emits_js;
+
+    #[test]
+    fn keep_ts_is_the_exact_first_comment() {
+        assert!(!emits_js("// @keepTs\nlet a = 1;\n"));
+        assert!(!emits_js("// @keepTs\n// @ts-nocheck\nlet a = 1;\n"));
+        assert!(!emits_js("  // @keepTs\n// @ts-nocheck\nlet a = 1;\n"));
+        // Not the first comment, not on the first line, or not that text exactly: no `@keepTs`,
+        // so the flag below keeps its say.
+        assert!(emits_js(
+            "// a note\n// @keepTs\n// @ts-nocheck\nlet a = 1;\n"
+        ));
+        assert!(emits_js("\n// @keepTs\n// @ts-nocheck\nlet a = 1;\n"));
+        assert!(emits_js("// @keepTs please\n// @ts-nocheck\nlet a = 1;\n"));
+        assert!(emits_js("/* @keepTs */\n// @ts-nocheck\nlet a = 1;\n"));
+        // On its own `@keepTs` decides nothing.
+        assert!(!emits_js("// @keepTs\nlet a = 1;\n"));
+    }
+
+    #[test]
+    fn ts_nocheck_is_a_leading_comment_pragma() {
+        assert!(emits_js("// @ts-nocheck\nlet a = 1;\n"));
+        assert!(emits_js("/* header */\n// @ts-nocheck\nlet a = 1;\n"));
+        // The last of the two wins, whichever way round they are written.
+        assert!(emits_js("// @ts-check\n// @ts-nocheck\nlet a = 1;\n"));
+        assert!(!emits_js("// @ts-nocheck\n// @ts-check\nlet a = 1;\n"));
+        // Below the first statement it is not a file pragma.
+        assert!(!emits_js("let a = 1;\n// @ts-nocheck\n"));
+        // Named inside a longer comment, it declares nothing.
+        assert!(!emits_js(
+            "// ArkTS rejects `@ts-nocheck`, so the only reachable behaviour is \"leave it\".\nlet a = 1;\n"
+        ));
+    }
+
+    #[test]
+    fn ts_ignore_counts_anywhere_in_the_file() {
+        assert!(emits_js("let a = 1;\n// @ts-ignore\nlet b = 2;\n"));
+        assert!(emits_js("// @ts-ignore\nlet a = 1;\n"));
+        // A block comment is read from its last line, as the scanner reads it.
+        assert!(emits_js("/*\n * @ts-ignore */\nlet a = 1;\n"));
+        assert!(!emits_js("/*\n * @ts-ignore\n */\nlet a = 1;\n"));
+        assert!(!emits_js("let a = 1; // see @ts-ignore\n"));
+        assert!(!emits_js("// @ts-expect-error\nlet a = 1;\n"));
+    }
+
+    #[test]
+    fn an_ordinary_file_takes_neither_branch() {
+        assert!(!emits_js(""));
+        assert!(!emits_js(
+            "import type { A } from './a';\nlet a: A | undefined;\n"
+        ));
     }
 }

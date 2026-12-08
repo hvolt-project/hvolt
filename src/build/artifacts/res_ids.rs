@@ -25,8 +25,6 @@
 // `(type, name)` declared twice keeps its first id; restool warns about the
 // duplicate and allocates nothing for the later copy.
 
-#![allow(dead_code)] // the id allocator is not wired into res_compile yet
-
 use std::collections::BTreeSet;
 
 use super::res_index::ResourceType;
@@ -79,6 +77,7 @@ pub(crate) fn module_id(own_module: &str, module_names: &[String]) -> u32 {
 /// allocation order regardless of the order the JSON files list them in.
 ///
 /// Returned in allocation order, so the ids are strictly ascending.
+#[allow(dead_code)] // the no-preset entry: production passes the id map, the gates allocate from scratch
 pub(crate) fn assign(
     module_id: u32,
     groups: &[(GroupKind, Vec<(ResourceType, String)>)],
@@ -222,6 +221,7 @@ fn type_name(kind: ResourceType) -> &'static str {
 
 /// The inverse of [`type_name`], for reading a table back in or for a caller
 /// that parses a resource description rather than the binary index.
+#[allow(dead_code)] // inverse of `type_name`; the round-trip and reconciliation gates read it back
 fn type_from_name(name: &str) -> Option<ResourceType> {
     Some(match name {
         "integer" => ResourceType::Integer,

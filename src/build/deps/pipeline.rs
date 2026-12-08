@@ -211,12 +211,15 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     let app_config = declared.with_product(&product_name)?;
     println!("  product: {product_name}");
 
-    let sdk_env = crate::sdk::manage::detect(app_config.app.sdk_path.as_deref().unwrap_or(""))
-        .map_err(|e| format!("SDK not available: {}", e))?;
-    println!("  SDK detected: {}", sdk_env.ohos_sdk.display());
-
-    let (modules, native) = crate::translator::discover_modules(project_dir, &app_config)
-        .map_err(|e| format!("discover modules: {e}"))?;
+    let (sdk_env, modules, native) = crate::ffi::report::timed("resolve", || {
+        let sdk_env = crate::sdk::manage::detect(app_config.app.sdk_path.as_deref().unwrap_or(""))
+            .map_err(|e| format!("SDK not available: {}", e))?;
+        println!("  SDK detected: {}", sdk_env.ohos_sdk.display());
+        crate::build::deps::npm::unpack_archives(&app_config, project_dir)?;
+        let (modules, native) = crate::translator::discover_modules(project_dir, &app_config)
+            .map_err(|e| format!("discover modules: {e}"))?;
+        Ok((sdk_env, modules, native))
+    })?;
     let out_root = project_dir.join("build/hvolt-out");
     let sdk_root =
         crate::sdk::manage::sdk_root().ok_or_else(|| "no SDK root resolved".to_string())?;
@@ -314,10 +317,6 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
                 .to_string(),
         );
     }
-    // The legacy single-package path keeps the package content hvolt 26.0.0-9 emitted
-    // (`libs/arm64-v8a/libc++_shared.so` and `rpcid.sc`), which the pinned hello-world baseline
-    // records. A project with more than one package follows the reference instead.
-    let single_package = planned.len() == 1;
 
     // A native module lives where its `[dependencies]` entry says (`path = "mylib"`), not at
     // a fixed `libs/<name>`; `hvolt import` writes the former.
@@ -334,11 +333,13 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
         })
         .collect();
     let primary_out = planned[0].out_dir.clone();
-    let produced = crate::build::artifacts::native_compile::build_all(
-        &sdk_root,
-        &native_names,
-        &primary_out.join("libs"),
-    )?;
+    let produced = crate::ffi::report::timed("native", || {
+        crate::build::artifacts::native_compile::build_all(
+            &sdk_root,
+            &native_names,
+            &primary_out.join("libs"),
+        )
+    })?;
     if !produced.is_empty() {
         println!("✓ native lib(s) from libs/: {}", produced.len());
     }
@@ -382,14 +383,22 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
         // carry no `libs/`. The legacy single-package build keeps emitting it — the pinned
         // hello-world baseline carries `libs/arm64-v8a/libc++_shared.so` even without native
         // sources.
-        let has_native = single_package
-            || !built.is_empty()
-            || !prebuilt.is_empty()
-            || (index == 0 && !produced.is_empty());
+        // The reference packages no `libs/` for a project without native code, single-package or
+        // not: the plain ArkTS project's `entry-default-unsigned.hap` carries no `.so`. The legacy
+        // chain injected the C++ runtime unconditionally and the hello-world baseline recorded
+        // it; that baseline belongs to the old behaviour, not to the reference.
+        let has_native =
+            !built.is_empty() || !prebuilt.is_empty() || (index == 0 && !produced.is_empty());
         let mut files = libs_by_out.remove(&package.out_dir).unwrap_or_default();
         files.extend(built);
         files.extend(prebuilt);
-        if has_native {
+        // A prebuilt .so tree ships the runtime it was linked against. Copying the NDK's
+        // libc++_shared over it swaps the ABI under libraries that cannot be rebuilt here, and
+        // dlopen then fails for every one of them. The NDK copy is only the fallback.
+        let already_carries_runtime = files
+            .iter()
+            .any(|f| f.file_name().is_some_and(|n| n == "libc++_shared.so"));
+        if has_native && !already_carries_runtime {
             if let Some(runtime) = crate::build::artifacts::native_compile::cxx_runtime(&sdk_root) {
                 let abi_dir = libs_dir.join("arm64-v8a");
                 std::fs::create_dir_all(&abi_dir)
@@ -409,12 +418,16 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     // "Cannot execute ark file 'entry/ets/pages/Index.abc'"，那时拿不到原因，
     // 所以判据必须落在构建期；位置在打包之前，参考侧在这类输入上不产出任何产物
     // （`fixtures/import-unresolved-rollup` 的 golden 只有一条 `diagnostics.txt`）。
-    {
+    //
+    // 值导入落到「只有声明的模块」这一条（`10311002`）例外：它要等类型检查跑完才发布，见
+    // 后面编译阶段之后的 `publish`。
+    let import_report = {
         let source_root = project_dir.join("src");
-        if let Err(problem) = crate::build::imports::check(&source_root) {
-            return Err(format!("具名 import 解析失败:\n{}", problem));
-        }
-    }
+        crate::ffi::report::timed("imports", || {
+            crate::build::imports::check_report(&source_root)
+                .map_err(|problem| format!("具名 import 解析失败:\n{}", problem))
+        })?
+    };
 
     // 类型检查在 stage 阶段跑，而 `$r(…)` 的资源名表原来只在打包时发布：检查时表还是空的，
     // 于是 `Text($r('app.string.module_desc'))` 被当成缺失资源
@@ -523,6 +536,10 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     crate::build::ets::api_available::set_compatible_version(
         &app_config.app.compatible_sdk_version,
     );
+    // `XComponent.create(…)` is emitted with `bundleName + "/" + moduleName` as its second
+    // argument (`process_component_build.js::checkArguments`), so the bundle has to be
+    // published before any file is lowered — beside the compatible version that gate reads.
+    crate::build::stage::process_component_build::set_project_bundle(&app_config.app.bundle);
     let stage_refs: Vec<crate::build::ets_assemble::StageModule<'_>> = staged
         .iter()
         .map(|(name, dir, entry, entries, compile_har, main)| {
@@ -588,8 +605,8 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
             "compileEntries": compile_entries,
             "updateVersionInfo": {},
         });
-        // The path is handed to es2abc below; a failed write there would compile against a
-        // missing context file, so the failure has to surface here.
+        // The path is the package context the staged sources name; a failed write would leave
+        // the package without its context file, so the failure has to surface here.
         std::fs::write(
             &context,
             serde_json::to_string(&wrapped).map_err(|e| e.to_string())?,
@@ -599,7 +616,9 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     }
     // Third-party packages the app declares; their records are part of the same abc.
     let packages = crate::build::deps::npm::discover(&app_config, project_dir)?;
-    let es2abc = crate::build::ets_assemble::sdk_es2abc()?;
+    // No `es2abc` launcher is resolved: the staged tree is written into the package's abc by the
+    // in-tree `aim2abc` writer (`ets_assemble::assemble_packages` -> `program_emit`), so the
+    // external SDK binary is not part of the product path any more (X3).
     let kit_configs = crate::build::ets_assemble::sdk_kit_configs()?;
     let ts_root = std::env::temp_dir().join(format!("hvolt-ets-{}", std::process::id()));
     // The staging tree always starts empty. The process id is reused, so a directory left by an
@@ -630,40 +649,56 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
             },
         )
         .collect();
-    crate::build::ets_assemble::assemble_packages(
-        &stage_refs,
-        &ts_root,
-        &abc_packages,
-        &crate::build::ets_assemble::AssembleOptions {
-            bundle: &app_config.app.bundle,
-            version: &app_config.app.version,
-            version_code: app_config.app.version_code(),
-            bundle_type: &app_config.app.bundle_type,
-            // The product this build resolves; it names the profile entry and the package in
-            // `pack.info` (`build_and_sign`, `pack_info`).
-            product: app_config
-                .resolved
-                .as_ref()
-                .map(|product| product.name.as_str())
-                .unwrap_or("default"),
-            // The module target hvigor names in the generated profile; hvolt has one target per
-            // module and it is always `default`.
-            target: "default",
-            // `hvolt build` produces a debuggable package, like the reference's default product:
-            // hvigor's `getBuildModeName()` is `debug` for it and `isDebug()` is true.
-            build_mode: "debug",
-            // app.json5 `buildVersion`: DevEco leaves it out for this project, and hvigor then
-            // omits the export; an empty string in `hvolt.toml` means "not declared".
-            build_version: (!app_config.app.build_version.is_empty())
-                .then_some(app_config.app.build_version.as_str()),
-            kit_configs_dir: &kit_configs,
-            es2abc: &es2abc,
-            compile_context_info: None,
-            packages: &packages,
-            target_api_version: app_config.app.target_api_version(),
-            debug: true,
-        },
-    )?;
+    crate::ffi::report::timed("compile", || {
+        crate::build::ets_assemble::assemble_packages(
+            &stage_refs,
+            &ts_root,
+            &abc_packages,
+            &crate::build::ets_assemble::AssembleOptions {
+                bundle: &app_config.app.bundle,
+                version: &app_config.app.version,
+                version_code: app_config.app.version_code(),
+                bundle_type: &app_config.app.bundle_type,
+                // The product this build resolves; it names the profile entry and the package in
+                // `pack.info` (`build_and_sign`, `pack_info`).
+                product: app_config
+                    .resolved
+                    .as_ref()
+                    .map(|product| product.name.as_str())
+                    .unwrap_or("default"),
+                // The module target hvigor names in the generated profile; hvolt has one target per
+                // module and it is always `default`.
+                target: "default",
+                // `[app] build_mode`, `debug` when unwritten: hvigor's `getBuildModeName()` names
+                // this and `isDebug()` follows from it, so a `release` build is the one that reaches
+                // the obfuscator.
+                build_mode: &app_config.app.build_mode,
+                // app.json5 `buildVersion`: DevEco leaves it out for this project, and hvigor then
+                // omits the export; an empty string in `hvolt.toml` means "not declared".
+                build_version: (!app_config.app.build_version.is_empty())
+                    .then_some(app_config.app.build_version.as_str()),
+                kit_configs_dir: &kit_configs,
+                compile_context_info: None,
+                packages: &packages,
+                // hvolt targets the compile pin's plain level floored at API26 (user ruling
+                // 2026-12-04: hvolt tracks API26+ only; earlier pins keep compatibility).
+                // es2abc's codegen gates read this int untruncated; GetVersionByApi maps its
+                // uint8 narrowing to the bc version (26 -> 24.0.0.0).
+                target_api_version: app_config.app.compiler_target_api_version(),
+                debug: true,
+            },
+        )
+    })?;
+
+    // OhmUrl 解析在参考侧晚于 ArkTS 类型检查：一条类型错误让构建停在类型检查上，`10311002`
+    // 根本不会出现（`fixtures/dts-return-type-mismatch`：参考侧只报那条
+    // `Type 'string' is not assignable to type 'number'.`，也不产出页面）。上面这一步就是
+    // 类型检查所在的地方——它自己遇到类型错误就 `cli_exit`，所以走到这里的构建都通过了类型
+    // 检查；到这里才轮到「值导入只带声明的模块」这条判据发布并失败（`fixtures/dts-only-module`：
+    // 没有类型错误，同一份 `.d.ts` 的导入在 bundler 阶段报 `10311002`）。
+    import_report
+        .publish()
+        .map_err(|problem| format!("具名 import 解析失败:\n{}", problem))?;
 
     // 5) build steps: `.rhai` scripts that read and write the project tree.
     //
@@ -715,7 +750,9 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
         // Only the libraries this build produced for this package go in.
         inputs.lib_files = Some(libs_by_out.remove(&package.out_dir).unwrap_or_default());
         let unsigned = build_dir.join(format!("{}-unsigned.{}", package.name, package.extension()));
-        crate::build::artifacts::hap_pack::pack(&inputs, &unsigned)?;
+        crate::ffi::report::timed("pack", || {
+            crate::build::artifacts::hap_pack::pack(&inputs, &unsigned)
+        })?;
         println!("✓ packed {}", unsigned.display());
     }
 

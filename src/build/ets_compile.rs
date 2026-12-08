@@ -20,8 +20,8 @@ pub(crate) fn mask_sendable(source: &str) -> (String, Vec<String>, Vec<String>) 
     crate::build::ets::sendable::mask_sendable(source)
 }
 
-pub(crate) fn inject_sendable(source: &str, classes: &[String], functions: &[String]) -> String {
-    crate::build::ets::sendable::inject_sendable(source, classes, functions)
+pub(crate) fn mask_concurrent(source: &str) -> (String, Vec<String>) {
+    crate::build::ets::sendable::mask_concurrent(source)
 }
 
 pub(crate) fn rewrite_api_available(source: &str) -> String {
@@ -63,10 +63,6 @@ pub(crate) fn mask_builder_decorators_with_locals(
     )
 }
 
-pub(crate) fn rewrite_builders(source: &str, builder_names: &[String]) -> String {
-    crate::build::ets::children::rewrite_builders(source, builder_names)
-}
-
 pub(crate) fn rewrite_builders_with_locals(
     source: &str,
     builder_names: &[String],
@@ -77,10 +73,6 @@ pub(crate) fn rewrite_builders_with_locals(
 
 pub(crate) fn strip_comments(text: &str) -> String {
     crate::build::lex::without_comments(text)
-}
-
-pub(crate) fn escape_string_literal(name: &str) -> String {
-    crate::build::ets::types::escape_string_literal(name)
 }
 
 pub(crate) fn builtin_component_names() -> &'static [String] {
@@ -97,19 +89,19 @@ pub(crate) fn observed_class(decorator: &str, is_simple: bool) -> &'static str {
 
 pub(crate) fn parse_build_at(
     body: &str,
-    array_types: &HashMap<String, String>,
+    _array_types: &HashMap<String, String>,
     start_line: usize,
 ) -> Result<Vec<UiItem>, String> {
-    crate::build::ets::build_body::parse(body, array_types, start_line)
-}
-
-pub(crate) fn emit_ui(
-    items: &[UiItem],
-    out: &mut String,
-    indent: &str,
-    builders: &[Builder],
-    extends: &[ExtendFn],
-    styles: &[StyleFn],
-) {
-    crate::build::ets::build_body::emit(items, out, indent, builders, extends, styles)
+    #[cfg(feature = "syntax")]
+    {
+        crate::build::ets::build_body::typed_ui::body_items(body, start_line)
+            .ok_or_else(|| format!("the typed reader refused this body ({} bytes)", body.len()))
+    }
+    #[cfg(not(feature = "syntax"))]
+    {
+        let _ = (body, start_line);
+        Err(String::from(
+            "reading a body needs a build with the `syntax` feature",
+        ))
+    }
 }

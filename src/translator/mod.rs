@@ -217,6 +217,13 @@ pub fn discover_modules(root: &Path, app_config: &AppConfig) -> Result<ModuleSet
     Ok((modules, native_modules))
 }
 
+/// Build `resources/base/profile/main_pages.json`.
+///
+/// The key is **the module name**, not the source root directory. The ArkTS page loader
+/// reads each `[key, pages]` pair out of this file and builds `"<key>/<page>"` as the page
+/// path it then resolves; a key that disagrees with `module.json`'s `name` yields paths
+/// nothing is registered under. This used to be hard-coded to `"src"`, which only worked
+/// while a module also happened to be named `src`.
 pub(crate) fn generate_main_pages(config: &ModuleConfig) -> String {
     let pages: Vec<String> = config
         .module
@@ -229,10 +236,11 @@ pub(crate) fn generate_main_pages(config: &ModuleConfig) -> String {
         .collect();
     format!(
         r#"{{
-  "src": [
+  "{}": [
 {}
   ]
 }}"#,
+        config.module.name,
         pages.join(",\n")
     )
 }

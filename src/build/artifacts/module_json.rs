@@ -17,6 +17,9 @@ use crate::support::config::{AbilityConfig, AppConfig, ModuleConfig, ModuleInfo,
 pub struct RenderInput<'a> {
     pub app: &'a AppConfig,
     pub module: &'a ModuleConfig,
+    /// The module directory, when the caller knows it: obfuscation rules are read from it and from
+    /// the project's vendored packages. `None` in a test that only checks the document shape.
+    pub module_dir: Option<&'a std::path::Path>,
     /// restool's id table, used to turn `$string:...` refs into *Id fields.
     pub ids: &'a ResourceTable,
     /// "debug" or "release" — becomes `app.buildMode` and `app.debug`.
@@ -304,18 +307,23 @@ fn skill_block(s: &Skill) -> Value {
 }
 
 /// `srcEntry` for an ability: `<source root>/<dir>/<file>`, spelled the way the device
-/// resolves it. An entry that already names its root keeps it verbatim.
+/// resolves it.
+///
+/// The device resolves `srcEntry` against the packed `ets/` directory whatever the source layout
+/// is, so the entry is first reduced to a path relative to the source root (dropping a `src/
+/// main/ets/` or `ets/` prefix the configuration may carry) and then spelled with the device's
+/// own layer. The previous form returned a `src/`-prefixed entry verbatim, which named a path the
+/// packed module does not contain.
 fn ability_src_entry(dir: &str, entry: &str) -> String {
-    let entry = entry.trim_start_matches("./");
-    if entry.starts_with("ets/") || entry.starts_with("src/") {
-        return format!("./{entry}");
-    }
+    let layout = crate::build::layout::Layout::SrcMainEts;
+    let relative = layout.relative_source(entry);
     let dir = dir.trim_matches('/');
-    if dir.is_empty() {
-        format!("./ets/{entry}")
+    let relative = if dir.is_empty() {
+        relative
     } else {
-        format!("./ets/{dir}/{entry}")
-    }
+        format!("{dir}/{relative}")
+    };
+    layout.src_entry(&relative)
 }
 
 /// The module entry ability: name from the `entry` file stem, `srcEntry` as the flat
@@ -592,6 +600,9 @@ pub fn render(input: &RenderInput<'_>) -> Value {
     // and states the module format the abc is in.
     module["packageName"] = json!(info.name);
     module["compileMode"] = json!("esmodule");
+    // An obfuscated build is ours to run, not something `module.json` states: the SDK's own
+    // `modulecheck/module.json` refuses `obfuscation` as a module field (measured: "is not one of
+    // name, type or 41 other candidates"), so the rules stay in the build rather than the manifest.
     if let Some(id) = res_id(input.ids, "$string:module_desc") {
         module["descriptionId"] = json!(id);
     }
@@ -606,6 +617,79 @@ pub fn render(input: &RenderInput<'_>) -> Value {
         ),
         "module": module,
     })
+}
+
+// TODO(obfuscation): wire this into a release build once hvolt has an obfuscation stage.
+//
+// The reading is ready and the entry condition is in place (`[app] build_mode = "release"` flips
+// `app.debug` to false), but nothing consumes the merged rules yet: arkguard lives as TypeScript in
+// `arkcompiler-ets-frontend/arkguard` (729 files, 45890 lines measured) and hvolt carries no
+// binary dependency, so a Rust port is its own project. Until then this stays unused rather than
+// deleted, because the merge order (module rules, then each vendored package's `obfuscation.txt`)
+// is the part that took the reading to get right.
+#[allow(dead_code)]
+/// The obfuscation rules a module carries: its own rules file, then each vendored package's
+/// `obfuscation.txt`.
+///
+/// The module's `obfuscation_rules` names a file beside `hvolt.toml` (default
+/// `obfuscation-rules.txt`). A vendored package may ship its own `obfuscation.txt`; those lines
+/// follow the module's, which is the order the reference resolves them in.
+fn read_obfuscation_rules(input: &RenderInput<'_>) -> String {
+    let Some(module_dir) = input.module_dir else {
+        return input.module.module.obfuscation_rules.clone();
+    };
+    let named = if input.module.module.obfuscation_rules.is_empty() {
+        "obfuscation-rules.txt".to_string()
+    } else {
+        input.module.module.obfuscation_rules.clone()
+    };
+    let mut rules = String::new();
+    if let Ok(text) = std::fs::read_to_string(module_dir.join(&named)) {
+        push_rules(&mut rules, &text);
+    }
+    for package in vendored_package_dirs(module_dir) {
+        if let Ok(text) = std::fs::read_to_string(package.join("obfuscation.txt")) {
+            push_rules(&mut rules, &text);
+        }
+    }
+    if rules.is_empty() {
+        // No file and no package rule: the declaration itself is what the manifest states.
+        return input.module.module.obfuscation_rules.clone();
+    }
+    rules
+}
+
+fn push_rules(rules: &mut String, text: &str) {
+    rules.push_str(text);
+    if !rules.ends_with('\n') {
+        rules.push('\n');
+    }
+}
+
+/// The vendored package directories of the project `module_dir` belongs to.
+#[allow(dead_code)]
+fn vendored_package_dirs(module_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut dir = Some(module_dir);
+    while let Some(current) = dir {
+        let lock = current.join("hvolt.lock");
+        if lock.is_file() {
+            let Ok(text) = std::fs::read_to_string(&lock) else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(rest) = line.strip_prefix("vendor = \"") {
+                    if let Some(path) = rest.strip_suffix('"') {
+                        out.push(current.join(path));
+                    }
+                }
+            }
+            return out;
+        }
+        dir = current.parent();
+    }
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -675,7 +759,14 @@ color start_window_background 0x01000008
         app.app.runtime_os = "OpenHarmony".into();
         assert_eq!(app.app.target_api_version(), 26);
         app.app.runtime_os = "HarmonyOS".into();
-        assert_eq!(app.app.target_api_version(), 260000000);
+        // A bare pin names its API level by its major, so the tail is 26, not 0
+        // (fixtures/probe-memopt-* golden `minAPIVersion`: 260000026).
+        assert_eq!(app.app.target_api_version(), 260000026);
+        // A parenthesised pin keeps its own level.
+        app.app.compile_sdk_version = "5.0.5(17)".into();
+        assert_eq!(app.app.target_api_version(), 50005017);
+        app.app.compile_sdk_version = "6.0.0(20)".into();
+        assert_eq!(app.app.target_api_version(), 60000020);
     }
 
     /// Every `$kind:name` reference in the manifest lands as a numeric *Id field
@@ -690,6 +781,7 @@ color start_window_background 0x01000008
             virtual_machine: "",
             app: &app,
             module: &module,
+            module_dir: None,
             ids: &ids,
             build_mode: "release",
             compile_sdk_version: "26.0.0.23",
@@ -773,6 +865,7 @@ color start_window_background 0x01000008
             virtual_machine: "",
             app: &app,
             module: &module,
+            module_dir: None,
             ids: &ids,
             build_mode: "release",
             compile_sdk_version: "26.0.0.23",
@@ -801,6 +894,7 @@ color start_window_background 0x01000008
             virtual_machine: "",
             app: &app,
             module: &module,
+            module_dir: None,
             ids: &ids,
             build_mode: "debug",
             compile_sdk_version: "26.0.0.23",
@@ -829,6 +923,7 @@ color start_window_background 0x01000008
             virtual_machine: "",
             app: &app,
             module: &module,
+            module_dir: None,
             ids: &ids,
             build_mode: "debug",
             compile_sdk_version: "26.0.0.23",

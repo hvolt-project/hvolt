@@ -281,13 +281,14 @@ mod tests {
         unsafe { super::hvolt_free(ptr) };
         let value: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(value["code"], 0, "build failed: {text}");
+        println!("stages: {}", value["stages"]);
         let ids: Vec<String> = value["stages"]
             .as_array()
             .expect("stages")
             .iter()
             .map(|s| s["id"].as_str().unwrap_or_default().to_string())
             .collect();
-        for want in ["resolve", "merge", "pack"] {
+        for want in ["resolve", "native", "imports", "compile", "pack"] {
             assert!(
                 ids.iter().any(|i| i == want),
                 "missing stage {want} in {ids:?}"

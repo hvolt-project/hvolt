@@ -1,244 +1,51 @@
-// process stage: `validate_ui_syntax.js` — the declaration collection and its diagnostics.
+// stage: `validate_ui_syntax.js` —— **行为已由 `ets_checker` 承担，本模块不接线。**
 //
-// The reference walks the program once and fills `componentCollection` (custom components,
-// custom dialogs, observed classes), `linkCollection` / `stateCollection` (a struct's decorated
-// fields) and `enumCollection`; every later stage reads those collections instead of re-reading
-// the source. hvolt's diagnostics for the same walk live in `ets_checker` (`1090xxxx` and the
-// `10505001` family); this module reuses that entry for the diagnostic half and collects the
-// declaration half, so a caller gets both from one call.
-#![allow(dead_code)] // wired by `ets_checker::check` callers; kept public-shaped for the reference
-
-use std::collections::{BTreeMap, BTreeSet};
-
-/// `ComponentCollection`: what `validateUISyntax` records about one program.
-#[derive(Default)]
-pub(crate) struct ComponentCollection {
-    /// `componentCollection.customComponents`.
-    pub(crate) custom_components: BTreeSet<String>,
-    /// `componentCollection.customDialogs`: the structs `createControllerSet` keys on.
-    pub(crate) custom_dialogs: BTreeSet<String>,
-    /// `observedClassCollection`.
-    pub(crate) observed_classes: BTreeSet<String>,
-    /// `linkCollection`: struct name → its `@Link` fields.
-    pub(crate) link_collection: BTreeMap<String, BTreeSet<String>>,
-    /// `stateCollection`: struct name → its `@State` fields.
-    pub(crate) state_collection: BTreeMap<String, BTreeSet<String>>,
-    /// `enumCollection`: every enum name, which decides `isSimpleType`.
-    pub(crate) enum_collection: BTreeSet<String>,
-}
-
-/// One diagnostic the reference reports as `{type, message, pos, code}`.
-pub(crate) struct TransformLog {
-    pub(crate) message: String,
-    pub(crate) code: String,
-    pub(crate) position: usize,
-}
-
-/// `validateUISyntax(sourceText, sourceFile, fileName, errors, moduleName)`.
-///
-/// Fills the collection for one source file and appends a [`TransformLog`] per violation; the
-/// returned collection is the one the following stages read.
-pub(crate) fn validate_ui_syntax(
-    source: &str,
-    file_name: &std::path::Path,
-    errors: &mut Vec<TransformLog>,
-) -> ComponentCollection {
-    let mut collection = ComponentCollection::default();
-    collect_declarations(source, &mut collection);
-    for diagnostic in
-        crate::build::stage::ets_checker::check(&file_name.display().to_string(), source)
-    {
-        if diagnostic.severity != "ERROR" {
-            continue;
-        }
-        errors.push(TransformLog {
-            message: diagnostic.message.clone(),
-            code: diagnostic.code.to_string(),
-            position: diagnostic.line,
-        });
-    }
-    collection
-}
-
-/// The declaration half of the walk: which structs, classes and enums the file declares.
-///
-/// `@Component`/`@CustomDialog`/`@Observed`/`@ObservedV2` mark the structs and classes; the
-/// decorated fields of a `@Component` struct fill the link and state collections. The scan is
-/// textual because the names are all the later stages need, and the reference's own walk is
-/// driven by the same markers.
-fn collect_declarations(source: &str, collection: &mut ComponentCollection) {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut pending: Vec<String> = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix('@') {
-            let decorator: String = rest
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            if !decorator.is_empty() {
-                pending.push(decorator);
-            }
-            continue;
-        }
-        let declares_struct =
-            trimmed.starts_with("struct ") || trimmed.starts_with("export struct ");
-        let declares_class = trimmed.starts_with("class ") || trimmed.starts_with("export class ");
-        let declares_enum = trimmed.starts_with("enum ") || trimmed.starts_with("export enum ");
-        if !(declares_struct || declares_class || declares_enum) {
-            if !trimmed.is_empty() && !trimmed.starts_with("//") && !trimmed.starts_with("/*") {
-                // The marker block ends at the declaration it decorates.
-                if !trimmed.starts_with('@') {
-                    pending.clear();
-                }
-            }
-            continue;
-        }
-        let keyword = if declares_enum {
-            "enum"
-        } else if declares_class {
-            "class"
-        } else {
-            "struct"
-        };
-        let name: String = trimmed[keyword.len()..]
-            .trim()
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-            .collect();
-        if name.is_empty() {
-            pending.clear();
-            continue;
-        }
-        if declares_enum {
-            collection.enum_collection.insert(name.clone());
-        }
-        if pending.iter().any(|decorator| decorator == "Component") {
-            collection.custom_components.insert(name.clone());
-            collect_decorated_fields(&lines[index + 1..], &name, collection);
-        }
-        if pending.iter().any(|decorator| decorator == "CustomDialog") {
-            collection.custom_dialogs.insert(name.clone());
-        }
-        if pending
-            .iter()
-            .any(|decorator| *decorator == "Observed" || *decorator == "ObservedV2")
-        {
-            collection.observed_classes.insert(name.clone());
-        }
-        pending.clear();
-    }
-}
-
-/// A struct body's `@Link` and `@State` fields, up to the matching closing brace.
-fn collect_decorated_fields(
-    body: &[&str],
-    struct_name: &str,
-    collection: &mut ComponentCollection,
-) {
-    let mut decorator: Option<&str> = None;
-    let mut depth = 0usize;
-    for line in body {
-        let trimmed = line.trim();
-        depth += trimmed.matches('{').count();
-        depth = depth.saturating_sub(trimmed.matches('}').count());
-        if depth == 0 && trimmed == "}" {
-            break;
-        }
-        if let Some(rest) = trimmed.strip_prefix('@') {
-            let name: String = rest
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            let kind = match name.as_str() {
-                "Link" => Some("Link"),
-                "State" => Some("State"),
-                _ => None,
-            };
-            // 装饰器与字段写在同一行时（`@Link value: number;`），剩余部分就是字段声明。
-            let remainder = rest[name.len()..].trim();
-            if remainder.is_empty() {
-                decorator = kind;
-                continue;
-            }
-            if let (Some(kind), Some((field, _))) = (kind, remainder.split_once(':')) {
-                let field = field.trim();
-                if !field.is_empty() {
-                    match kind {
-                        "Link" => collection
-                            .link_collection
-                            .entry(struct_name.to_string())
-                            .or_default()
-                            .insert(field.to_string()),
-                        _ => collection
-                            .state_collection
-                            .entry(struct_name.to_string())
-                            .or_default()
-                            .insert(field.to_string()),
-                    };
-                }
-            }
-            decorator = None;
-            continue;
-        }
-        let Some(kind) = decorator else {
-            continue;
-        };
-        let Some((field, _)) = trimmed.split_once(':') else {
-            decorator = None;
-            continue;
-        };
-        let field = field.trim();
-        if field.is_empty() {
-            decorator = None;
-            continue;
-        }
-        match kind {
-            "Link" => collection
-                .link_collection
-                .entry(struct_name.to_string())
-                .or_default()
-                .insert(field.to_string()),
-            _ => collection
-                .state_collection
-                .entry(struct_name.to_string())
-                .or_default()
-                .insert(field.to_string()),
-        };
-        decorator = None;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SOURCE: &str = "@Observed\nclass Model {\n  size: number = 1;\n}\n\n@Component\nstruct Child {\n  @Link value: number;\n  @State own: string = \"\";\n\n  build() {\n    Column() {\n      Text(this.own)\n    }\n  }\n}\n\n@CustomDialog\nstruct Dialog {\n  build() {\n    Column() {}\n  }\n}\n\nenum Kind {\n  A,\n}\n";
-
-    /// The declarations the walk records: components, dialogs, observed classes, enums.
-    #[test]
-    fn collection_records_declarations() {
-        let mut errors = Vec::new();
-        let collection = validate_ui_syntax(SOURCE, std::path::Path::new("Index.ets"), &mut errors);
-        assert!(collection.custom_components.contains("Child"));
-        assert!(collection.custom_dialogs.contains("Dialog"));
-        assert!(collection.observed_classes.contains("Model"));
-        assert!(collection.enum_collection.contains("Kind"));
-        assert!(errors.is_empty(), "a clean file reports nothing");
-    }
-
-    /// A struct's decorated fields reach the link and state collections.
-    #[test]
-    fn collection_records_fields() {
-        let mut errors = Vec::new();
-        let collection = validate_ui_syntax(SOURCE, std::path::Path::new("Index.ets"), &mut errors);
-        assert!(collection
-            .link_collection
-            .get("Child")
-            .is_some_and(|fields| fields.contains("value")));
-        assert!(collection
-            .state_collection
-            .get("Child")
-            .is_some_and(|fields| fields.contains("own")));
-    }
-}
+// 判定（2026-11-27，依据是参考侧 shipped JS 的实现，读数见 `work/rule-fix/REPORT.md` 第 2 批）。
+// 下面所有 `typescript.js` 指
+// `<sdk>/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript/lib/typescript.js`；
+// `lib/*.js` 指同目录 `ets-loader/lib/`。那三个 `lib/*.js` 是单行 bundle，位置给字节偏移。
+//
+// 1. 参考侧这个文件输出 57 个 `10905xxx` 码；`hvolt` 全仓的引用实现覆盖其中 31 个，缺 26 个
+//    （清单在末尾）。
+// 2. 真正走 `validate_ui_syntax` 的入口只有一个：`lib/process_component_build.js` 的
+//    `checkEtsComponent`（offset 102435）直调 `checkAllNode`（offset 102501），全仓没有第二个
+//    调用点。`checkAllNode`（`lib/validate_ui_syntax.js` offset 48770）在
+//    `isIdentifier(e.expression)` 时调三个子检查器：
+//
+// | 检查器 | 码 | 判定内容 |
+// |---|---|---|
+// | `checkNoChildComponent`（offset 48949） | 10905222 / 10905223 | 原子组件带子组件 |
+// | `checkOneChildComponent`（offset 50124） | 10905220 / 10905221 | 单子组件子组件多于一个 |
+// | `checkSpecificChildComponent`（offset 52586） | 10905219 | 受限组件的孩子不在允许集合里 |
+//
+//    三个名单都由 `lib/component_map.js` 的 `COMPONENT_MAP` 标志派生（offset 7526 `atomic`
+//    → `AUTOMIC_COMPONENT` 55 个；offset 7604 `single` → `SINGLE_CHILD_COMPONENT` 18 个；
+//    offset 7659 `children` → `SPECIFIC_CHILD_COMPONENT` 16 项）。
+//    同族的第四条 `checkNonspecificParents`（10905201）不在 `checkAllNode` 里，在
+//    `lib/process_component_build.js` offset 109070。
+// 3. 这 6 个码 `hvolt` 已经在 `ets_checker` 里用纯文本扫描报出，码 / 锚（组件名起点）/ 消息
+//    逐字一致：
+//    * `child_count_violations` → 10905220 / 10905221 / 10905222 / 10905223（名单 55 / 18 个与
+//      参考侧一致）
+//    * `restricted_children_violations` → 10905219
+//    * `SPECIFIC_PARENT_COMPONENT` 那条 → 10905201
+//    回归验证（金标与 hvolt 侧一致）：`probes/probe-ui-check-no-child`（10905222 `Progress`
+//    7:7）、`probes/probe-ui-check-one-child`（10905220 `Scroll` 6:5）、
+//    `probes/probe-ui-check-specific-child`（10905219 `Grid` 6:5），以及仓内 fixture
+//    `image-with-child`、`refresh-with-two`、`toggle-switch-one-child`、
+//    `toggle-button-two-children`、`text-with-child`、`ui-restricted-children`、`ui-nested-parent`。
+// 4. 所以把 `validate_ui_syntax` 接上去只会把同一批诊断报两遍；而且它还会丢列号：原来的
+//    `TransformLog` 只有 `position: diagnostic.line`，与参考侧的 `<line>:<col>` 对不上。
+//    它「声明收集」那一半也没有读者：`componentCollection` / `linkCollection` /
+//    `stateCollection` / `enumCollection` 在 hvolt 里由各 stage 自己从源码读结构
+//    （`process_component_class`、`process_component_member`、`process_component_build`），
+//    全仓 `validate_ui_syntax::` 的调用点是 0（`mod.rs` 的声明除外）。
+//
+// 真缺口在别处，与 `checkAllNode` 无关：参考侧这个文件里还有这 26 个码 hvolt 没有，等有真实
+// 需求再按实现逐个对齐（不照消息猜）：
+//
+// ```text
+// 10905119 10905122 10905227 10905230 10905234 10905241 10905242 10905250 10905251
+// 10905340 10905341 10905342 10905360 10905365 10905366 10905367 10905368 10905369
+// 10905370 10905371 10905372 10905381 10905382 10905383 10905403 10905404
+// ```

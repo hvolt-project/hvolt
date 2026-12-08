@@ -1391,8 +1391,27 @@ fn write_index_in_tree(
     // ids handed out by an earlier build are kept: a changed id makes every `$r(…)` in the
     // already-compiled abc point at a different resource.
     let preset = read_preset(input.out_dir)?;
-    let index = super::res_index_build::compile(RESTOOL_VERSION, module_id, &inputs, &preset)?;
-    let bytes = super::res_index_write::write(&index);
+    // restool 6.1.0.003 writes the type-grouped V2 container once the compatible SDK names API
+    // level 20 or later, and the older one below that; the version block records which container
+    // the bytes are. Measured on the tool itself: API 12/18/19 → `Restool `, 20/21/26 →
+    // `RestoolV2 `, with the target pin making no difference. Every fixture that pins
+    // `5.0.5(17)` or `5.0.0(12)` therefore keeps the container it already had.
+    let v2 = input
+        .app
+        .app
+        .compatible_api_level()
+        .is_some_and(|level| level >= 20);
+    let version = if v2 {
+        RESTOOL_V2_VERSION
+    } else {
+        RESTOOL_VERSION
+    };
+    let index = super::res_index_build::compile(version, module_id, &inputs, &preset)?;
+    let bytes = if v2 {
+        super::res_index_write::write_v2(&index)
+    } else {
+        super::res_index_write::write(&index)
+    };
     std::fs::write(input.out_dir.join("resources.index"), bytes)
         .map_err(|e| format!("write resources.index: {e}"))?;
 
@@ -1457,6 +1476,8 @@ fn write_index_in_tree(
 /// The version block restool stamps into `resources.index`. The device does not read it, but a
 /// byte-identical file is what makes the replacement verifiable against the tool.
 const RESTOOL_VERSION: &str = "Restool 6.1.0.003";
+/// The same tool in its V2 container: the block names the container as well as the version.
+const RESTOOL_V2_VERSION: &str = "RestoolV2 6.1.0.003";
 
 /// Ids an earlier build already handed out, as `(type code, name, id)`.
 fn read_preset(out_dir: &Path) -> Result<std::collections::BTreeSet<(u32, String, u32)>, String> {
@@ -1500,10 +1521,13 @@ fn read_preset(out_dir: &Path) -> Result<std::collections::BTreeSet<(u32, String
 /// it. A flat single-module layout keeps everything in `<project>/resources` and the module has
 /// none (`examples/hello-world`), so the project tree *is* the module tree.
 fn has_separate_app_scope(input: &ResCompileInput<'_>) -> bool {
-    let root_res = input.project_dir.join("resources");
-    if !root_res.is_dir() {
+    // `app_resource_dir` is the app-scope tree the rest of this file stages and reads
+    // (`app-resources/` for a migrated project, `AppScope/resources` for a hvigor one). Judging it
+    // by a hard-coded `resources/` missed the migrated layout: app-stage then held the icon's
+    // three files while the package carried none of them.
+    let Some(root_res) = app_resource_dir(input.project_dir) else {
         return false;
-    }
+    };
     let module_res = input.module_dir.join("resources");
     if module_res.is_dir() {
         return module_res.canonicalize().unwrap_or(module_res)
@@ -1606,6 +1630,7 @@ pub(crate) fn run(
             app,
             module,
             ids: &ids,
+            module_dir: Some(module_dir),
             build_mode,
             compile_sdk_version: &facts.version,
             api_release_type: &facts.release_type,
@@ -1660,6 +1685,7 @@ pub(crate) fn run(
             app,
             module,
             ids: &ids,
+            module_dir: Some(module_dir),
             build_mode,
             compile_sdk_version: &facts.version,
             api_release_type: &facts.release_type,

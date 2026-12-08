@@ -4,6 +4,14 @@
 // The recorder below collects what the command already knows while it runs: stage
 // boundaries with their timings, compiler diagnostics, and the artifacts it wrote.
 // `take_json` drains it once per call, so nothing leaks from one command into the next.
+//
+// This is deliberately not the reference's `performance` pass. `ets-loader` keeps an
+// `AnalyzeMode` (`DEFAULT/VERBOSE/FALSE/TRACE`), gates dotting on `isNeedPerformanceDotting(e)`
+// (`perf === TRACE || perf === VERBOSE`), and `processExternalEvents` reads
+// `ts.PerformanceDotting.getEventData()` to build an event tree. All of it hangs off a `perf`
+// build option, and hvolt.toml has none (`rg -n "perf" src/support/config.rs` → 0 hits), so an
+// event tree here would have no producer and no owner. What hvolt keeps instead is one flat
+// record per build stage, listed on [`stage`] below and drained through `take_json`.
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
@@ -56,6 +64,13 @@ pub fn reset() {
 
 /// Record one finished stage. `id` is a stable English identifier; the embedder owns the
 /// display name.
+///
+/// The ids `native_build` emits, in the order it reaches them: `resolve` (config + SDK +
+/// module discovery), `native` (C/C++ compile of `libs/`), `imports` (named-import/export
+/// check), `compile` (ArkTS → `modules.abc`), `pack` (one HAP per package). Keep this list and
+/// the `timed(...)` calls in `src/build/deps/pipeline.rs` in step: a stage that stops being
+/// recorded leaves the FFI envelope's `stages` array silently short, which is the state this
+/// file was in before the calls were wired (the array was always empty).
 pub fn stage(id: &str, ms: u128, ok: bool) {
     with(|r| {
         r.stages.push(Stage {

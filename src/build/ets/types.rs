@@ -54,23 +54,6 @@ pub(crate) fn is_simple_type(type_text: Option<&str>) -> bool {
         })
 }
 
-/// A name as the body of a string literal, escaped the way the reference's printer escapes it.
-pub(crate) fn escape_string_literal(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 /// The ArkUI components known without reading the SDK's component table.
 ///
 /// A call to one of these takes a child block, so the child-block rewrite needs the name
@@ -236,6 +219,25 @@ pub(crate) fn builtin_component_names() -> &'static [String] {
             "Video",
             "WaterFlow",
             "Web",
+            "XComponent",
+            "Badge",
+            "Component3D",
+            "ContainerSpan",
+            "ContentSlot",
+            "EmbeddedComponent",
+            "GridContainer",
+            "IndicatorComponent",
+            "LazyVGridLayout",
+            "NodeContainer",
+            "Particle",
+            "PasteButton",
+            "Repeat",
+            "RichEditor",
+            "SaveButton",
+            "SymbolSpan",
+            "ToolBarItem",
+            "UIPickerComponent",
+            "WithTheme",
         ]
         .iter()
         .map(|name| name.to_string())
@@ -274,13 +276,5 @@ mod tests {
             "SynchedPropertyNesedObjectPU"
         );
         assert_eq!(observed_class("Watch", true), "");
-    }
-
-    /// A name written into a string literal is escaped, not concatenated raw.
-    #[test]
-    fn a_name_is_escaped_for_a_string_literal() {
-        assert_eq!(escape_string_literal("plain"), "plain");
-        assert_eq!(escape_string_literal("it's"), "it\\'s");
-        assert_eq!(escape_string_literal("a\\b"), "a\\\\b");
     }
 }

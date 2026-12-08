@@ -16,14 +16,24 @@
 //! something the TypeScript parser accepts, and a syntax complaint here would be a false alarm
 //! about a file the real compiler handles.
 
+use crate::build::stage::trace;
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
-use oxc_allocator::Allocator;
-use oxc_ast::ast::{Class, ClassElement, MethodDefinitionKind, Program, PropertyKey};
-use oxc_ast_visit::Visit;
-use oxc_parser::Parser;
-use oxc_semantic::SemanticBuilder;
-use oxc_span::SourceType;
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+use std::collections::HashMap;
+
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+use crate::syntax::ast::{
+    BindingKind, BindingPattern, ClassElementKind, ForInTarget, Item, ItemKind, Parameters,
+    StatementShape, SyntaxTree,
+};
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+use crate::syntax::query::decl::Declarations;
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+use crate::syntax::query::walk::{
+    walk, ContainerKind, WalkClass, WalkNode, WalkStack, WalkVisitor,
+};
 
 /// One problem, in the shape the build prints.
 pub(crate) struct Diagnostic {
@@ -114,6 +124,10 @@ const AMBIENT: &[&str] = &[
     "registerExtend",
     "getUINativeModule",
     "makeBuilderParameterProxy",
+    // A `MutableBuilder<T>` value is made by this SDK function; the reference resolves it the
+    // same way it resolves the other ambient names (fixtures/r01-mutable-builder-prop golden 22).
+    "mutableBuilder",
+    "wrapBuilder",
     "canIUse",
     "getContext",
 ];
@@ -141,7 +155,70 @@ fn is_checked(name: &str) -> bool {
 
 /// Checks one file's source. `file` is only used for the message.
 pub(crate) fn check_file(file: &str, source: &str) -> Vec<Diagnostic> {
-    check_file_with(file, source, &HashSet::new())
+    check_file_with(file, source, sdk_globals())
+}
+
+/// The names the SDK declares at the top level of its `ets-loader` declarations.
+///
+/// The lowering writes calls to some of them (the `NavigationBuilderRegister(…, wrapBuilder(bf))`
+/// footer a router map produces), and the kit tables bring others in without an import, so a file
+/// may name them without declaring them. The list is read from the SDK rather than kept by hand:
+/// a hand-kept list drifts from the SDK it is meant to describe, and every new global name then
+/// shows up as a false `is not defined` until someone adds it.
+fn sdk_globals() -> &'static HashSet<String> {
+    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut names = HashSet::new();
+        let Ok(env) = crate::sdk::manage::detect("") else {
+            return names;
+        };
+        let root = env.ohos_sdk;
+        let default = root.join("default/openharmony/ets/build-tools/ets-loader/declarations");
+        if default.is_dir() {
+            collect_declared_names(&default, &mut names);
+        } else if let Ok(versions) = std::fs::read_dir(&root) {
+            for version in versions.flatten() {
+                collect_declared_names(
+                    &version
+                        .path()
+                        .join("openharmony/ets/build-tools/ets-loader/declarations"),
+                    &mut names,
+                );
+            }
+        }
+        names
+    })
+}
+
+/// `declare function name…` / `declare const name…` / `declare var name…`, top level only.
+fn collect_declared_names(dir: &std::path::Path, out: &mut HashSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("ts") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let line = line.trim_start();
+            for keyword in ["declare function ", "declare const ", "declare var "] {
+                let Some(rest) = line.strip_prefix(keyword) else {
+                    continue;
+                };
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+                    .collect();
+                if !name.is_empty() {
+                    out.insert(name);
+                }
+            }
+        }
+    }
 }
 
 /// The same check, with names the caller knows the environment supplies.
@@ -154,34 +231,472 @@ pub(crate) fn check_file_with(
     source: &str,
     extra: &HashSet<String>,
 ) -> Vec<Diagnostic> {
-    let allocator = Allocator::default();
-    let source_type = source_type_for(file);
-    let parsed = Parser::new(&allocator, source, source_type).parse();
-    if !parsed.errors.is_empty() {
-        // ArkTS spelling the TypeScript parser does not accept: the lowering owns this file, and
-        // reporting a name from a half-parsed tree would be noise.
-        return Vec::new();
+    // The typed reads are the one reader: the `SemanticArm` switch and its retired `oxc`
+    // reference arm are gone with the rest of `oxc`. A text the typed reads refuse answers no
+    // diagnostics, the same answer an unparsable file gets.
+    #[cfg(feature = "typed-checker")]
+    {
+        check_file_with_typed(file, source, extra).unwrap_or_default()
     }
-    let semantic = SemanticBuilder::new().build(&parsed.program).semantic;
-    let scoping = semantic.scoping();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out: Vec<Diagnostic> = Vec::new();
-    for (name, refs) in scoping.root_unresolved_references().iter() {
-        if !is_checked(name) || is_ambient(name) || extra.contains(*name) || seen.contains(*name) {
+    #[cfg(not(feature = "typed-checker"))]
+    {
+        let _ = (file, source, extra);
+        Vec::new()
+    }
+}
+
+/// What the typed reads answered for one text.
+///
+/// A refusal is **not** "no difference": the `oxc` arm keeps the answer and the C3 gate counts
+/// the three refusal kinds on their own, so no caller can read a refusal as "no violation"
+/// (`FRONTEND-OXC-SURVEY` §4.1 common guardrail: parse failures and non-empty recovery regions
+/// are counted explicitly).
+/// The typed reads' answer for one text: the two questions answered, or a refusal.
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+enum TypedAnswer {
+    /// The typed reads answered the two questions.
+    Diagnostics(Vec<Diagnostic>),
+    /// No reading: the grammar refused the text, the tree held recovery regions, or the text
+    /// writes a binding shape the query layer does not answer. The answer is no diagnostics,
+    /// which is what an unparsable file gets.
+    Refused,
+}
+
+/// Run the typed arm on one text: parse, refuse on recovery, then the two readings.
+///
+/// The returned enum is the explicit form of every outcome, so the gate can count the refusals
+/// by kind and the production path can fall back to [`check_file_with_oxc`] with the refused
+/// shape still named.
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn typed_answer(file: &str, source: &str, extra: &HashSet<String>) -> TypedAnswer {
+    let tree = match SyntaxTree::parse(source) {
+        Ok(tree) => tree,
+        Err(_) => return TypedAnswer::Refused,
+    };
+    if !tree.errors().is_empty() {
+        return TypedAnswer::Refused;
+    }
+    match typed_diagnostics(&tree, source, file, extra) {
+        Ok(diagnostics) => TypedAnswer::Diagnostics(diagnostics),
+        Err(_) => TypedAnswer::Refused,
+    }
+}
+
+/// The typed arm of [`check_file_with`]: `names::reference_spans` (the references,
+/// `syntax/query/names.rs:83`) resolved by `Symbols::resolve` (`syntax/query/symbol.rs:164`),
+/// plus `Declarations::entries` (`syntax/query/decl.rs:216`) whose members'
+/// `Member::class_element_kind` (`syntax/ast/decl.rs:1069`) separates getters and setters from
+/// methods.
+///
+/// `None` when [`typed_answer`] refused the text (parse failure, recovery regions, or a binding
+/// shape [`TypedFacts`] documents as unanswered): the caller keeps the `oxc` answer, and the
+/// refusal is a named [`TypedAnswer`] outcome rather than an empty `Vec`.
+#[cfg(feature = "syntax")]
+#[cfg(feature = "typed-checker")]
+fn check_file_with_typed(
+    file: &str,
+    source: &str,
+    extra: &HashSet<String>,
+) -> Option<Vec<Diagnostic>> {
+    match typed_answer(file, source, extra) {
+        TypedAnswer::Diagnostics(diagnostics) => Some(diagnostics),
+        TypedAnswer::Refused => None,
+    }
+}
+
+/// The typed arm's answer on a tree the grammar accepted: the two readings, sorted by
+/// `(line, column)` exactly as [`check_file_with_oxc`] sorts its own.
+///
+/// `Err` carries the binding shape the typed reads do not answer (see
+/// [`TypedAnswer::Unsupported`]).
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn typed_diagnostics(
+    tree: &SyntaxTree,
+    source: &str,
+    file: &str,
+    extra: &HashSet<String>,
+) -> Result<Vec<Diagnostic>, &'static str> {
+    let declarations = Declarations::of(tree);
+    let declaration_starts: HashSet<usize> = declarations
+        .entries()
+        .iter()
+        .filter(|entry| entry.kind() == ItemKind::Class)
+        .map(|entry| entry.span().0)
+        .collect();
+    let facts = TypedFacts::of(tree, source, &declaration_starts)?;
+    let mut out = unresolved_references_typed(tree, source, file, extra, &facts);
+    out.extend(member_collisions_typed(source, &declarations, &facts));
+    out.sort_by(|a, b| a.line.cmp(&b.line).then(a.column.cmp(&b.column)));
+    Ok(out)
+}
+
+/// The typed reads the reference pass needs that neither `names` nor `Symbols` answers alone.
+///
+/// Two families are collected on one walk of the tree (the C0 walker, `syntax/query/walk.rs`):
+///
+/// * **Tokens that are not references.** A label (`loop:`, `break loop`) and an index
+///   signature's parameter (`[key: string]`) are declarations or names, never references;
+///   `names::reference_spans` records their tokens because it walks every name token, so their
+///   byte starts are collected here and removed from its answer.
+/// * **Bindings the scope tree does not register.** `Symbols` binds declarations, parameters,
+///   imports, type parameters and destructuring declarators; it does not bind a bare `catch
+///   (e)` parameter, a `for (const k in …)` binding, an arrow's bare `x =>` parameter, or the
+///   names a parameter *pattern* introduces beside its first one. Those names are bound inside
+///   one construct, so each is collected with that construct's byte range: a reference of that
+///   spelling inside the range is answered by the construct, not unbound.
+///
+/// The declared class starts are subtracted so [`TypedFacts::extra_classes`] holds only the
+/// classes the declaration index documents it does not collect (a class expression, and a class
+/// written inside another class body) — the two the `oxc` visitor still reaches.
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+struct TypedFacts {
+    /// Byte starts of name tokens that are not references (labels, index-signature names).
+    non_references: HashSet<usize>,
+    /// Byte starts of property names: the name token after a `.` / `?.`, the one rule
+    /// `names::reference_spans` applies positionally. Recomputed here over the whole text and
+    /// through template substitutions, because the `build::lex` token stream holds a template as
+    /// one token — the names inside `${…}` are invisible to the positional walk.
+    property_names: HashSet<usize>,
+    /// Spelling → byte ranges the construct binds it in (`catch (e)`, `for (const k of …)`,
+    /// every parameter pattern name). A reference `Symbols` leaves unresolved inside one of
+    /// those ranges is bound by the construct.
+    scoped: HashMap<String, Vec<(usize, usize)>>,
+    /// Class items the declaration index does not collect, in source order.
+    extra_classes: Vec<Item>,
+}
+
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+impl TypedFacts {
+    fn of(
+        tree: &SyntaxTree,
+        source: &str,
+        declaration_starts: &HashSet<usize>,
+    ) -> Result<TypedFacts, &'static str> {
+        let mut visitor = FactsVisitor {
+            source,
+            declaration_starts,
+            facts: TypedFacts {
+                non_references: HashSet::new(),
+                property_names: property_starts(source),
+                scoped: HashMap::new(),
+                extra_classes: Vec::new(),
+            },
+            unsupported: None,
+        };
+        walk(tree, &mut visitor);
+        match visitor.unsupported {
+            Some(shape) => Err(shape),
+            None => Ok(visitor.facts),
+        }
+    }
+
+    /// `true` when the construct at `span` binds this spelling.
+    fn binds(&self, name: &str, span: (usize, usize)) -> bool {
+        self.scoped.get(name).is_some_and(|ranges| {
+            ranges
+                .iter()
+                .any(|range| range.0 <= span.0 && span.1 <= range.1)
+        })
+    }
+}
+
+/// One walk collecting [`TypedFacts`].
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+struct FactsVisitor<'a> {
+    source: &'a str,
+    declaration_starts: &'a HashSet<usize>,
+    facts: TypedFacts,
+    /// The first binding shape the typed reads do not answer, if one was written.
+    unsupported: Option<&'static str>,
+}
+
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+impl WalkVisitor for FactsVisitor<'_> {
+    fn enter(&mut self, node: &WalkNode, _stack: &WalkStack<'_>) {
+        if self.unsupported.is_some() {
+            return;
+        }
+        if let Some(container) = node.container() {
+            if container.is_function_like() {
+                let mut names: Vec<String> = Vec::new();
+                // A declaration written **without** a body (`declare function f(): T;`, a free
+                // function overload signature) declares its name in file scope; `Symbols` does
+                // not register that rule, and the finder records the declared token as a
+                // reference. A function *expression* name is bound only inside the expression.
+                let mut file_scoped: Option<String> = None;
+                let mut expression_scoped: Option<String> = None;
+                if let Some(member) = node.member() {
+                    collect_parameters(member.parameters(), &mut names);
+                } else if let Some(item) = node.item() {
+                    collect_parameters(item.parameters(), &mut names);
+                    if !item.has_block_body() {
+                        file_scoped = item.name();
+                    }
+                }
+                if let Some(atom) = node.atom() {
+                    if let Some(arrow) = atom.arrow_parts() {
+                        for parameter in arrow.params() {
+                            if let Some(binding) = parameter.binding() {
+                                collect_binding_names(&binding, &mut names);
+                            }
+                        }
+                    }
+                    if let Some(function) = atom.function_parts() {
+                        collect_parameters(function.parameters(), &mut names);
+                        expression_scoped = function.name();
+                    }
+                }
+                let span = node.content_span();
+                for name in names {
+                    self.facts.scoped.entry(name).or_default().push(span);
+                }
+                if let Some(name) = expression_scoped {
+                    self.facts.scoped.entry(name).or_default().push(span);
+                }
+                if let Some(name) = file_scoped {
+                    self.facts
+                        .scoped
+                        .entry(name)
+                        .or_default()
+                        .push((0, self.source.len()));
+                }
+            }
+            if container == ContainerKind::Class {
+                let class = node
+                    .item()
+                    .or_else(|| node.atom().and_then(|atom| atom.class_item()));
+                if let Some(class) = class {
+                    if !self.declaration_starts.contains(&class.span().0) {
+                        self.facts.extra_classes.push(class.clone());
+                    }
+                }
+            }
+            // An index signature writes a parameter name (`[key: string]`) that is not a
+            // reference; the facade has no property-name node for that spelling, so the name is
+            // read off the member and the member range removes the token.
+            if matches!(
+                container,
+                ContainerKind::Class
+                    | ContainerKind::Component
+                    | ContainerKind::Struct
+                    | ContainerKind::Interface
+            ) {
+                if let Some(item) = node.item() {
+                    for member in item.members() {
+                        if member.class_element_kind() != ClassElementKind::IndexSignature {
+                            continue;
+                        }
+                        let mut answered = false;
+                        if let Some((start, _)) = member.name_span() {
+                            self.facts.non_references.insert(start);
+                            answered = true;
+                        }
+                        if let Some(name) = member.name() {
+                            self.facts
+                                .scoped
+                                .entry(name)
+                                .or_default()
+                                .push(member.span());
+                            answered = true;
+                        }
+                        // `[key: string]` writes its parameter without a property-name node,
+                        // so both facade answers are empty; the parameter is the member
+                        // first identifier token, read off the member own bytes.
+                        if !answered {
+                            let (start, end) = member.span();
+                            let start = start.min(self.source.len());
+                            let end = end.min(self.source.len());
+                            let segment = &self.source[start..end];
+                            let first = crate::build::lex::tokenize(segment)
+                                .into_iter()
+                                .find(|token| token.kind == crate::build::lex::Kind::Ident);
+                            if let Some(token) = first {
+                                self.facts.non_references.insert(start + token.start);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if node.class() != WalkClass::Statement {
+            return;
+        }
+        let Some(item) = node.item() else {
+            return;
+        };
+        match item.statement_shape() {
+            Some(StatementShape::Try(statement)) => {
+                let Some(handler) = statement.handler() else {
+                    return;
+                };
+                match handler.parameter() {
+                    Some(name) => self
+                        .facts
+                        .scoped
+                        .entry(name)
+                        .or_default()
+                        .push(handler.span()),
+                    None if handler.has_parameter() => {
+                        self.unsupported = Some("destructuring catch binding");
+                    }
+                    None => {}
+                }
+            }
+            Some(StatementShape::ForIn(statement)) => match statement.target() {
+                Some(ForInTarget::Binding {
+                    name: Some(name), ..
+                }) => {
+                    self.facts
+                        .scoped
+                        .entry(name)
+                        .or_default()
+                        .push(node.content_span());
+                }
+                Some(ForInTarget::Binding { name: None, .. }) => {
+                    self.unsupported = Some("destructuring for-in binding");
+                }
+                _ => {}
+            },
+            Some(StatementShape::Labeled(statement)) => {
+                if statement.label().is_some() {
+                    self.facts.non_references.insert(node.content_span().0);
+                }
+            }
+            Some(StatementShape::Break(statement)) | Some(StatementShape::Continue(statement)) => {
+                if let Some((start, _)) = statement.label_span() {
+                    self.facts.non_references.insert(start);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Collect every name a formal parameter list binds, recursively through patterns.
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn collect_parameters(parameters: Parameters, out: &mut Vec<String>) {
+    for parameter in parameters {
+        if let Some(binding) = parameter.binding() {
+            collect_binding_names(&binding, out);
+        }
+    }
+}
+
+/// Collect every name one binding position introduces (`{a, b: [c]}`, `...rest`, `x = 1`).
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn collect_binding_names(binding: &BindingPattern, out: &mut Vec<String>) {
+    match binding.kind() {
+        BindingKind::Identifier { name, .. } => out.push(name.clone()),
+        BindingKind::Object(object) => {
+            for (_, value) in &object.properties {
+                collect_binding_names(value, out);
+            }
+            if let Some(rest) = &object.rest {
+                collect_binding_names(rest, out);
+            }
+        }
+        BindingKind::Array(array) => {
+            for element in array.elements.iter().flatten() {
+                collect_binding_names(element, out);
+            }
+            if let Some(rest) = &array.rest {
+                collect_binding_names(rest, out);
+            }
+        }
+        BindingKind::Assignment(assignment) => collect_binding_names(&assignment.left, out),
+        BindingKind::Rest { target, .. } => collect_binding_names(target, out),
+        // A member target (`[a.b] = xs`) binds nothing; its expression is a reference.
+        BindingKind::Expression(_) => {}
+    }
+}
+
+/// Every byte start whose name token follows a `.` (or `?.`), the positional property rule.
+///
+/// A template is one `build::lex` token, so the names inside `${…}` are invisible to the token
+/// stream; `build::lex::template_expressions` hands back the substitutions of a template, and
+/// each is scanned the same way at its own base offset. Comments between the dot and the name
+/// are skipped, which keeps `this.\n/* c */\nname` a property name.
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn property_starts(source: &str) -> HashSet<usize> {
+    let mut out: HashSet<usize> = HashSet::new();
+    collect_property_starts(source, &mut out);
+    out
+}
+
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn collect_property_starts(text: &str, out: &mut HashSet<usize>) {
+    use crate::build::lex::{template_expressions, tokenize, Kind};
+
+    let tokens = tokenize(text);
+    let mut previous: Option<&crate::build::lex::Token<'_>> = None;
+    for token in &tokens {
+        if token.kind == Kind::Comment {
             continue;
         }
-        seen.insert((*name).to_string());
-        let (line, column) = match refs.first() {
-            Some(id) => {
-                let span = semantic.reference_span(scoping.get_reference(*id));
-                let offset = span.start as usize;
-                let prefix = &source[..offset.min(source.len())];
-                let line = prefix.matches('\n').count() + 1;
-                let column = prefix.rsplit('\n').next().map(|s| s.len()).unwrap_or(0) + 1;
-                (line, column)
+        if token.kind == Kind::Template {
+            for segment in template_expressions(token.text) {
+                let base = segment.as_ptr() as usize - text.as_ptr() as usize;
+                let mut inner: HashSet<usize> = HashSet::new();
+                collect_property_starts(segment, &mut inner);
+                out.extend(inner.into_iter().map(|start| start + base));
             }
-            None => (0, 0),
-        };
+        }
+        if previous.is_some_and(|previous| previous.kind == Kind::Punct && previous.text == ".") {
+            out.insert(token.start);
+        }
+        previous = Some(token);
+    }
+}
+
+/// Unbound names on the typed tree: every reference `names::reference_spans` records, kept when
+/// the token is not a label / index-signature name, no construct in [`TypedFacts`] binds it at
+/// that occurrence, and no declaration answers it through `Symbols::resolve`. Each name is
+/// reported once, at the **first** such reference in source order.
+///
+/// `NamesMode::All` is what `oxc`'s `root_unresolved_references` holds: `oxc` records a
+/// reference with either flag word and keeps the unresolved type references beside the value
+/// ones (`oxc_semantic/src/builder.rs:463`), and this pass asks "does a binding answer this
+/// spelling", not "is it read as a value".
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn unresolved_references_typed(
+    tree: &SyntaxTree,
+    source: &str,
+    file: &str,
+    extra: &HashSet<String>,
+    facts: &TypedFacts,
+) -> Vec<Diagnostic> {
+    use crate::syntax::query::names::{self, NamesMode};
+    use crate::syntax::query::symbol::Symbols;
+
+    let symbols = Symbols::of(tree);
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<Diagnostic> = Vec::new();
+    for (span, name) in names::reference_spans(tree, NamesMode::All) {
+        if !is_checked(&name) || is_ambient(&name) || extra.contains(&name) {
+            continue;
+        }
+        if facts.non_references.contains(&span.0) || facts.property_names.contains(&span.0) {
+            continue;
+        }
+        if facts.binds(&name, span) || symbols.resolve(span).is_some() {
+            continue;
+        }
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let (line, column) = position_of(source, span.0);
         out.push(Diagnostic {
             file: file.to_string(),
             line,
@@ -189,32 +704,40 @@ pub(crate) fn check_file_with(
             message: format!("{name} is not defined"),
         });
     }
-    for diagnostic in member_collisions(&parsed.program, source) {
-        out.push(Diagnostic {
-            file: file.to_string(),
-            line: diagnostic.line,
-            column: diagnostic.column,
-            message: diagnostic.message,
-        });
-    }
-    out.sort_by(|a, b| a.line.cmp(&b.line).then(a.column.cmp(&b.column)));
     out
 }
 
-fn source_type_for(file: &str) -> SourceType {
-    if file.ends_with(".ts") || file.ends_with(".ets") {
-        SourceType::ts()
-    } else {
-        SourceType::default()
+/// The one-based line and byte column of a byte offset, spelled exactly like the `oxc` arm's
+/// arithmetic: the prefix's newline count and its last line's byte length. The build prints this
+/// position, so the typed arm reproduces the spelling rather than a character count.
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn position_of(source: &str, offset: usize) -> (usize, usize) {
+    let offset = offset.min(source.len());
+    let prefix = &source[..offset];
+    let line = prefix.matches('\n').count() + 1;
+    let column = prefix.rsplit('\n').next().map(|s| s.len()).unwrap_or(0) + 1;
+    (line, column)
+}
+
+/// Whether a member name is an identifier spelling — the shape `oxc` keeps as
+/// `PropertyKey::StaticIdentifier`.
+///
+/// [`Member::name`] answers the name token's spelling, so a computed name (`[`), a private name
+/// (`#`), a quoted key and a numeric key are the spellings `oxc` drops; every other spelling,
+/// keywords and escaped identifiers included, is an identifier name there.
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn is_identifier_name(name: &str) -> bool {
+    match name.chars().next() {
+        Some(first) => !matches!(first, '"' | '\'' | '`' | '[' | '#' | '0'..='9'),
+        None => false,
     }
 }
 
 /// Whether the pass runs. Set `HVOLT_SEMANTIC=off` to silence it for one invocation.
 pub(crate) fn enabled() -> bool {
-    match std::env::var("HVOLT_SEMANTIC") {
-        Ok(value) => value != "off" && value != "0",
-        Err(_) => true,
-    }
+    trace::enabled(trace::Switch::Semantic)
 }
 
 /// Runs the pass over a project tree.
@@ -325,69 +848,93 @@ fn lower_source(
                 route: None,
             },
         )
+        // This pass reads the text; the AIM currency prints at the boundary.
+        .map(|transpiled| transpiled.text())
         .map_err(|e| format!("{file}: {e}"))
     } else {
-        crate::build::lower::ets_plain::lower(source, kits).map_err(|e| format!("{file}: {e}"))
+        // R7C: a helper-only file is direct AIM; the typed checker reads the source as
+        // written (it parses ArkTS natively), not a printed expansion.
+        match crate::build::lower::ets_plain::lower_to_aim(source, kits) {
+            Ok(crate::build::lower::ets_plain::PlainFile::Aim { direct: true, .. }) => {
+                Ok(source.to_string())
+            }
+            Ok(lowered) => Ok(lowered.text()),
+            Err(e) => Err(format!("{file}: {e}")),
+        }
     }
 }
 
-/// 同类内两个成员用同一个名字：ArkTS 的 `@State x` 会转译成 `get x()` / `set x()` 加一个
-/// `__x` 字段，所以它和手写的同名方法落进同一个类体。运行时字段压过方法，调用点拿到的是
-/// 值而不是函数（`sdkState is not callable`，2026-11-12 的应用闪退）。
+/// The typed arm of [`member_collisions`]: `Declarations::entries`
+/// (`syntax/query/decl.rs:216`) gives the class declarations, and
+/// `Member::class_element_kind` (`syntax/ast/decl.rs:1069`) answers getter / setter / method.
+/// The classes the declaration index documents it does not collect (class expressions, classes
+/// inside a class body) come from [`TypedFacts::extra_classes`], so the walk reaches exactly the
+/// classes the `oxc` visitor reaches.
 ///
-/// hvigor 在 CompileArkTS 阶段以 `Duplicate identifier '<name>'` 拒绝这种文件，这里对齐它。
-///
-/// 两种合法形态必须放过：`get x()` / `set x()` 成对出现算同一个成员；方法重载是同名的多个
-/// 方法声明。冲突只发生在「访问器」与「普通方法」之间。
-struct MemberCollisions {
-    found: Vec<(String, u32)>,
-}
-
-impl<'a> Visit<'a> for MemberCollisions {
-    fn visit_class(&mut self, class: &Class<'a>) {
-        let mut accessors: HashSet<String> = HashSet::new();
-        let mut methods: Vec<(String, u32)> = Vec::new();
-        for element in &class.body.body {
-            if let ClassElement::MethodDefinition(method) = element {
-                let name = match &method.key {
-                    PropertyKey::StaticIdentifier(ident) => ident.name.to_string(),
-                    _ => continue,
-                };
-                match method.kind {
-                    MethodDefinitionKind::Get | MethodDefinitionKind::Set => {
-                        accessors.insert(name);
-                    }
-                    MethodDefinitionKind::Method => methods.push((name, method.span.start)),
-                    _ => {}
-                }
-            }
-        }
-        for (name, start) in methods {
-            if accessors.contains(&name) {
-                self.found.push((name, start));
-            }
-        }
-        oxc_ast_visit::walk::walk_class(self, class);
-    }
-}
-
-fn member_collisions(program: &Program, source: &str) -> Vec<Diagnostic> {
-    let mut visit = MemberCollisions { found: Vec::new() };
-    visit.visit_program(program);
+/// The question is the `oxc` visitor's, item for item: a `Method` whose name an accessor of the
+/// same class body already writes is a collision, reported at the method member's own start —
+/// the coordinate `oxc`'s `MethodDefinition.span.start` answers (the element's first token, its
+/// modifiers included). `oxc` keeps only a `PropertyKey::StaticIdentifier`, so computed,
+/// private, quoted and numeric names are not candidates here either.
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn member_collisions_typed(
+    source: &str,
+    declarations: &Declarations,
+    facts: &TypedFacts,
+) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = Vec::new();
-    for (name, start) in visit.found {
-        let offset = (start as usize).min(source.len());
-        let prefix = &source[..offset];
-        let line = prefix.matches('\n').count() + 1;
-        let column = prefix.rsplit('\n').next().map(|s| s.len()).unwrap_or(0) + 1;
+    for entry in declarations.entries() {
+        if entry.kind() == ItemKind::Class {
+            collisions_of_class(entry.declaration(), source, &mut out);
+        }
+    }
+    for class in &facts.extra_classes {
+        collisions_of_class(class, source, &mut out);
+    }
+    out
+}
+
+/// One class body's collision reading, shared by the declaration index and the walker's extras.
+#[cfg(feature = "syntax")]
+#[cfg(any(feature = "typed-checker", all(test, feature = "syntax")))]
+fn collisions_of_class(class: &Item, source: &str, out: &mut Vec<Diagnostic>) {
+    let mut accessors: HashSet<String> = HashSet::new();
+    let mut methods: Vec<(String, usize)> = Vec::new();
+    for member in class.members() {
+        let kind = member.class_element_kind();
+        let is_accessor = matches!(kind, ClassElementKind::Getter | ClassElementKind::Setter);
+        let is_method = kind == ClassElementKind::Method;
+        if !is_accessor && !is_method {
+            continue;
+        }
+        if member.is_computed() || member.is_private() {
+            continue;
+        }
+        let Some(name) = member.name() else {
+            continue;
+        };
+        if !is_identifier_name(&name) {
+            continue;
+        }
+        if is_accessor {
+            accessors.insert(name);
+        } else {
+            methods.push((name, member.span().0));
+        }
+    }
+    for (name, start) in methods {
+        if !accessors.contains(&name) {
+            continue;
+        }
+        let (line, column) = position_of(source, start);
         out.push(Diagnostic {
             file: String::new(),
             line,
             column,
-            message: format!("Duplicate identifier '{}'", name),
+            message: format!("Duplicate identifier '{name}'"),
         });
     }
-    out
 }
 
 /// Whether the file's own import statements mention the reported name.
@@ -486,7 +1033,10 @@ mod tests {
     #[test]
     fn a_file_the_parser_rejects_is_skipped() {
         // A decorator form the TypeScript parser does not accept must not become a name report.
-        let source = "@Entry\n@Component\nstruct Page {\n  build() { nonsense() }\n}\n";
+        // The typed grammar reads ArkTS spelling, so the skipped case has to be a text the
+        // grammar itself cannot place without a recovery region (`let x = ;`). C3 keeps the
+        // skip contract and only changes which reader notices the unreadable text.
+        let source = "function f(): void {\n  let x = ;\n}\n";
         let found = check_file("demo.ets", source);
         assert!(
             found.is_empty(),

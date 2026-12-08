@@ -348,114 +348,41 @@ pub fn split_top_level_commas(body: &str) -> Vec<String> {
     pieces
 }
 
-/// The decorators and export modifier attached to the declaration of `name`.
+/// The text of a declaration together with the comments written directly above it.
 ///
-/// The AST reports decorators on a class, but ArkTS also allows them ahead of `export`
-/// (`@Entry @Component export struct X`), where they do not belong to the class node. Reading
-/// them from the token stream accepts every ordering.
-pub fn declaration_attributes(source: &str, name: &str) -> (Vec<String>, bool) {
-    let tokens = tokenize(source);
-    let mut decorators = Vec::new();
-    let mut exported = false;
-    for (index, token) in tokens.iter().enumerate() {
-        let is_decl =
-            token.kind == Kind::Ident && (token.text == "struct" || token.text == "class");
-        if !is_decl {
-            continue;
-        }
-        let Some(next) = tokens.get(index + 1) else {
-            continue;
-        };
-        if next.kind != Kind::Ident || next.text != name {
-            continue;
-        }
-        // Walk backwards over the modifier list that precedes the declaration. A decorator's
-        // arguments sit *after* its name, so meeting `)` means jumping back over the whole
-        // argument list before the name and its `@` are reachable.
-        let mut back = index;
-        loop {
-            while back > 0 && tokens[back - 1].kind == Kind::Comment {
-                back -= 1;
-            }
-            if back == 0 {
-                break;
-            }
-            let prev = &tokens[back - 1];
-            if prev.kind == Kind::Ident && (prev.text == "export" || prev.text == "default") {
-                exported |= prev.text == "export";
-                back -= 1;
-                continue;
-            }
-            if prev.is_punct(')') {
-                match matching_open(&tokens, back - 1) {
-                    Some(open) => {
-                        back = open;
-                        continue;
-                    }
-                    None => break,
-                }
-            }
-            if prev.kind == Kind::Ident && back >= 2 && tokens[back - 2].is_punct('@') {
-                decorators.push(prev.text.to_string());
-                back -= 2;
-                continue;
-            }
+/// Comments are tokens, so the text a declaration owns is found by walking back over comment
+/// tokens whose end is separated from the declaration by whitespace only. No line arithmetic is
+/// involved, and a comment sharing a line with the declaration is included.
+pub(crate) fn with_leading_comments(text: &str, start: usize, end: usize) -> String {
+    let end = end.min(text.len());
+    let mut from = start.min(text.len());
+    let tokens = tokenize(text);
+    while let Some(previous) = tokens.iter().rev().find(|t| t.end <= from) {
+        if previous.kind != Kind::Comment {
             break;
         }
-        decorators.reverse();
-        return (decorators, exported);
+        if !text[previous.end..from].chars().all(char::is_whitespace) {
+            break;
+        }
+        from = previous.start;
     }
-    (decorators, false)
+    text[from..end].to_string()
 }
 
-/// The index of the token opening the group closed at `close`.
-fn matching_open(tokens: &[Token<'_>], close: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut i = close;
-    loop {
-        let token = tokens.get(i)?;
-        if token.kind == Kind::Punct {
-            if matches!(token.text, ")" | "]" | "}") {
-                depth += 1;
-            } else if matches!(token.text, "(" | "[" | "{") {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-        }
-        if i == 0 {
-            return None;
-        }
-        i -= 1;
-    }
+/// Collapse layout and quoting so a test can assert on what a lowering wrote rather than on
+/// how it laid it out. The staged text keeps the source's own spelling, so a comparison of
+/// generated code normalises the two things a golden is not about.
+#[cfg(test)]
+pub(crate) fn flattened(text: &str) -> String {
+    text.replace('"', "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn attributes_are_read_ahead_of_export() {
-        let source = "@Entry\n@Component\nexport struct LocalBuilderView {\n}\n";
-        let (decorators, exported) = declaration_attributes(source, "LocalBuilderView");
-        assert_eq!(
-            decorators,
-            vec!["Entry".to_string(), "Component".to_string()]
-        );
-        assert!(exported);
-    }
-
-    #[test]
-    fn attributes_are_read_with_arguments() {
-        let source = "@Component\n@Preview({ title: 'x' })\nexport default struct Card {\n}\n";
-        let (decorators, exported) = declaration_attributes(source, "Card");
-        assert_eq!(
-            decorators,
-            vec!["Component".to_string(), "Preview".to_string()]
-        );
-        assert!(exported);
-    }
 
     #[test]
     fn a_template_substitution_does_not_leak_braces() {

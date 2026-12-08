@@ -19,6 +19,8 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
+use crate::build::stage::trace::Switch;
+
 /// Frame flag in front of every packet (`define.h`: `PACKET_FLAG = "HW"`).
 const PACKET_FLAG: [u8; 2] = *b"HW";
 /// Protocol version written into every `PayloadHead` (`define.h`: `VER_PROTOCOL = 0x01`).
@@ -562,11 +564,11 @@ pub fn shell(
     timeout: Duration,
 ) -> Result<String, String> {
     let mut conn = HdcConn::connect_device(addr, timeout)?;
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!("[shell] connected");
     }
     handshake(&mut conn, addr, version, identity)?;
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!("[shell] handshake ok");
     }
     let channel = rand::random::<u32>() & 0x7fff_ffff;
@@ -590,7 +592,7 @@ pub fn shell(
     // session (connection closed right after). Command frames travel on a new
     // (random) task channel and are checked against the session auth state.
     conn.send_packet(protect, &cmdline)?;
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!("[shell] sent {} bytes", cmdline.len());
     }
     // The device answers on the channel and then keeps the session open, so a
@@ -605,7 +607,7 @@ pub fn shell(
         match conn.recv_packet() {
             Ok((p, payload)) => {
                 pkts += 1;
-                if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+                if Switch::UsbDebug.on() {
                     eprintln!(
                         "[shell] pkt {} chan={} flag={} len={} hex={:02x?}",
                         pkts,
@@ -631,14 +633,14 @@ pub fn shell(
                 }
             }
             Err(e) => {
-                if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+                if Switch::UsbDebug.on() {
                     eprintln!("[shell] recv end: {e}");
                 }
                 break;
             }
         }
     }
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!("[shell] done pkts={} out_len={}", pkts, output.len());
     }
     Ok(output)
@@ -955,7 +957,7 @@ pub fn install(
     // creates the task for WAKEUP_SLAVETASK, then routes APP_* frames to it),
     // then announce the install.
     conn.send_packet(frame(CMD_KERNEL_WAKEUP_SLAVETASK), &[])?;
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!("[install] wakeup sent");
     }
     // No ack for the wakeup frame: the daemon creates the task and moves on
@@ -981,11 +983,11 @@ pub fn install(
     put_uint(&mut config, 9, 0);
     put_str(&mut config, 10, "install");
     put_str(&mut config, 11, "");
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!("[install] app_check sending {} bytes", config.len());
     }
     conn.send_packet(frame(CMD_APP_CHECK), &config)?;
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!("[install] app_check sent, waiting ack");
     }
     // The daemon opens the staging file asynchronously and answers APP_BEGIN;
@@ -1038,13 +1040,13 @@ pub fn install(
         conn.send_packet(frame(CMD_APP_DATA), &payload)?;
         pos += chunk.len() as u64;
     }
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!("[install] {} bytes sent, awaiting result", pos);
     }
     // The daemon installs once the byte count matches the announced size, then
     // replies with the outcome (mode byte + text).
     let (_, mut reply) = conn.recv_packet()?;
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!(
             "[install] result frame {} bytes hex={:02x?}",
             reply.len(),
@@ -1070,7 +1072,7 @@ pub fn install(
         String::from_utf8_lossy(&reply).to_string()
     };
     let text = text.trim().to_string();
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!("[install] device says: {text}");
     }
     // The daemon reports failure as plain text ("error: failed to install …"); a
@@ -1155,7 +1157,7 @@ fn handshake(
 
 fn exchange(conn: &mut HdcConn, message: &SessionHandShake) -> Result<SessionHandShake, String> {
     let encoded = message.encode();
-    if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+    if Switch::UsbDebug.on() {
         eprintln!(
             "[frame] send handshake {}B tail={:02x?}",
             encoded.len(),
@@ -1171,7 +1173,7 @@ fn exchange(conn: &mut HdcConn, message: &SessionHandShake) -> Result<SessionHan
         if reply.auth_type != AUTH_NONE || !reply.buf.is_empty() {
             return Ok(reply);
         }
-        if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+        if Switch::UsbDebug.on() {
             eprintln!("[frame] skipping lead-in handshake frame {}", payload.len());
         }
     }
@@ -1323,7 +1325,7 @@ impl HdcConn {
             .read_exact(&mut head_buf)
             .map_err(|e| format!("recv head: {e}"))?;
         let head = PayloadHead::decode(&head_buf)?;
-        if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+        if Switch::UsbDebug.on() {
             eprintln!(
                 "[frame] recv head {:02x?} hs={} ds={}",
                 head_buf, head.head_size, head.data_size
@@ -1337,7 +1339,7 @@ impl HdcConn {
         self.stream
             .read_exact(&mut payload)
             .map_err(|e| format!("recv payload: {e}"))?;
-        if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+        if Switch::UsbDebug.on() {
             eprintln!(
                 "[frame] recv protect {:02x?} payload {:02x?}",
                 &protect_buf[..protect_buf.len().min(8)],
