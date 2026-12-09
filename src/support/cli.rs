@@ -755,6 +755,18 @@ pub enum DevAction {
         #[arg(short = 'd', long)]
         device: Option<String>,
     },
+    /// One read-only PNG screenshot plus its manifest
+    Capture {
+        /// output PNG path (default: hvolt-capture-<ts>.png)
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long = "device")]
+        device: Option<String>,
+    },
     /// One read-only performance time series (CPU/load/memory)
     Perf {
         #[command(subcommand)]

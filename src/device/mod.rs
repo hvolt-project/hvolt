@@ -1,5 +1,6 @@
 // device: the hdc wire protocol, its transports, and the device-facing commands.
 
+pub(crate) mod capture;
 pub(crate) mod devtools;
 pub(crate) mod diag;
 pub(crate) mod fault;
@@ -19,6 +20,8 @@ pub(crate) mod ui;
 #[cfg(feature = "usb")]
 pub(crate) mod usb;
 
+#[cfg(test)]
+mod capture_tests;
 #[cfg(test)]
 mod diag_tests;
 #[cfg(test)]

@@ -391,6 +391,7 @@ mod payload_tests {
                 "device.ui" => crate::cli::device::ui_data(&sample_ui_dump()),
                 "device.trace" => crate::cli::device::trace_data(&sample_trace_record()),
                 "device.perf" => crate::cli::device::perf_data(&sample_perf()),
+                "device.capture" => crate::cli::device::capture_data(&sample_capture()),
                 "test" => crate::cli::test::sample_data(),
                 "analyze" => crate::cli::analyze::sample_data(),
                 other => panic!("{other}: a supported command without a payload builder"),
@@ -485,6 +486,21 @@ mod payload_tests {
                 args: "[sysmgr-main]".into(),
             },
         ]
+    }
+
+    /// One 1316x2832 screenshot with its manifest.
+    fn sample_capture() -> crate::device::capture::Capture {
+        crate::device::capture::Capture {
+            path: std::path::PathBuf::from("hvolt-capture-20261209T191500Z.png"),
+            bytes: 4_036_681,
+            sha256: DIGEST.to_string(),
+            manifest_path: std::path::PathBuf::from(
+                "hvolt-capture-20261209T191500Z.png.manifest.json",
+            ),
+            manifest_sha256: DIGEST.to_string(),
+            width: 1316,
+            height: 2832,
+        }
     }
 
     /// Two samples of a four-core device; the first has no CPU percentage yet and load is denied.

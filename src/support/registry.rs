@@ -430,9 +430,15 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.capture",
-        about: "设备插件采集与导出",
+        about: "设备截图采集（uitest screenCap → PNG + manifest，原子落盘，不覆盖）",
         capabilities: &["DEV-16"],
         target_scope: TargetScope::Device,
+        data: Some("device.capture.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "capture", "-o", "shot.png"],
+            why: "uitest screenCap 到临时路径 → hvolt 文件通道拉回 → PNG 头校验 → PNG+manifest；已有文件拒绝覆盖",
+        }],
         ..UNTESTED
     },
     // Tested on hardware 2026-12-09: M3-UI-TRACE-PRIMITIVES.md (dumpLayout) and

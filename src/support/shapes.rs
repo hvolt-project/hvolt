@@ -511,6 +511,21 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.capture.data",
+        doc: "`device.capture` 的结果载荷：PNG、尺寸与 manifest",
+        fields: &[
+            field("path", Ty::Str, Presence::Required, "本地 PNG 路径"),
+            field("bytes", Ty::UInt, Presence::Required, "PNG 字节数"),
+            field("sha256", Ty::Str, Presence::Required, "PNG 摘要"),
+            field("manifest_path", Ty::Str, Presence::Required, "manifest 路径"),
+            field("manifest_sha256", Ty::Str, Presence::Required, "manifest 摘要"),
+            field("width", Ty::UInt, Presence::Required, "像素宽"),
+            field("height", Ty::UInt, Presence::Required, "像素高"),
+            field("mime", Ty::Str, Presence::Required, "MIME（image/png）"),
+            field("truncated", Ty::Bool, Presence::Required, "是否截断（本工具不截断）"),
+        ],
+    },
+    Shape {
         id: "device.perf.core",
         doc: "一个核心在一个采样间隔内的占用",
         fields: &[

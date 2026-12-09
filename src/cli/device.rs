@@ -87,6 +87,7 @@ pub(crate) fn device_dispatch(action: DevAction) -> Result<(), Error> {
             json,
             device,
         } => diag(out, max_log_bytes, max_log_lines, json, device),
+        crate::support::cli::DevAction::Capture { out, json, device } => capture(out, json, device),
         crate::support::cli::DevAction::Perf { action } => perf(action),
         crate::support::cli::DevAction::Ui { action } => device_ui(action),
         crate::support::cli::DevAction::Trace { action } => trace(action),
@@ -530,6 +531,88 @@ fn diag_error(error: crate::device::diag::DiagError) -> Error {
         DiagError::Archive(_) => "DEVICE.DIAG",
     };
     Error::new(code(text), error.to_string())
+}
+
+// ─── device.capture ────────────────────────────────────────────────
+
+/// `hvolt device capture`: one PNG screenshot, a manifest, never an overwrite.
+pub(crate) fn capture(
+    out: Option<std::path::PathBuf>,
+    json: bool,
+    device: Option<String>,
+) -> Result<(), Error> {
+    let started = std::time::Instant::now();
+    let path = out.unwrap_or_else(default_capture_path);
+    if path.exists() {
+        let error = Error::new(
+            code("CLI.USAGE"),
+            format!("refusing to overwrite an existing file: {}", path.display()),
+        );
+        return Err(fail_with(error, "device.capture", &started, json));
+    }
+    let idle = crate::device::capture::CAPTURE_IDLE;
+    let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+    let _ = addr;
+    let remote = format!("/data/local/tmp/hvt-cap-{}.png", std::process::id());
+    let shot = crate::device::capture::capture(&mut conn, &remote, &path, idle)
+        .map_err(|error| fail_with(capture_error(error), "device.capture", &started, json))?;
+    let envelope = Envelope::new("device.capture")
+        .with_duration_ms(elapsed_ms(&started))
+        .with_data(capture_data(&shot));
+    if json {
+        print_envelope(&envelope);
+    } else {
+        println!(
+            "✓ {} ({}x{}, {} bytes, sha256 {})",
+            shot.path.display(),
+            shot.width,
+            shot.height,
+            shot.bytes,
+            &shot.sha256[..16.min(shot.sha256.len())]
+        );
+        println!("  manifest: {}", shot.manifest_path.display());
+    }
+    Ok(())
+}
+
+fn default_capture_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(format!(
+        "hvolt-capture-{}.png",
+        crate::device::diag::utc_string(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or(0)
+        )
+        .replace([':', '-'], "")
+    ))
+}
+
+pub(crate) fn capture_data(shot: &crate::device::capture::Capture) -> serde_json::Value {
+    serde_json::json!({
+        "path": shot.path.display().to_string(),
+        "bytes": shot.bytes,
+        "sha256": shot.sha256,
+        "manifest_path": shot.manifest_path.display().to_string(),
+        "manifest_sha256": shot.manifest_sha256,
+        "width": shot.width,
+        "height": shot.height,
+        "mime": "image/png",
+        "truncated": false,
+    })
+}
+
+fn capture_error(error: crate::device::capture::CaptureError) -> Error {
+    use crate::device::capture::CaptureError;
+    let code_name = match &error {
+        CaptureError::Permission(_) => "DEVICE.PERMISSION",
+        CaptureError::Transport(_) => "DEVICE.TRANSPORT",
+        CaptureError::Remote(_) => "DEVICE.REMOTE",
+        CaptureError::Protocol(_) => "DEVICE.REMOTE",
+        CaptureError::Usage(_) => "CLI.USAGE",
+        CaptureError::Io(_) => "IO",
+    };
+    Error::new(code(code_name), error.to_string())
 }
 
 // ─── device.perf ───────────────────────────────────────────────────
