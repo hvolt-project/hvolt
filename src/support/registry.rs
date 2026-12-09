@@ -137,6 +137,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         path: "test",
         about: "执行声明的测试套件",
         capabilities: &["DEV-29", "DEV-30"],
+        data: Some("test.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["test", "--json"],
+            why: "跑 [test] 声明的只读 UI 断言：每步落一份 dumpLayout 原始 JSON，结果给 data.steps[]",
+        }],
         ..UNTESTED
     },
     CommandSpec {

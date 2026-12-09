@@ -391,6 +391,7 @@ mod payload_tests {
                 "device.ui" => crate::cli::device::ui_data(&sample_ui_dump()),
                 "device.trace" => crate::cli::device::trace_data(&sample_trace_record()),
                 "device.perf" => crate::cli::device::perf_data(&sample_perf()),
+                "test" => crate::cli::test::sample_data(),
                 other => panic!("{other}: a supported command without a payload builder"),
             };
             registry_schema::validate(&payload, &registry_schema::render(shape))

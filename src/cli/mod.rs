@@ -21,6 +21,7 @@ pub mod pack;
 pub(crate) mod project;
 pub(crate) mod sdk;
 pub(crate) mod sign;
+pub(crate) mod test;
 
 use crate::support::cli::Command;
 use crate::support::cli::DepsCommand;
@@ -34,6 +35,19 @@ use crate::support::result::Error;
 pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
     match command {
         Command::Device { action } => device::device_dispatch(action),
+        Command::Test {
+            suites,
+            all,
+            json,
+            out,
+            device,
+        } => test::run(test::TestArgs {
+            suites,
+            all,
+            json,
+            out,
+            device,
+        }),
         other => {
             legacy(other);
             Ok(())
@@ -44,8 +58,9 @@ pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
 /// The families that still own their exit codes.
 fn legacy(command: Command) {
     match command {
-        // Handled in `dispatch`: the device leaves answer with the contract's `Error`.
+        // Handled in `dispatch`: the device and test leaves answer with the contract's `Error`.
         Command::Device { .. } => {}
+        Command::Test { .. } => {}
         Command::Deps { action } => match action {
             DepsCommand::List => deps::list(),
             DepsCommand::Verify => deps::verify(),

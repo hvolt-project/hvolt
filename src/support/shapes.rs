@@ -983,6 +983,143 @@ pub static SHAPES: &[Shape] = &[
             ),
         ],
     },
+    Shape {
+        id: "test.data",
+        doc: "`test` 的结果载荷：声明套件与每一步的只读断言",
+        fields: &[
+            field("task_id", Ty::Str, Presence::Required, "本次运行的目录名"),
+            field("device", Ty::Str, Presence::Nullable, "目标设备"),
+            field(
+                "suites",
+                Ty::RefList("test.suite"),
+                Presence::Required,
+                "每个套件的汇总",
+            ),
+            field(
+                "steps",
+                Ty::RefList("test.step"),
+                Presence::Required,
+                "按执行顺序的步骤结果",
+            ),
+            field(
+                "counts",
+                Ty::Ref("test.counts"),
+                Presence::Required,
+                "步骤计数",
+            ),
+            field("stop", Ty::Ref("test.stop"), Presence::Required, "停止原因"),
+        ],
+    },
+    Shape {
+        id: "test.suite",
+        doc: "一个套件的执行汇总",
+        fields: &[
+            field("name", Ty::Str, Presence::Required, "套件名"),
+            field("kind", Ty::Str, Presence::Required, "套件类型"),
+            field("bundle", Ty::Str, Presence::Required, "目标 bundle"),
+            field("steps", Ty::UInt, Presence::Required, "声明的步骤数"),
+            field("passed", Ty::UInt, Presence::Required, "通过数"),
+            field("failed", Ty::UInt, Presence::Required, "失败数"),
+        ],
+    },
+    Shape {
+        id: "test.step",
+        doc: "一步只读断言的执行结果与证据",
+        fields: &[
+            field("index", Ty::UInt, Presence::Required, "步骤序号"),
+            field("suite", Ty::Str, Presence::Required, "所属套件"),
+            field("action", Ty::Str, Presence::Required, "步骤动作"),
+            field("ok", Ty::Bool, Presence::Required, "断言是否成立"),
+            field("duration_ms", Ty::UInt, Presence::Required, "耗时（毫秒）"),
+            field(
+                "selector",
+                Ty::Ref("test.selector"),
+                Presence::Required,
+                "使用的选择器",
+            ),
+            field(
+                "match",
+                Ty::Ref("test.match"),
+                Presence::Nullable,
+                "命中的节点",
+            ),
+            field(
+                "artifacts",
+                Ty::RefList("test.artifact"),
+                Presence::Required,
+                "该步产出的文件",
+            ),
+            field(
+                "error",
+                Ty::Ref("test.error"),
+                Presence::Nullable,
+                "失败原因",
+            ),
+        ],
+    },
+    Shape {
+        id: "test.selector",
+        doc: "选择器：每个设置了的字段都必须匹配",
+        fields: &[
+            field("resource_id", Ty::Str, Presence::Nullable, "组件 id"),
+            field("text", Ty::Str, Presence::Nullable, "文本（精确）"),
+            field("text_contains", Ty::Str, Presence::Nullable, "文本（子串）"),
+            field("node_type", Ty::Str, Presence::Nullable, "组件类型"),
+            field("index", Ty::UInt, Presence::Nullable, "多命中时的下标"),
+        ],
+    },
+    Shape {
+        id: "test.match",
+        doc: "命中的节点与命中数",
+        fields: &[
+            field("node_path", Ty::Str, Presence::Required, "树内路径"),
+            field("node_type", Ty::Str, Presence::Nullable, "组件类型"),
+            field("bounds", Ty::Str, Presence::Nullable, "边界字符串"),
+            field("text", Ty::Str, Presence::Nullable, "文本"),
+            field("resource_id", Ty::Str, Presence::Nullable, "组件 id"),
+            field(
+                "matches",
+                Ty::UInt,
+                Presence::Required,
+                "选择器命中的节点数",
+            ),
+        ],
+    },
+    Shape {
+        id: "test.artifact",
+        doc: "本次运行产出的一个文件",
+        fields: &[
+            field("kind", Ty::Str, Presence::Required, "文件种类"),
+            field("path", Ty::Str, Presence::Required, "相对运行目录的路径"),
+            field("bytes", Ty::UInt, Presence::Required, "字节数"),
+            field("sha256", Ty::Str, Presence::Required, "摘要"),
+        ],
+    },
+    Shape {
+        id: "test.counts",
+        doc: "步骤计数",
+        fields: &[
+            field("steps", Ty::UInt, Presence::Required, "执行步数"),
+            field("passed", Ty::UInt, Presence::Required, "通过"),
+            field("failed", Ty::UInt, Presence::Required, "失败"),
+        ],
+    },
+    Shape {
+        id: "test.stop",
+        doc: "停止原因与出错步骤",
+        fields: &[
+            field("reason", Ty::Str, Presence::Required, "停止原因"),
+            field("at_step", Ty::UInt, Presence::Nullable, "停止时所在的步骤"),
+        ],
+    },
+    Shape {
+        id: "test.error",
+        doc: "一步失败的错误码与原文",
+        fields: &[
+            field("code", Ty::Str, Presence::Required, "错误码"),
+            field("message", Ty::Str, Presence::Required, "失败原因"),
+        ],
+    },
 ];
 
 /// The event shapes registered so far: the pipeline events `result::event` emits. Nested

@@ -256,6 +256,26 @@ pub const CODES: &[CodeSpec] = &[
         exit: Exit::Failed,
         retryable: false,
     },
+    // The test runner: a step this build refuses, a target-window mismatch, and the run's own
+    // assertion failures. Longest-prefix matching keeps the two specific rows ahead of `TEST`.
+    CodeSpec {
+        prefix: "TEST.STEP.UNSUPPORTED",
+        stage: Stage::Usage,
+        exit: Exit::Precondition,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "TEST.SCOPE",
+        stage: Stage::Remote,
+        exit: Exit::Precondition,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "TEST",
+        stage: Stage::Remote,
+        exit: Exit::Failed,
+        retryable: false,
+    },
 ];
 
 /// A registered error code.

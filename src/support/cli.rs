@@ -353,6 +353,24 @@ pub enum Command {
         #[arg(long, value_parser = parse_size)]
         size_limit: Option<u64>,
     },
+    /// Run the test suites declared under [test] (read-only UI assertions in this build)
+    Test {
+        /// Suite name(s) to run; omit to run every declared suite
+        #[arg(value_name = "SUITE")]
+        suites: Vec<String>,
+        /// Run every declared suite explicitly (the default when no name is given)
+        #[arg(long)]
+        all: bool,
+        /// Answer with the result envelope instead of the step lines
+        #[arg(long)]
+        json: bool,
+        /// Output directory for the run and its artifacts (default: [test].out_dir)
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+        /// Target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
+    },
     /// Parse every .ets under a directory and report which ones the component parser rejects
     ParseReport {
         /// directory to scan (default: current)
