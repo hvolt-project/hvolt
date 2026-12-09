@@ -43,6 +43,21 @@ pub struct HnpDeclaration {
     /// join the payload under `libs/<abi>/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<String>,
+    /// `hnpPackages[].type` in the owning HAP's `module.json`: `public` or `private`.
+    #[serde(default = "default_package_type", rename = "type")]
+    pub package_type: String,
+    /// HAP module that owns the package (the one whose `module.json` lists it and whose
+    /// archive carries `hnp/<abi>/<name>.hnp`). Default: the first HAP package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hap: Option<String>,
+    /// ABI the package is embedded under. Default: the single ABI of `modules`' built libs;
+    /// declaring it allows a source-only package (no `modules`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abi: Option<String>,
+}
+
+fn default_package_type() -> String {
+    "private".to_string()
 }
 
 /// Read the `[[app.hnp]]` declarations from `hvolt.toml`.
@@ -88,7 +103,47 @@ pub fn declarations(root_toml: &Path) -> Result<Vec<HnpDeclaration>, String> {
     Ok(declarations)
 }
 
+/// The ABI a package is embedded under: the union of the named modules' built lib directories.
+/// A package rides one ABI per HAP (`hnp/<abi>/<name>.hnp`); several ABI trees would need one
+/// package per ABI, which is not a thing the reference HAP layout supports.
+pub fn package_abi(lib_roots: &[PathBuf]) -> Result<String, String> {
+    let mut abis = std::collections::BTreeSet::new();
+    for root in lib_roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let entries =
+            std::fs::read_dir(root).map_err(|e| format!("read {}: {e}", root.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("read {}: {e}", root.display()))?;
+            if entry
+                .file_type()
+                .map_err(|e| format!("stat {}: {e}", entry.path().display()))?
+                .is_dir()
+            {
+                if let Some(name) = entry.file_name().to_str() {
+                    abis.insert(name.to_string());
+                }
+            }
+        }
+    }
+    match abis.len() {
+        0 => Err("no native libs to name the ABI: declare `abi` or list `modules`".to_string()),
+        1 => Ok(abis.into_iter().next().expect("one abi")),
+        _ => Err(format!(
+            "modules build several ABIs ({}); an HNP rides one ABI per HAP",
+            abis.into_iter().collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
 fn validate_name_version(declaration: &HnpDeclaration) -> Result<(), String> {
+    if declaration.package_type != "public" && declaration.package_type != "private" {
+        return Err(format!(
+            "[app.hnp] '{}': type must be 'public' or 'private', not '{}'",
+            declaration.name, declaration.package_type
+        ));
+    }
     let name = declaration.name.trim();
     if name.is_empty() {
         return Err("[app.hnp]: name is empty".to_string());
@@ -499,6 +554,9 @@ mod tests {
             version: "1.1".to_string(),
             source: source.map(str::to_string),
             modules: modules.iter().map(|module| module.to_string()).collect(),
+            package_type: "private".to_string(),
+            hap: None,
+            abi: None,
         }
     }
 

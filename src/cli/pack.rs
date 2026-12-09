@@ -14,12 +14,15 @@
 //   * a project with an `EntryCard/` directory at its root gets the card resource package
 //     `build/pack.res` (`res_pack`), which the app carries at its root.
 //
-// A `[[app.hnp]]` declaration adds a native software package: `build/<name>.hnp` is assembled
-// from the declared source tree and the built native libs of the named modules (`hnp_pack`),
-// following `hnpcli pack`. The package is standalone; embedding it into a HAP
-// (`--hnp-path`) is a later slice.
+// A `[[app.hnp]]` declaration adds a native software package (`hnp_pack`, following `hnpcli
+// pack`): the payload is assembled from the declared source tree and the built native libs of
+// the named modules, then embedded in its owning HAP the way `app_packing_tool --hnp-path` and
+// the reference module schema place it — `hnp/<abi>/<name>.hnp` in the archive, and
+// `module.hnpPackages[{package, type}]` in that module's `module.json`. The container is signed
+// by the same `sign_app` call as every other package, so the HAP signature covers the HNP; no
+// standalone `.hnp` is left in `build/` as an unsigned deliverable.
 //
-// What pack does not do: HNP installation/running/signing, HAP embedding for HNP,
+// What pack does not do: HNP installation/running (device side), independent HNP signing,
 // HQF/APPQF/patch containers, encryption, SO deduplication, and the atomic-service size limits.
 // Those are named later slices, not silent partial output.
 
@@ -68,6 +71,7 @@ pub fn pack_data(outcome: &PackOutcome) -> serde_json::Value {
 }
 
 /// One package the build planned, replayed from its own intermediate directory.
+#[derive(Clone)]
 struct PlannedPack {
     name: String,
     is_hsp: bool,
@@ -206,15 +210,111 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
         hnp_pack::check(&hnp, project, &roots)?;
     }
 
+    // Resolve every package's owning HAP and embed ABI before any package is written: a
+    // declaration pointing at an HSP (or an unknown module) must fail here, not after the HAP
+    // that was supposed to carry it has already been assembled.
+    let hap_plans: Vec<&PlannedPack> = plans
+        .iter()
+        .filter(|plan| plan.extension() == "hap")
+        .collect();
+    let mut hnp_by_module: std::collections::BTreeMap<String, Vec<&hnp_pack::HnpDeclaration>> =
+        std::collections::BTreeMap::new();
+    for declaration in &hnp {
+        let target = match &declaration.hap {
+            Some(hap) => hap.clone(),
+            None => hap_plans
+                .first()
+                .map(|plan| plan.name.clone())
+                .ok_or_else(|| {
+                    format!(
+                        "[app.hnp] '{}': the project has no HAP package to carry it",
+                        declaration.name
+                    )
+                })?,
+        };
+        let Some(plan) = hap_plans.iter().find(|plan| plan.name == target) else {
+            return Err(format!(
+                "[app.hnp] '{}': hap '{target}' is not a HAP package (declared: {})",
+                declaration.name,
+                hap_plans
+                    .iter()
+                    .map(|plan| plan.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        };
+        let roots: Vec<PathBuf> = declaration
+            .modules
+            .iter()
+            .map(|module| plan_lib_root(module, &plans))
+            .collect::<Result<_, String>>()?;
+        if declaration.abi.is_none() {
+            hnp_pack::package_abi(&roots)?;
+        }
+        let _ = plan;
+        hnp_by_module.entry(target).or_default().push(declaration);
+    }
+
     let build_dir = project.join("build");
+    let hnp_staging = build_dir.join(format!(".hnp-embed-{}", std::process::id()));
+    if !hnp.is_empty() {
+        std::fs::create_dir_all(&hnp_staging)
+            .map_err(|e| format!("create HNP staging {}: {e}", hnp_staging.display()))?;
+    }
+    // Removes the staging tree on every exit path, including an early `?`.
+    struct HnpStaging(PathBuf);
+    impl Drop for HnpStaging {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _hnp_staging_guard = (!hnp.is_empty()).then(|| HnpStaging(hnp_staging.clone()));
+
     let mut packed: Vec<(PlannedPack, PathBuf)> = Vec::with_capacity(plans.len());
-    for plan in plans {
-        let inputs = hap_pack::inputs_from_hvolt_out(&plan.out_dir);
+    for plan in &plans {
+        let mut inputs = hap_pack::inputs_from_hvolt_out(&plan.out_dir);
+        let mut embedded: Vec<String> = Vec::new();
+        if let Some(declarations) = hnp_by_module.get(&plan.name) {
+            for declaration in declarations {
+                let roots: Vec<PathBuf> = declaration
+                    .modules
+                    .iter()
+                    .map(|module| plan_lib_root(module, &plans))
+                    .collect::<Result<_, String>>()?;
+                let abi = match &declaration.abi {
+                    Some(abi) => abi.clone(),
+                    None => hnp_pack::package_abi(&roots)?,
+                };
+                let out = hnp_staging
+                    .join("hnp")
+                    .join(&abi)
+                    .join(format!("{}.hnp", declaration.name));
+                hnp_pack::pack(declaration, project, &roots, &out)?;
+                embedded.push(format!("hnp/{abi}/{}.hnp", declaration.name));
+                println!(
+                    "✓ packed native package {}.hnp ({}, {} B)",
+                    declaration.name,
+                    declaration.package_type,
+                    std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0)
+                );
+            }
+            let staged_json = hnp_staging.join(format!("{}.module.json", plan.name));
+            declare_hnp_packages(
+                &plan.out_dir.join("module.json"),
+                &staged_json,
+                declarations,
+            )?;
+            inputs.module_json = staged_json;
+            inputs.hnp_dir = Some(hnp_staging.join("hnp"));
+        }
         let unsigned = build_dir.join(format!("{}-unsigned.{}", plan.name, plan.extension()));
         hap_pack::pack(&inputs, &unsigned)?;
         record_artifact(&unsigned);
         println!("✓ packed {}", unsigned.display());
-        packed.push((plan, unsigned));
+        for entry in &embedded {
+            println!("  embedded {entry}");
+        }
+        packed.push((plan.clone(), unsigned));
     }
 
     // The card resource package is the reference build's `EntryCard/` trigger: the directory
@@ -229,20 +329,6 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
     } else {
         None
     };
-
-    // Native software packages: the payload tree plus the built libs of the named modules,
-    // zipped the way `hnpcli pack` writes a `.hnp`.
-    for declaration in &hnp {
-        let roots: Vec<PathBuf> = declaration
-            .modules
-            .iter()
-            .map(|module| module_lib_root(module, &packed))
-            .collect::<Result<_, String>>()?;
-        let out = build_dir.join(format!("{}.hnp", declaration.name));
-        hnp_pack::pack(declaration, project, &roots, &out)?;
-        record_artifact(&out);
-        println!("✓ packed {}", out.display());
-    }
 
     // Signing rides the build's own implementation: the declared materials through `sign_app`,
     // exactly the call `hvolt build` makes. `sign_app` signs every unsigned package in build/,
@@ -340,18 +426,64 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
 ///
 /// The HNP payload copies `<out_dir>/libs/<abi>/*.so`; a module that produces no package or has
 /// no native libs is named in the error instead of yielding an empty `libs/` tree.
-fn module_lib_root(module: &str, packed: &[(PlannedPack, PathBuf)]) -> Result<PathBuf, String> {
-    let Some((plan, _)) = packed.iter().find(|(plan, _)| plan.name == module) else {
+fn plan_lib_root(module: &str, plans: &[PlannedPack]) -> Result<PathBuf, String> {
+    let Some(plan) = plans.iter().find(|plan| plan.name == module) else {
         return Err(format!(
             "[app.hnp]: module '{module}' produces no package (declared: {})",
-            packed
+            plans
                 .iter()
-                .map(|(plan, _)| plan.name.as_str())
+                .map(|plan| plan.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
     };
     Ok(plan.out_dir.join("libs"))
+}
+
+/// Add this module's packages to `module.hnpPackages` and stage the rewritten manifest for
+/// `hap_pack`. The reference schema requires `{package, type}`; `package` is relative to the
+/// ABI directory (`hnp/<abi>/<package>`), `type` selects the public/private install root.
+fn declare_hnp_packages(
+    source: &Path,
+    staged: &Path,
+    declarations: &[&hnp_pack::HnpDeclaration],
+) -> Result<(), String> {
+    let text =
+        std::fs::read_to_string(source).map_err(|e| format!("read {}: {e}", source.display()))?;
+    let mut manifest: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{}: module.json is not JSON: {e}", source.display()))?;
+    let module = manifest
+        .get_mut("module")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| format!("{}: no `module` object", source.display()))?;
+    let packages = module
+        .entry("hnpPackages")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let packages = packages
+        .as_array_mut()
+        .ok_or_else(|| format!("{}: module.hnpPackages is not an array", source.display()))?;
+    for declaration in declarations {
+        let package = format!("{}.hnp", declaration.name);
+        let entry = serde_json::json!({
+            "package": package,
+            "type": declaration.package_type,
+        });
+        match packages
+            .iter_mut()
+            .find(|existing| existing.get("package").and_then(|v| v.as_str()) == Some(&package))
+        {
+            Some(existing) => *existing = entry,
+            None => packages.push(entry),
+        }
+    }
+    if let Some(parent) = staged.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(
+        staged,
+        serde_json::to_vec(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("write {}: {e}", staged.display()))
 }
 
 /// Assemble `<name>-<product>-unsigned.app` from the built packages and the app-level
@@ -565,33 +697,27 @@ mod tests {
 
     #[test]
     fn an_hnp_module_resolves_to_its_built_lib_directory() {
-        let packed = vec![
-            (
-                PlannedPack {
-                    name: "entry".to_string(),
-                    is_hsp: false,
-                    out_dir: PathBuf::from("build/hvolt-out"),
-                },
-                PathBuf::from("build/entry-unsigned.hap"),
-            ),
-            (
-                PlannedPack {
-                    name: "shared".to_string(),
-                    is_hsp: true,
-                    out_dir: PathBuf::from("build/hvolt-out/shared"),
-                },
-                PathBuf::from("build/shared-unsigned.hsp"),
-            ),
+        let plans = vec![
+            PlannedPack {
+                name: "entry".to_string(),
+                is_hsp: false,
+                out_dir: PathBuf::from("build/hvolt-out"),
+            },
+            PlannedPack {
+                name: "shared".to_string(),
+                is_hsp: true,
+                out_dir: PathBuf::from("build/hvolt-out/shared"),
+            },
         ];
         assert_eq!(
-            module_lib_root("entry", &packed).unwrap(),
+            plan_lib_root("entry", &plans).unwrap(),
             Path::new("build/hvolt-out/libs")
         );
         assert_eq!(
-            module_lib_root("shared", &packed).unwrap(),
+            plan_lib_root("shared", &plans).unwrap(),
             Path::new("build/hvolt-out/shared/libs")
         );
-        let error = module_lib_root("missing", &packed).unwrap_err();
+        let error = plan_lib_root("missing", &plans).unwrap_err();
         assert!(error.contains("missing"), "{error}");
         assert!(error.contains("entry, shared"), "{error}");
     }

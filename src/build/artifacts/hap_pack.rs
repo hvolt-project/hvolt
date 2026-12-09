@@ -30,6 +30,10 @@ pub struct PackInputs {
     pub pack_info: PathBuf,
     /// `--pkg-context-path`.
     pub pkg_context: PathBuf,
+    /// `--hnp-path`: the directory whose contents land under `hnp/` in the archive. The
+    /// reference build's layout is `hnp/<abi>/<package>.hnp`, and `module.json`'s
+    /// `hnpPackages` names each package relative to the ABI.
+    pub hnp_dir: Option<PathBuf>,
     /// `--rpcid-path`: rpcid.sc, packed only when the file exists.
     pub rpcid_sc: Option<PathBuf>,
     /// The native libraries *this* build produced, when the caller knows them.
@@ -56,6 +60,7 @@ pub fn inputs_from_hvolt_out(hvolt_out: &Path) -> PackInputs {
         pack_info: hvolt_out.join("pack.info"),
         pkg_context: hvolt_out.join("pkgContextInfo.json"),
         lib_files: None,
+        hnp_dir: None,
         rpcid_sc: {
             let p = hvolt_out.join("rpcid.sc");
             if p.exists() {
@@ -143,6 +148,9 @@ pub fn pack(inputs: &PackInputs, out: &Path) -> Result<(), String> {
         }
     } else {
         collect_files(&inputs.lib_dir, "libs/", &mut entries)?;
+    }
+    if let Some(hnp_dir) = &inputs.hnp_dir {
+        collect_files(hnp_dir, "hnp/", &mut entries)?;
     }
     collect_files(&inputs.resources_dir, "resources/", &mut entries)?;
     collect_files(&inputs.modules_dir, "ets/", &mut entries)?;
@@ -247,6 +255,7 @@ mod tests {
             pack_info: PathBuf::from("/nonexistent/pack.info"),
             pkg_context: PathBuf::from("/nonexistent/pkgContextInfo.json"),
             rpcid_sc: None,
+            hnp_dir: None,
             lib_files: None,
         };
         let err = pack(&inputs, &std::env::temp_dir().join("hvolt-x.hap")).unwrap_err();
