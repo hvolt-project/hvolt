@@ -8,6 +8,7 @@ pub(crate) mod file_dir;
 pub(crate) mod hdc_proto;
 pub(crate) mod info;
 pub(crate) mod log;
+pub(crate) mod perf;
 pub(crate) mod process;
 pub(crate) mod registry;
 pub(crate) mod shell;
@@ -28,6 +29,8 @@ mod file_dir_tests;
 mod infoproc_tests;
 #[cfg(test)]
 mod logfault_tests;
+#[cfg(test)]
+mod perf_tests;
 #[cfg(test)]
 mod uitrace_tests;
 #[cfg(test)]

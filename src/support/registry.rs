@@ -398,9 +398,15 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.perf",
-        about: "采样事件采集与统计",
+        about: "采样事件采集与统计（CPU/负载/内存/每核时间序列 + manifest）",
         capabilities: &["DEV-15"],
         target_scope: TargetScope::Device,
+        data: Some("device.perf.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "perf", "sample", "-t", "2", "-i", "500", "-o", "p.json", "--csv"],
+            why: "有界只读采样：/proc/stat + meminfo (+loadavg)，JSON/CSV + manifest；设备拒绝的字段留 null 并记边界",
+        }],
         ..UNTESTED
     },
     CommandSpec {

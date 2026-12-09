@@ -390,6 +390,7 @@ mod payload_tests {
                 "device.diag" => crate::cli::device::diag_data(&sample_diag()),
                 "device.ui" => crate::cli::device::ui_data(&sample_ui_dump()),
                 "device.trace" => crate::cli::device::trace_data(&sample_trace_record()),
+                "device.perf" => crate::cli::device::perf_data(&sample_perf()),
                 other => panic!("{other}: a supported command without a payload builder"),
             };
             registry_schema::validate(&payload, &registry_schema::render(shape))
@@ -482,6 +483,58 @@ mod payload_tests {
                 args: "[sysmgr-main]".into(),
             },
         ]
+    }
+
+    /// Two samples of a four-core device; the first has no CPU percentage yet and load is denied.
+    fn sample_perf() -> crate::device::perf::PerfSeries {
+        use crate::device::perf::{CoreSample, PerfRequest, PerfSeries, Sample};
+        let cores = vec![
+            "core0".to_string(),
+            "core1".to_string(),
+            "core2".to_string(),
+            "core3".to_string(),
+        ];
+        let sample = |t_ms: u64, cpu_pct: Option<f64>, mem: u64| Sample {
+            t_ms,
+            cpu_pct,
+            cores: cores
+                .iter()
+                .map(|core| CoreSample {
+                    core: core.clone(),
+                    pct: cpu_pct,
+                })
+                .collect(),
+            load1: None,
+            load5: None,
+            load15: None,
+            mem_total_kb: 15_838_256,
+            mem_available_kb: mem,
+        };
+        PerfSeries {
+            path: std::path::PathBuf::from("hvolt-perf-20261209T104500Z.json"),
+            bytes: 1_842,
+            sha256: DIGEST.to_string(),
+            csv_path: Some(std::path::PathBuf::from(
+                "hvolt-perf-20261209T104500Z.json.csv",
+            )),
+            csv_sha256: Some(DIGEST.to_string()),
+            manifest_path: std::path::PathBuf::from(
+                "hvolt-perf-20261209T104500Z.json.manifest.json",
+            ),
+            manifest_sha256: DIGEST.to_string(),
+            request: PerfRequest {
+                duration_s: 2,
+                interval_ms: 500,
+            },
+            samples: vec![
+                sample(1_797_000_000_000, None, 6_023_168),
+                sample(1_797_000_000_500, Some(23.5), 6_020_000),
+            ],
+            cores,
+            permission_boundaries: vec![
+                "load1/5/15: /proc/loadavg is not readable by the device shell uid".to_string(),
+            ],
+        }
     }
 
     /// A small layout: a root page, a column, a title and one button.

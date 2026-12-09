@@ -319,6 +319,128 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.perf.core",
+        doc: "一个核心在一个采样间隔内的占用",
+        fields: &[
+            field("core", Ty::Str, Presence::Required, "核名（core0、core1…）"),
+            field(
+                "pct",
+                Ty::Str,
+                Presence::Nullable,
+                "占用百分比（两位小数字符串）；首个样本为 null",
+            ),
+        ],
+    },
+    Shape {
+        id: "device.perf.sample",
+        doc: "一个采样点的 CPU/负载/内存读数",
+        fields: &[
+            field(
+                "t_ms",
+                Ty::UInt,
+                Presence::Required,
+                "设备时钟（unix 毫秒）",
+            ),
+            field(
+                "cpu_pct",
+                Ty::Str,
+                Presence::Nullable,
+                "总 CPU 占用（两位小数字符串）；首个样本为 null",
+            ),
+            field(
+                "load1",
+                Ty::Str,
+                Presence::Nullable,
+                "1 分钟负载（两位小数字符串）；设备拒绝时为 null",
+            ),
+            field(
+                "load5",
+                Ty::Str,
+                Presence::Nullable,
+                "5 分钟负载（两位小数字符串）",
+            ),
+            field(
+                "load15",
+                Ty::Str,
+                Presence::Nullable,
+                "15 分钟负载（两位小数字符串）",
+            ),
+            field(
+                "mem_total_kb",
+                Ty::UInt,
+                Presence::Required,
+                "内存总量（KB）",
+            ),
+            field(
+                "mem_available_kb",
+                Ty::UInt,
+                Presence::Required,
+                "可用内存（KB）",
+            ),
+            field(
+                "cores",
+                Ty::RefList("device.perf.core"),
+                Presence::Required,
+                "每核占用",
+            ),
+        ],
+    },
+    Shape {
+        id: "device.perf.data",
+        doc: "`device.perf sample` 的结果载荷：时间序列、CSV 与 manifest",
+        fields: &[
+            field("path", Ty::Str, Presence::Required, "序列 JSON 路径"),
+            field("bytes", Ty::UInt, Presence::Required, "序列字节数"),
+            field("sha256", Ty::Str, Presence::Required, "序列摘要"),
+            field(
+                "manifest_path",
+                Ty::Str,
+                Presence::Required,
+                "manifest 路径",
+            ),
+            field(
+                "manifest_sha256",
+                Ty::Str,
+                Presence::Required,
+                "manifest 摘要",
+            ),
+            field(
+                "csv_path",
+                Ty::Str,
+                Presence::Nullable,
+                "CSV 路径（未请求为 null）",
+            ),
+            field("csv_sha256", Ty::Str, Presence::Nullable, "CSV 摘要"),
+            field("duration_s", Ty::UInt, Presence::Required, "采样窗口（秒）"),
+            field(
+                "interval_ms",
+                Ty::UInt,
+                Presence::Required,
+                "采样间隔（毫秒）",
+            ),
+            field(
+                "samples",
+                Ty::RefList("device.perf.sample"),
+                Presence::Required,
+                "时间序列",
+            ),
+            field("count", Ty::UInt, Presence::Required, "样本数"),
+            field("cores", Ty::StrList, Presence::Required, "核列表"),
+            field(
+                "permission_boundaries",
+                Ty::StrList,
+                Presence::Required,
+                "设备拒绝的字段",
+            ),
+            field(
+                "truncated",
+                Ty::Bool,
+                Presence::Required,
+                "是否截断（超限拒绝而非截断）",
+            ),
+        ],
+    },
+    Shape {
         id: "device.ui.type",
         doc: "布局树里一类节点的计数",
         fields: &[

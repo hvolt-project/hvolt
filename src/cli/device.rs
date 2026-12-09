@@ -87,6 +87,7 @@ pub(crate) fn device_dispatch(action: DevAction) -> Result<(), Error> {
             json,
             device,
         } => diag(out, max_log_bytes, max_log_lines, json, device),
+        crate::support::cli::DevAction::Perf { action } => perf(action),
         crate::support::cli::DevAction::Ui { action } => device_ui(action),
         crate::support::cli::DevAction::Trace { action } => trace(action),
         crate::support::cli::DevAction::Info { json, device } => info(json, device),
@@ -529,6 +530,126 @@ fn diag_error(error: crate::device::diag::DiagError) -> Error {
         DiagError::Archive(_) => "DEVICE.DIAG",
     };
     Error::new(code(text), error.to_string())
+}
+
+// ─── device.perf ───────────────────────────────────────────────────
+
+/// `hvolt device perf sample`: one bounded read-only time series + manifest.
+pub(crate) fn perf(action: crate::support::cli::PerfAction) -> Result<(), Error> {
+    match action {
+        crate::support::cli::PerfAction::Sample {
+            duration,
+            interval,
+            out,
+            csv,
+            json,
+            device,
+        } => {
+            let started = std::time::Instant::now();
+            let request = crate::device::perf::PerfRequest::new(duration, interval)
+                .map_err(|error| fail_with(perf_error(error), "device.perf", &started, json))?;
+            let idle = request.idle();
+            let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+            let _ = addr;
+            let path = out.unwrap_or_else(default_perf_path);
+            let csv_path = csv.then(|| std::path::PathBuf::from(format!("{}.csv", path.display())));
+            let series =
+                crate::device::perf::run(&mut conn, &request, &path, csv_path.as_deref(), idle)
+                    .map_err(|error| fail_with(perf_error(error), "device.perf", &started, json))?;
+            let envelope = Envelope::new("device.perf")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(perf_data(&series));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!(
+                    "✓ {} ({} samples, {} bytes, sha256 {})",
+                    series.path.display(),
+                    series.samples.len(),
+                    series.bytes,
+                    &series.sha256[..16.min(series.sha256.len())]
+                );
+                println!(
+                    "  duration={}s interval={}ms cores={}",
+                    series.request.duration_s,
+                    series.request.interval_ms,
+                    series.cores.len()
+                );
+                if let Some(path) = &series.csv_path {
+                    println!("  csv: {}", path.display());
+                }
+                for boundary in &series.permission_boundaries {
+                    println!("  ! {boundary}");
+                }
+                println!("  manifest: {}", series.manifest_path.display());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn default_perf_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(format!(
+        "hvolt-perf-{}.json",
+        crate::device::diag::utc_string(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or(0)
+        )
+        .replace([':', '-'], "")
+    ))
+}
+
+pub(crate) fn perf_data(series: &crate::device::perf::PerfSeries) -> serde_json::Value {
+    let samples: Vec<serde_json::Value> = series
+        .samples
+        .iter()
+        .map(|sample| {
+            serde_json::json!({
+                "t_ms": sample.t_ms,
+                "cpu_pct": sample.cpu_pct.map(|value| format!("{value:.2}")),
+                "load1": sample.load1.map(|value| format!("{value:.2}")),
+                "load5": sample.load5.map(|value| format!("{value:.2}")),
+                "load15": sample.load15.map(|value| format!("{value:.2}")),
+                "mem_total_kb": sample.mem_total_kb,
+                "mem_available_kb": sample.mem_available_kb,
+                "cores": sample.cores.iter().map(|core| serde_json::json!({
+                    "core": core.core,
+                    "pct": core.pct.map(|value| format!("{value:.2}")),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "path": series.path.display().to_string(),
+        "bytes": series.bytes,
+        "sha256": series.sha256,
+        "manifest_path": series.manifest_path.display().to_string(),
+        "manifest_sha256": series.manifest_sha256,
+        "csv_path": series.csv_path.as_ref().map(|path| path.display().to_string()),
+        "csv_sha256": series.csv_sha256,
+        "duration_s": series.request.duration_s,
+        "interval_ms": series.request.interval_ms,
+        "samples": samples,
+        "count": series.samples.len(),
+        "cores": series.cores,
+        "permission_boundaries": series.permission_boundaries,
+        "truncated": false,
+    })
+}
+
+fn perf_error(error: crate::device::perf::PerfError) -> Error {
+    use crate::device::perf::PerfError;
+    let code_name = match &error {
+        PerfError::Permission(_) => "DEVICE.PERMISSION",
+        PerfError::Transport(_) => "DEVICE.TRANSPORT",
+        PerfError::Remote(_) => "DEVICE.REMOTE",
+        PerfError::Usage(_) => "CLI.USAGE",
+        PerfError::Protocol(_) => "DEVICE.REMOTE",
+        PerfError::Io(_) => "IO",
+    };
+    Error::new(code(code_name), error.to_string())
 }
 
 // ─── device.ui / device.trace ──────────────────────────────────────

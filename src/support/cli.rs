@@ -718,6 +718,11 @@ pub enum DevAction {
         #[arg(short = 'd', long)]
         device: Option<String>,
     },
+    /// One read-only performance time series (CPU/load/memory)
+    Perf {
+        #[command(subcommand)]
+        action: PerfAction,
+    },
     /// One reproducible read-only diagnostic archive (manifest, info, process, log, params, faults)
     Diag {
         /// Output path (default: hvolt-diag-<serial>-<utc>.tar)
@@ -938,6 +943,31 @@ pub enum UiAction {
         json: bool,
         /// target device (default: configured target)
         #[arg(short, long)]
+        device: Option<String>,
+    },
+}
+
+/// `device perf`: bounded read-only performance sampling.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum PerfAction {
+    Sample {
+        /// sampling window in seconds (default 5, max 120)
+        #[arg(short = 't', long)]
+        duration: Option<u64>,
+        /// interval in milliseconds (default 500, 100..=10000)
+        #[arg(short = 'i', long)]
+        interval: Option<u64>,
+        /// output JSON path (default: hvolt-perf-<ts>.json)
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+        /// also write CSV next to the JSON
+        #[arg(long)]
+        csv: bool,
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long = "device")]
         device: Option<String>,
     },
 }
