@@ -1,0 +1,370 @@
+//! Synthetic artifacts only: every fixture below is bytes written by the test. No device output
+//! and no real trace is claimed by these tests.
+
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::json;
+
+use super::{analyze, sha256_hex};
+
+const TRACE_LINES: &str = "\
+          <idle>-0     [000] d..2  1234.500000: sched_switch: prev_comm=<idle> prev_pid=0
+     sceneboard-3773  [001] ....  1234.600000: sched_switch: prev_comm=sceneboard prev_pid=3773
+     sceneboard-3773  [002] ....  1234.700000: sched_switch: prev_comm=sceneboard prev_pid=3773
+    kworker/0:1-123   [000] ....  1234.800000: sched_switch: prev_comm=kworker/0:1
+     sceneboard-3773  [002] ....  1235.000000: tracing_mark_write: B|3773|frame
+not a trace line at all
+";
+
+struct Scratch {
+    path: PathBuf,
+}
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("target"));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let path = base
+            .join("analyze-tests")
+            .join(format!("{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("scratch directory");
+        Self { path }
+    }
+
+    fn file(&self, name: &str, body: &[u8]) -> PathBuf {
+        let path = self.path.join(name);
+        std::fs::write(&path, body).expect("fixture");
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn trace_fixture(scratch: &Scratch) -> PathBuf {
+    let ftrace = scratch.file("t.ftrace", TRACE_LINES.as_bytes());
+    let manifest = json!({
+        "schema": "hvolt.trace/v1",
+        "created_at": 1765278000u64,
+        "command": ["hitrace", "-t", "2", "-b", "4096", "-o", "t.ftrace", "sched", "freq"],
+        "categories": ["sched", "freq"],
+        "duration_s": 2u64,
+        "buffer_kb": 4096u64,
+        "bytes": TRACE_LINES.len() as u64,
+        "sha256": sha256_hex(TRACE_LINES.as_bytes()),
+        "truncated": false,
+    });
+    scratch.file(
+        "t.ftrace.manifest.json",
+        serde_json::to_string_pretty(&manifest)
+            .expect("manifest")
+            .as_bytes(),
+    );
+    ftrace
+}
+
+fn perf_series_json() -> serde_json::Value {
+    json!({
+        "schema": "hvolt.perf/v1",
+        "serial": "3DK0124929000096",
+        "duration_s": 2u64,
+        "interval_ms": 500u64,
+        "samples": [
+            {"t_ms": 1000u64, "cpu_pct": "10.00", "load1": "0.50", "load5": "0.40",
+             "load15": "0.30", "mem_total_kb": 8000000u64, "mem_available_kb": 4000000u64,
+             "cores": [{"core": "cpu0", "pct": "12.00"}]},
+            {"t_ms": 1500u64, "cpu_pct": "30.00", "load1": "0.70", "load5": "0.50",
+             "load15": "0.40", "mem_total_kb": 8000000u64, "mem_available_kb": 3500000u64,
+             "cores": [{"core": "cpu0", "pct": "22.00"}]},
+            {"t_ms": 2000u64, "cpu_pct": "20.00", "load1": "0.60", "load5": "0.45",
+             "load15": "0.35", "mem_total_kb": 8000000u64, "mem_available_kb": 3700000u64,
+             "cores": [{"core": "cpu0", "pct": "17.00"}]}
+        ],
+        "count": 3u64,
+        "cores": ["cpu0"],
+        "permission_boundaries": ["sampling stops at 600 s"],
+    })
+}
+
+fn diag_tar(scratch: &Scratch, with_manifest: bool) -> PathBuf {
+    let path = scratch.path.join("diag.tar");
+    let file = std::fs::File::create(&path).expect("tar");
+    let mut builder = tar::Builder::new(file);
+    let mut append = |name: &str, body: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, name, body)
+            .expect("tar member");
+    };
+    if with_manifest {
+        let manifest = json!({
+            "schema": "hvolt.diag/v1",
+            "serial": "3DK0124929000096",
+            "sections": [{"name": "system", "bytes": 12, "sha256": "00", "truncated": false}],
+            "failed": [],
+            "limits": {"max_bytes": 4194304u64},
+        });
+        append("manifest.json", manifest.to_string().as_bytes());
+    }
+    append("system.txt", b"hello device");
+    builder.finish().expect("tar finish");
+    path
+}
+
+fn shape_check(data: &serde_json::Value) {
+    let shape = crate::support::shapes::shape("analyze.data").expect("analyze.data shape");
+    let schema = crate::support::registry_schema::render(shape);
+    crate::support::registry_schema::validate(data, &schema)
+        .unwrap_or_else(|problems| panic!("payload violates its shape: {problems:?}"));
+}
+
+#[test]
+fn a_trace_is_recognised_from_its_manifest_or_its_payload() {
+    let scratch = Scratch::new("trace-detect");
+    let ftrace = trace_fixture(&scratch);
+    let manifest = PathBuf::from(format!("{}.manifest.json", ftrace.display()));
+
+    let from_payload = analyze(&ftrace).expect("payload side").data;
+    assert_eq!(from_payload["kind"], "trace");
+    assert_eq!(from_payload["input"]["format"], "trace-ftrace");
+    shape_check(&from_payload);
+
+    let from_manifest = analyze(&manifest).expect("manifest side").data;
+    assert_eq!(from_manifest["kind"], "trace");
+    assert_eq!(from_manifest["input"]["format"], "trace-manifest");
+    assert_eq!(
+        from_manifest["trace"]["sha256"],
+        sha256_hex(TRACE_LINES.as_bytes())
+    );
+}
+
+#[test]
+fn a_trace_reports_events_tasks_cpus_and_its_time_range() {
+    let scratch = Scratch::new("trace-counts");
+    let ftrace = trace_fixture(&scratch);
+    let data = analyze(&ftrace).expect("analyze").data;
+    let trace = &data["trace"];
+    assert_eq!(trace["events"][0]["name"], "sched_switch");
+    assert_eq!(trace["events"][0]["count"], 4);
+    assert_eq!(trace["event_count"], 2);
+    assert_eq!(trace["cpu_count"], 3);
+    assert_eq!(trace["unparsed_lines"], 1);
+    assert_eq!(trace["time_range"]["start_ms"], 1_234_500_u64);
+    assert_eq!(trace["time_range"]["end_ms"], 1_235_000_u64);
+    assert_eq!(trace["time_range"]["span_ms"], 500_u64);
+    // Tasks are ordered by volume: sceneboard has three, <idle> and kworker one each.
+    assert_eq!(trace["tasks"][0]["task"], "sceneboard");
+    assert_eq!(trace["tasks"][0]["pid"], 3773);
+    assert_eq!(trace["tasks"][0]["count"], 3);
+}
+
+#[test]
+fn a_manifest_digest_mismatch_is_a_warning_not_a_failure() {
+    let scratch = Scratch::new("trace-mismatch");
+    let ftrace = trace_fixture(&scratch);
+    let manifest_path = PathBuf::from(format!("{}.manifest.json", ftrace.display()));
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read")).expect("parse");
+    manifest["sha256"] = json!("deadbeef");
+    std::fs::write(&manifest_path, manifest.to_string()).expect("rewrite");
+    let data = analyze(&ftrace).expect("analyze").data;
+    assert!(data["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .any(|warning| warning.as_str().unwrap_or("").contains("does not match")));
+}
+
+#[test]
+fn a_missing_payload_is_refused() {
+    let scratch = Scratch::new("trace-missing");
+    let ftrace = trace_fixture(&scratch);
+    std::fs::remove_file(&ftrace).expect("remove payload");
+    let manifest = PathBuf::from(format!("{}.manifest.json", ftrace.display()));
+    let error = analyze(&manifest).expect_err("payload gone");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.TRACE");
+}
+
+#[test]
+fn a_perf_json_series_is_summarised_column_by_column() {
+    let scratch = Scratch::new("perf-json");
+    let path = scratch.file(
+        "p.json",
+        serde_json::to_string_pretty(&perf_series_json())
+            .expect("series")
+            .as_bytes(),
+    );
+    let data = analyze(&path).expect("analyze").data;
+    assert_eq!(data["kind"], "perf");
+    let perf = &data["perf"];
+    assert_eq!(perf["format"], "json");
+    assert_eq!(perf["samples"], 3);
+    assert_eq!(perf["cores"][0], "cpu0");
+    let cpu = perf["series"]
+        .as_array()
+        .expect("series")
+        .iter()
+        .find(|row| row["name"] == "cpu_pct")
+        .expect("cpu_pct row");
+    assert_eq!(cpu["min"], "10.00");
+    assert_eq!(cpu["max"], "30.00");
+    assert_eq!(cpu["avg"], "20.00");
+    assert_eq!(cpu["last"], "20.00");
+    let mem = perf["series"]
+        .as_array()
+        .expect("series")
+        .iter()
+        .find(|row| row["name"] == "mem_available_kb")
+        .expect("memory row");
+    assert_eq!(mem["min"], "3500000");
+    assert_eq!(mem["max"], "4000000");
+    shape_check(&data);
+}
+
+#[test]
+fn a_perf_manifest_finds_its_series_and_carries_the_truncation() {
+    let scratch = Scratch::new("perf-manifest");
+    let series = scratch.file(
+        "p.json",
+        serde_json::to_string_pretty(&perf_series_json())
+            .expect("series")
+            .as_bytes(),
+    );
+    let manifest = json!({
+        "schema": "hvolt.perf/v1",
+        "duration_s": 2u64,
+        "interval_ms": 500u64,
+        "samples": 3u64,
+        "cores": ["cpu0"],
+        "series": {"path": series.display().to_string(), "bytes": 1u64, "sha256": sha256_hex(b"x")},
+        "truncated": true,
+        "truncation_reason": "device stopped early",
+        "permission_boundaries": ["sampling stops at 600 s"],
+    });
+    let manifest_path = PathBuf::from(format!("{}.manifest.json", series.display()));
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).expect("manifest"),
+    )
+    .expect("write manifest");
+    let data = analyze(&manifest_path).expect("analyze").data;
+    assert_eq!(data["kind"], "perf");
+    assert_eq!(data["perf"]["truncated"], true);
+    assert_eq!(data["perf"]["duration_s"], 2);
+    assert!(data["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .any(|warning| warning.as_str().unwrap_or("").contains("truncated")));
+}
+
+#[test]
+fn a_perf_csv_series_is_summarised_too() {
+    let scratch = Scratch::new("perf-csv");
+    let csv = "t_ms,cpu_pct,load1,load5,load15,mem_total_kb,mem_available_kb,cpu0\n\
+1000,10.00,0.50,0.40,0.30,8000000,4000000,12.00\n\
+1500,30.00,0.70,0.50,0.40,8000000,3500000,22.00\n\
+2000,20.00,0.60,0.45,0.35,8000000,3700000,17.00\n";
+    let path = scratch.file("p.csv", csv.as_bytes());
+    let data = analyze(&path).expect("analyze").data;
+    assert_eq!(data["kind"], "perf");
+    assert_eq!(data["input"]["format"], "perf-csv");
+    assert_eq!(data["perf"]["samples"], 3);
+    assert_eq!(data["perf"]["cores"][0], "cpu0");
+    let cpu0 = data["perf"]["series"]
+        .as_array()
+        .expect("series")
+        .iter()
+        .find(|row| row["name"] == "cpu0")
+        .expect("core row");
+    assert_eq!(cpu0["max"], "22.00");
+    assert_eq!(cpu0["unit"], "%");
+}
+
+#[test]
+fn a_diag_tar_is_summarised_without_reading_member_content() {
+    let scratch = Scratch::new("diag-tar");
+    let path = diag_tar(&scratch, true);
+    let data = analyze(&path).expect("analyze").data;
+    assert_eq!(data["kind"], "diag");
+    assert_eq!(data["diag"]["members"], 2);
+    assert_eq!(data["diag"]["failed_count"], 0);
+    assert_eq!(data["diag"]["manifest"]["schema"], "hvolt.diag/v1");
+    let names: Vec<&str> = data["diag"]["names"]
+        .as_array()
+        .expect("names")
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert!(names.contains(&"manifest.json"));
+    shape_check(&data);
+}
+
+#[test]
+fn a_tar_without_a_manifest_is_refused() {
+    let scratch = Scratch::new("diag-no-manifest");
+    let path = diag_tar(&scratch, false);
+    let error = analyze(&path).expect_err("no manifest");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.DIAG");
+}
+
+#[test]
+fn an_unrecognised_input_is_refused_with_the_input_code() {
+    let scratch = Scratch::new("unknown");
+    let path = scratch.file("notes.txt", b"just some text\n");
+    let error = analyze(&path).expect_err("unknown");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.INPUT");
+
+    let error = analyze(&scratch.path).expect_err("directory");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.INPUT");
+
+    let path = scratch.file("ours.json", br#"{"schema":"hvolt.other/v1"}"#);
+    let error = analyze(&path).expect_err("foreign schema");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.SCHEMA");
+}
+
+#[test]
+fn the_skill_sample_satisfies_the_same_shape() {
+    shape_check(&super::sample_payload());
+}
+
+/// The real hitrace snippet kept from the acceptance run: header comments, real `(tgid)` lines,
+/// and no hand-written shapes. If the parser ever drifts, this fails with the real bytes.
+const REAL_SNIPPET: &str = include_str!("fixtures/real-hitrace-head.ftrace");
+
+#[test]
+fn a_real_hitrace_snippet_parses_completely() {
+    let scratch = Scratch::new("real-snippet");
+    let path = scratch.file("real.ftrace", REAL_SNIPPET.as_bytes());
+    let parsed = super::trace::parse(&path).expect("parse the real snippet");
+    assert_eq!(
+        parsed.comments, 8,
+        "the hitrace header is skipped, not unparsed"
+    );
+    assert_eq!(parsed.blanks, 0);
+    assert_eq!(parsed.unparsed, 0, "every real line matches");
+    assert_eq!(parsed.events.len(), 4);
+    assert_eq!(parsed.events.get("sched_switch"), Some(&114));
+    assert_eq!(parsed.events.get("sched_wakeup"), Some(&73));
+    assert_eq!(parsed.cpus.len(), 4);
+    assert_eq!(parsed.tasks.len(), 21);
+    assert!(parsed
+        .tasks
+        .keys()
+        .any(|(task, pid)| task == "hilogd.output" && *pid == 23724));
+    assert_eq!(parsed.start_ms, Some(883_257_284));
+    assert_eq!(parsed.end_ms, Some(883_257_288));
+}

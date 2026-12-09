@@ -1,0 +1,162 @@
+//! `hvolt analyze`: read one artifact and print what it contains. Offline by construction: the
+//! command opens no device session, writes no file, and never injects input.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::support::result::Envelope;
+use crate::support::result::Error;
+
+#[path = "../analyze/mod.rs"]
+pub(crate) mod kit;
+
+/// Entry point for `hvolt analyze <path> [--json]`.
+pub(crate) fn run(path: &str, json: bool) -> Result<(), Error> {
+    let started = std::time::Instant::now();
+    let report = match kit::analyze(Path::new(path)) {
+        Ok(report) => report,
+        Err(error) => {
+            if json {
+                let envelope = Envelope::new("analyze").fail(error.clone());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&envelope).expect("envelope serialises")
+                );
+            }
+            return Err(error);
+        }
+    };
+    if json {
+        let envelope = Envelope::new("analyze")
+            .with_duration_ms(started.elapsed().as_millis() as u64)
+            .with_data(report.data);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&envelope).expect("envelope serialises")
+        );
+    } else {
+        summary(&report);
+    }
+    Ok(())
+}
+
+fn summary(report: &kit::Report) {
+    let data = &report.data;
+    println!("kind: {}", text(data, "kind"));
+    if text(data, "kind") == "trace" {
+        println!(
+            "skipped: {} comment/legend lines, {} blank lines",
+            report.comments, report.blanks
+        );
+    }
+    let input = &data["input"];
+    println!(
+        "input: {} ({} bytes, sha256 {}, {})",
+        text(input, "path"),
+        input["bytes"].as_u64().unwrap_or(0),
+        text(input, "sha256"),
+        text(input, "format")
+    );
+    if let Some(warnings) = data["warnings"].as_array() {
+        for warning in warnings {
+            if let Some(line) = warning.as_str() {
+                println!("warning: {line}");
+            }
+        }
+    }
+    match text(data, "kind").as_str() {
+        "trace" => {
+            let trace = &data["trace"];
+            let range = &trace["time_range"];
+            println!(
+                "trace: {} events, {} tasks, {} cpus; span {} ms ({} .. {} ms)",
+                trace["event_count"].as_u64().unwrap_or(0),
+                trace["task_count"].as_u64().unwrap_or(0),
+                trace["cpu_count"].as_u64().unwrap_or(0),
+                range["span_ms"].as_u64().unwrap_or(0),
+                range["start_ms"].as_u64().unwrap_or(0),
+                range["end_ms"].as_u64().unwrap_or(0)
+            );
+            println!("payload: {}", text(trace, "ftrace_path"));
+            if let Some(events) = trace["events"].as_array() {
+                let top: Vec<String> = events
+                    .iter()
+                    .take(5)
+                    .map(|event| {
+                        format!(
+                            "{}={}",
+                            text(event, "name"),
+                            event["count"].as_u64().unwrap_or(0)
+                        )
+                    })
+                    .collect();
+                if !top.is_empty() {
+                    println!("top events: {}", top.join(", "));
+                }
+            }
+            println!(
+                "unparsed lines: {}",
+                trace["unparsed_lines"].as_u64().unwrap_or(0)
+            );
+        }
+        "perf" => {
+            let perf = &data["perf"];
+            let samples = perf["samples"].as_u64().unwrap_or(0);
+            match (perf["duration_s"].as_u64(), perf["interval_ms"].as_u64()) {
+                (Some(duration), Some(interval)) => println!(
+                    "perf: {samples} samples ({interval} ms interval, {duration} s requested)"
+                ),
+                _ => println!("perf: {samples} samples"),
+            }
+            if let Some(series) = perf["series"].as_array() {
+                for row in series.iter().take(8) {
+                    println!(
+                        "  {}: min {} / max {} / avg {} {} ({} samples, last {})",
+                        text(row, "name"),
+                        text(row, "min"),
+                        text(row, "max"),
+                        text(row, "avg"),
+                        text(row, "unit"),
+                        row["count"].as_u64().unwrap_or(0),
+                        text(row, "last")
+                    );
+                }
+            }
+            if perf["truncated"].as_bool().unwrap_or(false) {
+                println!("note: the run is marked truncated");
+            }
+        }
+        "diag" => {
+            let diag = &data["diag"];
+            println!(
+                "diag: {} members, {} bytes, {} failed sections",
+                diag["members"].as_u64().unwrap_or(0),
+                diag["bytes"].as_u64().unwrap_or(0),
+                diag["failed_count"].as_u64().unwrap_or(0)
+            );
+            if let Some(names) = diag["names"].as_array() {
+                let listed: Vec<&str> = names.iter().filter_map(Value::as_str).take(8).collect();
+                if !listed.is_empty() {
+                    println!("members: {}", listed.join(", "));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The skill payload sample: the same producer a real trace report uses, fed with synthetic
+/// counts, so the registry gate and the skill document cannot drift from the shape.
+#[cfg(test)]
+pub(crate) fn sample_data() -> Value {
+    kit::sample_payload()
+}

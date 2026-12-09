@@ -133,12 +133,15 @@ pub static COMMANDS: &[CommandSpec] = &[
         capabilities: &["BLD-06", "BLD-09", "BLD-12"],
         ..UNTESTED
     },
+    // Tested on hardware 2026-12-09: M3-TEST-UI-READONLY.md (read-only suites) and
+    // M3-INPUT-ACCEPTANCE.md (bounded click/Back, ops_used=2, focus window 11). The full input
+    // matrix and monkey remain unproven on device.
     CommandSpec {
         path: "test",
         about: "执行声明的测试套件",
         capabilities: &["DEV-17", "DEV-29", "DEV-30"],
         data: Some("test.data"),
-        support: Support::Supported,
+        support: Support::Tested,
         examples: &[Example {
             argv: &["test", "--allow-input", "--json"],
             why: "一次 --allow-input 授予整轮输入：只读断言、UI 注入与 monkey 共用同一任务令牌，结果给 data.steps[]/data.monkey[]",
@@ -167,6 +170,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         path: "analyze",
         about: "只读分析产物，按输入类型自动分派",
         capabilities: &["ANA-01", "ANA-06", "ANA-11"],
+        data: Some("analyze.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["analyze", "t.ftrace", "--json"],
+            why: "自动识别 trace manifest/.ftrace、perf JSON/CSV 与诊断 tar，结果给 data.kind 与对应摘要",
+        }],
         ..UNTESTED
     },
     CommandSpec {
@@ -356,26 +365,28 @@ pub static COMMANDS: &[CommandSpec] = &[
         target_scope: TargetScope::Device,
         ..UNTESTED
     },
+    // Tested on hardware 2026-12-09: M3-DEVICE-INFO-PROCESS.md.
     CommandSpec {
         path: "device.info",
         about: "系统信息",
         capabilities: &["DEV-13"],
         target_scope: TargetScope::Device,
         data: Some("device.info.data"),
-        support: Support::Supported,
+        support: Support::Tested,
         examples: &[Example {
             argv: &["device", "info", "--json"],
             why: "型号/OS/ABI/内存逐字段带来源；拿不到的字段进 missing 并给原因",
         }],
         ..UNTESTED
     },
+    // Tested on hardware 2026-12-09: M3-DEVICE-DIAG.md.
     CommandSpec {
         path: "device.diag",
         about: "系统信息与日志的一键诊断归档",
         capabilities: &["DEV-08"],
         target_scope: TargetScope::Device,
         data: Some("device.diag.data"),
-        support: Support::Supported,
+        support: Support::Tested,
         examples: &[Example {
             argv: &["device", "diag", "-o", "diag.tar"],
             why: "固定 allowlist 参数 + info/进程/日志/故障元数据；失败段进 manifest，归档原子落盘",
@@ -389,26 +400,28 @@ pub static COMMANDS: &[CommandSpec] = &[
         target_scope: TargetScope::Device,
         ..UNTESTED
     },
+    // Tested on hardware 2026-12-09: M3-UI-TRACE-PRIMITIVES.md (2,541,704 B, sha256 e216b528…).
     CommandSpec {
         path: "device.trace",
         about: "性能 trace 采集（按类别/时长/缓冲，带 manifest 与原子落盘）",
         capabilities: &["DEV-14"],
         target_scope: TargetScope::Device,
         data: Some("device.trace.data"),
-        support: Support::Supported,
+        support: Support::Tested,
         examples: &[Example {
             argv: &["device", "trace", "record", "-c", "sched,freq", "-t", "2", "-o", "t.ftrace"],
             why: "有界 hitrace 窗口 → 本地文件 + manifest（argv/类别/时长/字节/sha256）；超限拒绝而不是截断",
         }],
         ..UNTESTED
     },
+    // Tested on hardware 2026-12-09: M3-PERF-SAMPLE.md.
     CommandSpec {
         path: "device.perf",
         about: "采样事件采集与统计（CPU/负载/内存/每核时间序列 + manifest）",
         capabilities: &["DEV-15"],
         target_scope: TargetScope::Device,
         data: Some("device.perf.data"),
-        support: Support::Supported,
+        support: Support::Tested,
         examples: &[Example {
             argv: &["device", "perf", "sample", "-t", "2", "-i", "500", "-o", "p.json", "--csv"],
             why: "有界只读采样：/proc/stat + meminfo (+loadavg)，JSON/CSV + manifest；设备拒绝的字段留 null 并记边界",
@@ -422,26 +435,29 @@ pub static COMMANDS: &[CommandSpec] = &[
         target_scope: TargetScope::Device,
         ..UNTESTED
     },
+    // Tested on hardware 2026-12-09: M3-UI-TRACE-PRIMITIVES.md (dumpLayout) and
+    // M3-TEST-UI-READONLY.md (selector assertions against a real dump).
     CommandSpec {
         path: "device.ui",
         about: "UI 状态与组件查找（dumpLayout 结构化摘要 + 原始导出）",
         capabilities: &["DEV-29"],
         target_scope: TargetScope::Device,
         data: Some("device.ui.data"),
-        support: Support::Supported,
+        support: Support::Tested,
         examples: &[Example {
             argv: &["device", "ui", "dump", "-o", "ui.json"],
             why: "uitest dumpLayout 的原始 JSON 落盘，同时给节点数/深度/类型直方图；失败保留设备原文",
         }],
         ..UNTESTED
     },
+    // Tested on hardware 2026-12-09: M3-DEVICE-INFO-PROCESS.md.
     CommandSpec {
         path: "device.process",
         about: "进程管理",
         capabilities: &["DEV-18", "DEV-28"],
         target_scope: TargetScope::Device,
         data: Some("device.process.data"),
-        support: Support::Supported,
+        support: Support::Tested,
         examples: &[Example {
             argv: &["device", "process", "--json", "--filter", "render"],
             why: "只读列出进程表；pid/user/stat/rss/vsz/args 结构化",

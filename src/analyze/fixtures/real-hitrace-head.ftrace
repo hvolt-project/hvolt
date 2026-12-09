@@ -1,0 +1,200 @@
+# tracer: nop
+#                                          _-----=> irqs-off
+#                                         / _----=> need-resched
+#                                        | / _---=> hardirq/softirq
+#                                        || / _--=> preempt-depth
+#                                        ||| /     delay
+#           TASK-PID       TGID    CPU#  ||||   TIMESTAMP  FUNCTION
+#              | |           |       |   ||||      |         |
+   hilogd.output-23724   (    538) [001] .... 883257.283718: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+   tppmgr-idle-3-252     (      2) [003] .... 883257.283723: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-3 next_pid=0 next_prio=-2 next_info=8,0,0,0,0,0,128
+   tppmgr-idle-0-249     (      2) [000] .... 883257.283727: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-0 next_pid=0 next_prio=-2 next_info=1,0,0,0,0,0,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.283743: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [002] .... 883257.284153: sched_wakeup: comm=SaInit0 pid=3017 prio=15 target_cpu=001
+         SaInit0-3017    (   1191) [001] .... 883257.284168: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=SaInit0 next_pid=3017 next_prio=15 next_info=fff,10,2,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [002] .... 883257.284356: sched_wakeup: comm=hilogd.server pid=547 prio=20 target_cpu=003
+   hilogd.server-547     (    538) [003] .... 883257.284371: sched_switch: prev_comm=tppmgr-idle-3 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.server next_pid=547 next_prio=20 next_info=f,12,0,0,0,3,128
+   hilogd.server-547     (    538) [003] .... 883257.284412: sched_wakeup: comm=hilogd.output pid=10017 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [003] .... 883257.284422: sched_wakeup: comm=hilogd.output pid=5833 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [003] .... 883257.284430: sched_wakeup: comm=hilogd.output pid=23724 prio=20 target_cpu=000
+   hilogd.output-5833    (    538) [000] .... 883257.284431: sched_switch: prev_comm=tppmgr-idle-0 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.output-10017   (    538) [001] .... 883257.284434: sched_switch: prev_comm=SaInit0 prev_pid=3017 prev_prio=15 prev_state=R+ ==> next_comm=hilogd.output next_pid=10017 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.server-547     (    538) [003] .... 883257.284436: sched_wakeup: comm=hilogd.pst pid=554 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [003] .... 883257.284444: sched_wakeup: comm=hilogd.output pid=12896 prio=20 target_cpu=000
+   hilogd.output-12896   (    538) [001] .... 883257.284453: sched_switch: prev_comm=hilogd.output prev_pid=10017 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.output-23724   (    538) [000] .... 883257.284462: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=R+ ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+         SaInit0-3017    (   1191) [003] .... 883257.284462: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=SaInit0 next_pid=3017 next_prio=15 next_info=fff,10,2,0,0,0,128
+   hilogd.output-5833    (    538) [001] .... 883257.284469: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+      hilogd.pst-554     (    538) [000] .... 883257.284477: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=hilogd.pst next_pid=554 next_prio=20 next_info=f,8,0,0,0,3,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.284483: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+   tppmgr-idle-0-249     (      2) [000] .... 883257.284497: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-0 next_pid=0 next_prio=-2 next_info=1,0,0,0,0,0,128
+   tppmgr-idle-3-252     (      2) [003] .... 883257.284749: sched_switch: prev_comm=SaInit0 prev_pid=3017 prev_prio=15 prev_state=S ==> next_comm=tppmgr-idle-3 next_pid=0 next_prio=-2 next_info=8,0,0,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [002] .... 883257.284900: sched_wakeup: comm=hilogd.server pid=547 prio=20 target_cpu=001
+   hilogd.server-547     (    538) [001] .... 883257.284915: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.server next_pid=547 next_prio=20 next_info=f,12,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.284942: sched_wakeup: comm=hilogd.output pid=10017 prio=20 target_cpu=003
+   hilogd.server-547     (    538) [001] .... 883257.284949: sched_wakeup: comm=hilogd.output pid=5833 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.284957: sched_wakeup: comm=hilogd.output pid=23724 prio=20 target_cpu=000
+   hilogd.output-5833    (    538) [003] .... 883257.284957: sched_switch: prev_comm=tppmgr-idle-3 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.284965: sched_wakeup: comm=hilogd.pst pid=554 prio=20 target_cpu=000
+   hilogd.output-23724   (    538) [000] .... 883257.284972: sched_switch: prev_comm=tppmgr-idle-0 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.284972: sched_wakeup: comm=hilogd.output pid=12896 prio=20 target_cpu=000
+   hilogd.output-12896   (    538) [003] .... 883257.284978: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.output-10017   (    538) [001] .... 883257.284987: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=10017 next_prio=20 next_info=f,6,0,0,0,3,128
+      hilogd.pst-554     (    538) [003] .... 883257.284994: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=hilogd.pst next_pid=554 next_prio=20 next_info=f,8,0,0,0,3,128
+   tppmgr-idle-0-249     (      2) [000] .... 883257.284997: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-0 next_pid=0 next_prio=-2 next_info=1,0,0,0,0,0,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.285002: sched_switch: prev_comm=hilogd.output prev_pid=10017 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+   tppmgr-idle-3-252     (      2) [003] .... 883257.285010: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-3 next_pid=0 next_prio=-2 next_info=8,0,0,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [002] .... 883257.285171: sched_wakeup: comm=hilogd.server pid=547 prio=20 target_cpu=001
+   hilogd.server-547     (    538) [001] .... 883257.285186: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.server next_pid=547 next_prio=20 next_info=f,12,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.285210: sched_wakeup: comm=hilogd.output pid=10017 prio=20 target_cpu=003
+   hilogd.server-547     (    538) [001] .... 883257.285217: sched_wakeup: comm=hilogd.output pid=5833 prio=20 target_cpu=000
+   hilogd.output-5833    (    538) [003] .... 883257.285224: sched_switch: prev_comm=tppmgr-idle-3 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.285224: sched_wakeup: comm=hilogd.output pid=23724 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.285232: sched_wakeup: comm=hilogd.pst pid=554 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.285238: sched_wakeup: comm=hilogd.output pid=12896 prio=20 target_cpu=000
+   hilogd.output-23724   (    538) [000] .... 883257.285239: sched_switch: prev_comm=tppmgr-idle-0 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.output-10017   (    538) [003] .... 883257.285242: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=10017 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.output-12896   (    538) [001] .... 883257.285252: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   tppmgr-idle-3-252     (      2) [003] .... 883257.285256: sched_switch: prev_comm=hilogd.output prev_pid=10017 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-3 next_pid=0 next_prio=-2 next_info=8,0,0,0,0,0,128
+      hilogd.pst-554     (    538) [002] .... 883257.285263: sched_switch: prev_comm=OS_IPC_1323_151 prev_pid=15125 prev_prio=20 prev_state=R+ ==> next_comm=hilogd.pst next_pid=554 next_prio=20 next_info=f,8,0,0,0,3,128
+ OS_IPC_1323_151-15125   (    579) [000] .... 883257.285265: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=OS_IPC_1323_151 next_pid=15125 next_prio=20 next_info=f,154,0,0,0,3,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.285266: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+   tppmgr-idle-2-251     (      2) [002] .... 883257.285297: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-2 next_pid=0 next_prio=-2 next_info=4,0,0,0,0,0,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.285392: sched_wakeup: comm=OS_FFRT_Delay pid=2325 prio=20 target_cpu=001
+   OS_FFRT_Delay-2325    (   1776) [001] .... 883257.285412: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=OS_FFRT_Delay next_pid=2325 next_prio=20 next_info=fff,0,0,0,0,2,128
+ OS_IPC_1323_151-15125   (    579) [000] .... 883257.285473: sched_wakeup: comm=tppmgr-sched-in pid=4127 prio=142 target_cpu=002
+ tppmgr-sched-in-4127    (      2) [002] .... 883257.285494: sched_switch: prev_comm=tppmgr-idle-2 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=tppmgr-sched-in next_pid=4127 next_prio=142 next_info=f,2,0,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [000] .... 883257.285535: sched_wakeup: comm=hilogd.server pid=547 prio=20 target_cpu=003
+   hilogd.server-547     (    538) [003] .... 883257.285551: sched_switch: prev_comm=tppmgr-idle-3 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.server next_pid=547 next_prio=20 next_info=f,12,0,0,0,3,128
+ tppmgr-sched-in-4127    (      2) [002] .... 883257.285560: clock_set_rate: ddr_cluster0_freq state=749000 cpu_id=0
+ tppmgr-sched-in-4127    (      2) [002] .... 883257.285562: clock_set_rate: ddr_cluster1_freq state=418000 cpu_id=1
+ tppmgr-sched-in-4127    (      2) [002] .... 883257.285563: clock_set_rate: ddr_cluster2_freq state=418000 cpu_id=2
+ tppmgr-sched-in-4127    (      2) [002] .... 883257.285564: clock_set_rate: l3c_cluster2_freq state=418000 cpu_id=2
+   tppmgr-idle-2-251     (      2) [002] .... 883257.285578: sched_switch: prev_comm=tppmgr-sched-in prev_pid=4127 prev_prio=142 prev_state=S ==> next_comm=tppmgr-idle-2 next_pid=0 next_prio=-2 next_info=4,0,0,0,0,0,128
+   hilogd.server-547     (    538) [003] .... 883257.285579: sched_wakeup: comm=hilogd.output pid=10017 prio=20 target_cpu=002
+   hilogd.server-547     (    538) [003] .... 883257.285588: sched_wakeup: comm=hilogd.output pid=5833 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [003] .... 883257.285596: sched_wakeup: comm=hilogd.output pid=23724 prio=20 target_cpu=000
+   hilogd.output-5833    (    538) [002] .... 883257.285596: sched_switch: prev_comm=tppmgr-idle-2 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.server-547     (    538) [003] .... 883257.285601: sched_wakeup: comm=hilogd.pst pid=554 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [003] .... 883257.285607: sched_wakeup: comm=hilogd.output pid=12896 prio=20 target_cpu=000
+   hilogd.output-23724   (    538) [002] .... 883257.285615: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.output-10017   (    538) [001] .... 883257.285622: sched_switch: prev_comm=OS_FFRT_Delay prev_pid=2325 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=10017 next_prio=20 next_info=f,6,0,0,0,3,128
+      hilogd.pst-554     (    538) [003] .... 883257.285623: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=hilogd.pst next_pid=554 next_prio=20 next_info=f,8,0,0,0,3,128
+   hilogd.output-12896   (    538) [002] .... 883257.285629: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.285638: sched_switch: prev_comm=hilogd.output prev_pid=10017 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+   tppmgr-idle-3-252     (      2) [003] .... 883257.285640: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-3 next_pid=0 next_prio=-2 next_info=8,0,0,0,0,0,128
+   tppmgr-idle-2-251     (      2) [002] .... 883257.285643: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-2 next_pid=0 next_prio=-2 next_info=4,0,0,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [000] .... 883257.285809: sched_wakeup: comm=hilogd.server pid=547 prio=20 target_cpu=001
+   hilogd.server-547     (    538) [001] .... 883257.285824: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.server next_pid=547 next_prio=20 next_info=f,12,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.285850: sched_wakeup: comm=hilogd.output pid=10017 prio=20 target_cpu=002
+   hilogd.server-547     (    538) [001] .... 883257.285858: sched_wakeup: comm=hilogd.output pid=5833 prio=20 target_cpu=003
+   hilogd.server-547     (    538) [001] .... 883257.285865: sched_wakeup: comm=hilogd.output pid=23724 prio=20 target_cpu=003
+   hilogd.output-5833    (    538) [002] .... 883257.285865: sched_switch: prev_comm=tppmgr-idle-2 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.285871: sched_wakeup: comm=hilogd.pst pid=554 prio=20 target_cpu=000
+   hilogd.output-23724   (    538) [003] .... 883257.285872: sched_switch: prev_comm=tppmgr-idle-3 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.285876: sched_wakeup: comm=hilogd.output pid=12896 prio=20 target_cpu=000
+   hilogd.output-10017   (    538) [002] .... 883257.285882: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=10017 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.output-12896   (    538) [001] .... 883257.285892: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   tppmgr-idle-2-251     (      2) [002] .... 883257.285895: sched_switch: prev_comm=hilogd.output prev_pid=10017 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-2 next_pid=0 next_prio=-2 next_info=4,0,0,0,0,0,128
+      hilogd.pst-554     (    538) [000] .... 883257.285900: sched_switch: prev_comm=OS_IPC_1323_151 prev_pid=15125 prev_prio=20 prev_state=R+ ==> next_comm=hilogd.pst next_pid=554 next_prio=20 next_info=f,8,0,0,0,3,128
+ OS_IPC_1323_151-15125   (    579) [003] .... 883257.285903: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=OS_IPC_1323_151 next_pid=15125 next_prio=20 next_info=f,154,0,0,0,3,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.285907: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+   tppmgr-idle-0-249     (      2) [000] .... 883257.285921: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-0 next_pid=0 next_prio=-2 next_info=1,0,0,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [003] .... 883257.286127: sched_wakeup: comm=hilogd.server pid=547 prio=20 target_cpu=001
+   hilogd.server-547     (    538) [001] .... 883257.286141: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.server next_pid=547 next_prio=20 next_info=f,12,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.286165: sched_wakeup: comm=OS_FFRT_Delay pid=1879 prio=40 target_cpu=002
+   OS_FFRT_Delay-1879    (   1623) [002] .... 883257.286179: sched_switch: prev_comm=tppmgr-idle-2 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=OS_FFRT_Delay next_pid=1879 next_prio=40 next_info=fff,2,0,0,0,0,128
+   hilogd.server-547     (    538) [001] .... 883257.286188: sched_wakeup: comm=hilogd.output pid=10017 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.286195: sched_wakeup: comm=hilogd.output pid=5833 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.286202: sched_wakeup: comm=hilogd.output pid=23724 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.286208: sched_wakeup: comm=hilogd.pst pid=554 prio=20 target_cpu=000
+   hilogd.output-23724   (    538) [000] .... 883257.286210: sched_switch: prev_comm=tppmgr-idle-0 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.286213: sched_wakeup: comm=hilogd.output pid=12896 prio=20 target_cpu=000
+   hilogd.output-5833    (    538) [001] .... 883257.286227: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.output-10017   (    538) [000] .... 883257.286236: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=10017 next_prio=20 next_info=f,6,0,0,0,3,128
+      hilogd.pst-554     (    538) [001] .... 883257.286241: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=S ==> next_comm=hilogd.pst next_pid=554 next_prio=20 next_info=f,8,0,0,0,3,128
+   hilogd.output-12896   (    538) [002] .... 883257.286249: sched_switch: prev_comm=OS_FFRT_Delay prev_pid=1879 prev_prio=40 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   tppmgr-idle-0-249     (      2) [000] .... 883257.286250: sched_switch: prev_comm=hilogd.output prev_pid=10017 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-0 next_pid=0 next_prio=-2 next_info=1,0,0,0,0,0,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.286259: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+   tppmgr-idle-2-251     (      2) [002] .... 883257.286264: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-2 next_pid=0 next_prio=-2 next_info=4,0,0,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [003] .... 883257.286371: sched_wakeup: comm=hilogd.server pid=547 prio=20 target_cpu=001
+   hilogd.server-547     (    538) [001] .... 883257.286385: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.server next_pid=547 next_prio=20 next_info=f,12,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.286410: sched_wakeup: comm=hilogd.output pid=10017 prio=20 target_cpu=002
+   hilogd.server-547     (    538) [001] .... 883257.286417: sched_wakeup: comm=hilogd.output pid=5833 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.286424: sched_wakeup: comm=hilogd.output pid=23724 prio=20 target_cpu=000
+   hilogd.output-5833    (    538) [002] .... 883257.286425: sched_switch: prev_comm=tppmgr-idle-2 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.286429: sched_wakeup: comm=hilogd.pst pid=554 prio=20 target_cpu=000
+   hilogd.output-23724   (    538) [000] .... 883257.286431: sched_switch: prev_comm=tppmgr-idle-0 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.286435: sched_wakeup: comm=hilogd.output pid=12896 prio=20 target_cpu=000
+   hilogd.output-10017   (    538) [002] .... 883257.286442: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=10017 next_prio=20 next_info=f,6,0,0,0,3,128
+      hilogd.pst-554     (    538) [001] .... 883257.286449: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=hilogd.pst next_pid=554 next_prio=20 next_info=f,8,0,0,0,3,128
+   hilogd.output-12896   (    538) [000] .... 883257.286456: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   tppmgr-idle-2-251     (      2) [002] .... 883257.286456: sched_switch: prev_comm=hilogd.output prev_pid=10017 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-2 next_pid=0 next_prio=-2 next_info=4,0,0,0,0,0,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.286464: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+   tppmgr-idle-0-249     (      2) [000] .... 883257.286468: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-0 next_pid=0 next_prio=-2 next_info=1,0,0,0,0,0,128
+   tppmgr-idle-3-252     (      2) [003] .... 883257.286781: sched_switch: prev_comm=OS_IPC_1323_151 prev_pid=15125 prev_prio=20 prev_state=D ==> next_comm=tppmgr-idle-3 next_pid=0 next_prio=-2 next_info=8,0,0,0,0,0,128
+   tppmgr-idle-3-252     (      2) [003] .... 883257.287333: sched_wakeup: comm=udk-irq-3 pid=75 prio=142 target_cpu=003
+       udk-irq-3-75      (      2) [003] .... 883257.287351: sched_switch: prev_comm=tppmgr-idle-3 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=udk-irq-3 next_pid=75 next_prio=301 next_info=8,0,0,0,0,0,128
+       udk-irq-3-75      (      2) [003] .... 883257.287406: sched_wakeup: comm=udk_timer pid=91 prio=140 target_cpu=003
+       udk-irq-3-75      (      2) [003] .... 883257.287446: sched_wakeup: comm=OS_IPC_1323_151 pid=15125 prio=20 target_cpu=001
+       udk-irq-3-75      (      2) [003] .... 883257.287447: sched_blocked_reason: pid=15125 iowait=1 caller=fscache_page_wait_o+0x138/0x2a4[sysmgr.elf] delay=634
+       udk_timer-91      (      2) [001] .... 883257.287463: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=udk_timer next_pid=91 next_prio=140 next_info=fff,0,0,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [003] .... 883257.287485: sched_switch: prev_comm=udk-irq-3 prev_pid=75 prev_prio=142 prev_state=S ==> next_comm=OS_IPC_1323_151 next_pid=15125 next_prio=20 next_info=f,154,0,0,0,3,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.287485: sched_switch: prev_comm=udk_timer prev_pid=91 prev_prio=140 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [003] .... 883257.287529: sched_wakeup: comm=hilogd.server pid=547 prio=20 target_cpu=001
+   hilogd.server-547     (    538) [001] .... 883257.287542: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.server next_pid=547 next_prio=20 next_info=f,12,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.287567: sched_wakeup: comm=hilogd.output pid=10017 prio=20 target_cpu=002
+   hilogd.server-547     (    538) [001] .... 883257.287574: sched_wakeup: comm=hilogd.output pid=5833 prio=20 target_cpu=000
+   hilogd.output-5833    (    538) [002] .... 883257.287581: sched_switch: prev_comm=tppmgr-idle-2 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.287581: sched_wakeup: comm=hilogd.output pid=23724 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.287588: sched_wakeup: comm=hilogd.pst pid=554 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.287594: sched_wakeup: comm=hilogd.output pid=12896 prio=20 target_cpu=000
+   hilogd.output-23724   (    538) [000] .... 883257.287595: sched_switch: prev_comm=tppmgr-idle-0 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.output-10017   (    538) [002] .... 883257.287598: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=10017 next_prio=20 next_info=f,6,0,0,0,3,128
+      hilogd.pst-554     (    538) [001] .... 883257.287607: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=hilogd.pst next_pid=554 next_prio=20 next_info=f,8,0,0,0,3,128
+   hilogd.output-12896   (    538) [002] .... 883257.287611: sched_switch: prev_comm=hilogd.output prev_pid=10017 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   tppmgr-idle-0-249     (      2) [000] .... 883257.287619: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-0 next_pid=0 next_prio=-2 next_info=1,0,0,0,0,0,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.287624: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+   tppmgr-idle-2-251     (      2) [002] .... 883257.287624: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-2 next_pid=0 next_prio=-2 next_info=4,0,0,0,0,0,128
+ OS_IPC_1323_151-15125   (    579) [003] .... 883257.287769: sched_wakeup: comm=hilogd.server pid=547 prio=20 target_cpu=001
+   hilogd.server-547     (    538) [001] .... 883257.287783: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.server next_pid=547 next_prio=20 next_info=f,12,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.287806: sched_wakeup: comm=hilogd.output pid=10017 prio=20 target_cpu=002
+   hilogd.server-547     (    538) [001] .... 883257.287814: sched_wakeup: comm=hilogd.output pid=5833 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.287821: sched_wakeup: comm=hilogd.output pid=23724 prio=20 target_cpu=000
+   hilogd.output-5833    (    538) [002] .... 883257.287821: sched_switch: prev_comm=tppmgr-idle-2 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.server-547     (    538) [001] .... 883257.287828: sched_wakeup: comm=hilogd.pst pid=554 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [001] .... 883257.287833: sched_wakeup: comm=hilogd.output pid=12896 prio=20 target_cpu=000
+   hilogd.output-23724   (    538) [000] .... 883257.287834: sched_switch: prev_comm=tppmgr-idle-0 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.output-10017   (    538) [002] .... 883257.287837: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=10017 next_prio=20 next_info=f,6,0,0,0,3,128
+      hilogd.pst-554     (    538) [001] .... 883257.287847: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=hilogd.pst next_pid=554 next_prio=20 next_info=f,8,0,0,0,3,128
+   hilogd.output-12896   (    538) [002] .... 883257.287851: sched_switch: prev_comm=hilogd.output prev_pid=10017 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   tppmgr-idle-0-249     (      2) [000] .... 883257.287859: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-0 next_pid=0 next_prio=-2 next_info=1,0,0,0,0,0,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.287862: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+   tppmgr-idle-2-251     (      2) [002] .... 883257.287864: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-2 next_pid=0 next_prio=-2 next_info=4,0,0,0,0,0,128
+   tppmgr-idle-0-249     (      2) [000] .... 883257.287919: sched_wakeup: comm=dh-irq-bind-0 pid=92 prio=301 target_cpu=000
+   dh-irq-bind-0-92      (     69) [000] .... 883257.287926: sched_switch: prev_comm=tppmgr-idle-0 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=dh-irq-bind-0 next_pid=92 next_prio=301 next_info=1,0,1,0,0,0,128
+   dh-irq-bind-0-92      (     69) [000] .... 883257.287995: sched_wakeup: comm=hilogd.rd_kmsg pid=583 prio=20 target_cpu=000
+ OS_IPC_1323_151-15125   (    579) [003] .... 883257.288020: sched_wakeup: comm=hilogd.server pid=547 prio=20 target_cpu=001
+  hilogd.rd_kmsg-583     (    538) [001] .... 883257.288034: sched_switch: prev_comm=tppmgr-idle-1 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.rd_kmsg next_pid=583 next_prio=20 next_info=f,2,0,0,0,3,128
+   dh-irq-bind-0-92      (     69) [000] .... 883257.288049: sched_wakeup: comm=kworker/u25:7 pid=1960 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [000] .... 883257.288079: sched_switch: prev_comm=dh-irq-bind-0 prev_pid=92 prev_prio=301 prev_state=S ==> next_comm=hilogd.server next_pid=547 next_prio=20 next_info=f,12,0,0,0,3,128
+  hilogd.rd_kmsg-583     (    538) [001] .... 883257.288098: sched_wakeup: comm=hilogd.pst pid=555 prio=20 target_cpu=002
+   hilogd.server-547     (    538) [000] .... 883257.288110: sched_wakeup: comm=hilogd.output pid=10017 prio=20 target_cpu=000
+   kworker/u25:7-1960    (     69) [002] .... 883257.288112: sched_switch: prev_comm=tppmgr-idle-2 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=kworker/u25:7 next_pid=1960 next_prio=20 next_info=fff,30,0,0,0,0,128
+   hilogd.server-547     (    538) [000] .... 883257.288116: sched_wakeup: comm=hilogd.output pid=5833 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [000] .... 883257.288121: sched_wakeup: comm=hilogd.output pid=23724 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [000] .... 883257.288126: sched_wakeup: comm=hilogd.pst pid=554 prio=20 target_cpu=000
+   hilogd.server-547     (    538) [000] .... 883257.288131: sched_wakeup: comm=hilogd.output pid=12896 prio=20 target_cpu=000
+   hilogd.output-23724   (    538) [001] .... 883257.288138: sched_switch: prev_comm=hilogd.rd_kmsg prev_pid=583 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=23724 next_prio=20 next_info=f,6,0,0,0,3,128
+   hilogd.output-5833    (    538) [000] .... 883257.288148: sched_switch: prev_comm=hilogd.server prev_pid=547 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=5833 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.output-10017   (    538) [001] .... 883257.288153: sched_switch: prev_comm=hilogd.output prev_pid=23724 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=10017 next_prio=20 next_info=f,6,0,0,0,3,128
+      hilogd.pst-554     (    538) [000] .... 883257.288164: sched_switch: prev_comm=hilogd.output prev_pid=5833 prev_prio=20 prev_state=S ==> next_comm=hilogd.pst next_pid=554 next_prio=20 next_info=f,8,0,0,0,3,128
+      hilogd.pst-555     (    538) [001] .... 883257.288168: sched_switch: prev_comm=hilogd.output prev_pid=10017 prev_prio=20 prev_state=S ==> next_comm=hilogd.pst next_pid=555 next_prio=20 next_info=f,2,0,0,0,3,128
+   hilogd.output-12896   (    538) [000] .... 883257.288180: sched_switch: prev_comm=hilogd.pst prev_pid=554 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   kworker/u25:7-1960    (     69) [002] .... 883257.288186: sched_wakeup: comm=hilogd.rd_kmsg pid=583 prio=20 target_cpu=000
+  hilogd.rd_kmsg-583     (    538) [000] .... 883257.288200: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=R+ ==> next_comm=hilogd.rd_kmsg next_pid=583 next_prio=20 next_info=f,4,0,0,0,3,128
+   hilogd.output-12896   (    538) [001] .... 883257.288213: sched_switch: prev_comm=hilogd.pst prev_pid=555 prev_prio=20 prev_state=S ==> next_comm=hilogd.output next_pid=12896 next_prio=20 next_info=f,4,0,0,0,3,128
+   tppmgr-idle-1-250     (      2) [001] .... 883257.288227: sched_switch: prev_comm=hilogd.output prev_pid=12896 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-1 next_pid=0 next_prio=-2 next_info=2,0,0,0,0,0,128
+   tppmgr-idle-2-251     (      2) [002] .... 883257.288239: sched_switch: prev_comm=kworker/u25:7 prev_pid=1960 prev_prio=20 prev_state=S ==> next_comm=tppmgr-idle-2 next_pid=0 next_prio=-2 next_info=4,0,0,0,0,0,128
+  hilogd.rd_kmsg-583     (    538) [000] .... 883257.288246: sched_wakeup: comm=hilogd.pst pid=555 prio=20 target_cpu=002
+      hilogd.pst-555     (    538) [002] .... 883257.288259: sched_switch: prev_comm=tppmgr-idle-2 prev_pid=0 prev_prio=-2 prev_state=R+ ==> next_comm=hilogd.pst next_pid=555 next_prio=20 next_info=f,2,0,0,0,3,128

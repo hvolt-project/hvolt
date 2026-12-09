@@ -10,6 +10,7 @@
 //   config_skill.rs  `hvolt config` values and the embedded-document commands
 
 pub(crate) mod agc;
+pub(crate) mod analyze;
 pub(crate) mod build;
 pub(crate) mod config_skill;
 pub(crate) mod deploy;
@@ -54,6 +55,7 @@ pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
             out,
             device,
         }),
+        Command::Analyze { path, json } => analyze::run(&path, json),
         other => {
             legacy(other);
             Ok(())
@@ -67,6 +69,7 @@ fn legacy(command: Command) {
         // Handled in `dispatch`: the device and test leaves answer with the contract's `Error`.
         Command::Device { .. } => {}
         Command::Test { .. } => {}
+        Command::Analyze { .. } => {}
         Command::Deps { action } => match action {
             DepsCommand::List => deps::list(),
             DepsCommand::Verify => deps::verify(),

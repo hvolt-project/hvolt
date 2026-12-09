@@ -300,6 +300,38 @@ pub const CODES: &[CodeSpec] = &[
         exit: Exit::Failed,
         retryable: false,
     },
+    // Offline artifact analysis: an unrecognised input or a foreign schema is the caller's
+    // problem (usage), while a declared payload that cannot be read or parsed is a data failure.
+    CodeSpec {
+        prefix: "ANALYZE.INPUT",
+        stage: Stage::Usage,
+        exit: Exit::Usage,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "ANALYZE.SCHEMA",
+        stage: Stage::Usage,
+        exit: Exit::Usage,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "ANALYZE.TRACE",
+        stage: Stage::Io,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "ANALYZE.PERF",
+        stage: Stage::Io,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "ANALYZE.DIAG",
+        stage: Stage::Io,
+        exit: Exit::Failed,
+        retryable: false,
+    },
     CodeSpec {
         prefix: "TEST",
         stage: Stage::Remote,

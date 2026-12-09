@@ -380,6 +380,16 @@ pub enum Command {
         #[arg(short = 'd', long)]
         device: Option<String>,
     },
+
+    /// Read one artifact (trace, perf series or diagnostics tar) and print what it contains
+    Analyze {
+        /// Artifact to inspect
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+    },
     /// Parse every .ets under a directory and report which ones the component parser rejects
     ParseReport {
         /// directory to scan (default: current)
