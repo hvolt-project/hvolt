@@ -18,7 +18,8 @@
 // versionCode and debug flag, and unique module names. That check lives here because the app
 // container is the first place the packages are considered together.
 //
-// Not here: HNP/HQF/APPQF/patch containers, encryption (`pac.json`), SO deduplication and the
+// Not here: HNP/HQF/APPQF/patch containers, content encryption (pac.json is a privacy
+// profile, not encryption), SO deduplication and the
 // atomic-service size limits.
 
 use std::collections::BTreeSet;

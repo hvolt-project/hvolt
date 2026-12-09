@@ -6,6 +6,10 @@ use std::path::Path;
 
 /// Root hvolt.toml: [app] + optional [dependencies] + optional [app.signing] +
 /// optional product variants (`[products.<name>]`).
+///
+/// `[[app.hnp]]`, `[[app.patch]]` and `[[app.appqf]]` are pack-level packaging inputs read
+/// straight from the document by `pack`; they are not part of this typed model because no
+/// other command consumes them.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
 pub struct AppConfig {
     pub app: AppFields,

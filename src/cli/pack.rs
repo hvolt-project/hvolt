@@ -22,13 +22,21 @@
 // by the same `sign_app` call as every other package, so the HAP signature covers the HNP; no
 // standalone `.hnp` is left in `build/` as an unsigned deliverable.
 //
+// A `[[app.patch]]` declaration builds a quick-fix payload (`patch_pack`) from the module's
+// real build output: an HQF whose root carries `patch.json` plus the full `ets/` tree, the
+// built `libs/`, and an optional `resources/` tree, signed with the same HAP materials. A
+// `[[app.appqf]]` declaration groups signed HQFs by file name after signing; the container is
+// validated against the device rules (same app/version/patch fields, unique module names with
+// disjoint device types) and is not signed itself.
+//
 // What pack does not do: HNP installation/running (device side), independent HNP signing,
-// HQF/APPQF/patch containers, encryption, SO deduplication, and the atomic-service size limits.
-// Those are named later slices, not silent partial output.
+// quick-fix deployment (device side), real cold-reload incremental abc generation, content
+// encryption, SO deduplication, and the atomic-service size limits. (`pac.json` is a privacy
+// profile, not encryption.) Those are named later slices, not silent partial output.
 
 use std::path::{Path, PathBuf};
 
-use crate::build::artifacts::{app_pack, hap_pack, hnp_pack, res_pack};
+use crate::build::artifacts::{app_pack, hap_pack, hnp_pack, patch_pack, res_pack};
 
 /// `hvolt pack`: reassemble the declared packages from build/ without recompiling.
 pub(crate) fn pack(product: Option<String>) {
@@ -160,6 +168,7 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
     let app_config = declared.with_product(&product_name)?;
     let app = &app_config.app;
     let hnp = hnp_pack::declarations(&root_toml)?;
+    let (patches, appqfs) = patch_pack::declarations(&root_toml)?;
     let (modules, _) = crate::translator::discover_modules(project, &app_config)?;
 
     // Name what is missing instead of guessing around it.
@@ -182,6 +191,14 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
 
     let out_root = project.join("build/hvolt-out");
     let plans = plan_packages(&packages, &out_root);
+
+    // Patches are signed on the HAP chain, so their declarations can be rejected before any
+    // package is written; an APPQF that names an undeclared patch fails here too.
+    let signing = app.signing_for(&product_name);
+    let signing_ready = signing
+        .map(|signing| !signing.passwords_look_encoded())
+        .unwrap_or(false);
+    patch_pack::check(&patches, &appqfs, &packages, signing_ready)?;
 
     // Check every package before writing any, so a missing intermediate names every part and
     // leaves no half-rewritten build directory behind.
@@ -317,6 +334,28 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
         packed.push((plan.clone(), unsigned));
     }
 
+    // Quick-fix payloads: an HQF per declaration, built from the module's real build output
+    // (full `ets/` tree in this slice, plus built libs and an optional resources directory).
+    // The HAP signing pass below does not pick `.hqf` files up, so they are signed separately
+    // on the same materials after that pass.
+    let mut unsigned_hqfs: Vec<(PathBuf, &patch_pack::PatchDeclaration)> = Vec::new();
+    for declaration in &patches {
+        let plan = plans
+            .iter()
+            .find(|plan| plan.name == declaration.module)
+            .ok_or_else(|| {
+                format!(
+                    "[app.patch] '{}': module '{}' produces no package",
+                    declaration.name, declaration.module
+                )
+            })?;
+        let out = build_dir.join(format!("{}-unsigned.hqf", declaration.name));
+        patch_pack::build_hqf(declaration, project, &plan.out_dir, &out)?;
+        record_artifact(&out);
+        println!("✓ packed {}", out.display());
+        unsigned_hqfs.push((out, declaration));
+    }
+
     // The card resource package is the reference build's `EntryCard/` trigger: the directory
     // exists at the project root, so it is packed and the app carries it.
     let entry_card = project.join(res_pack::ENTRY_CARD_DIR);
@@ -334,7 +373,7 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
     // exactly the call `hvolt build` makes. `sign_app` signs every unsigned package in build/,
     // so the declared shared packages are signed by that same call into the product's output
     // directory.
-    let signing = app.signing_for(&product_name);
+    let mut signed_hqfs: Vec<(String, PathBuf)> = Vec::new();
     let signed: Vec<PathBuf> = match signing {
         None => {
             println!("  (no signing config, unsigned package left in build/)");
@@ -386,6 +425,67 @@ fn run_pack(project: &Path, product: Option<&str>) -> Result<PackOutcome, String
                 .collect::<Result<Vec<_>, String>>()?
         }
     };
+
+    // Sign the HQFs with the same materials and the same in-process signer as HAPs. The signed
+    // files land in the product output directory as `<name>-signed.hqf`; an APPQF is only
+    // assembled from these, never from the unsigned build intermediates.
+    if let Some(signing) = signing {
+        if !signing.passwords_look_encoded() && !unsigned_hqfs.is_empty() {
+            let sdk_env = crate::sdk::manage::detect(app.sdk_path.as_deref().unwrap_or(""))
+                .map_err(|e| format!("SDK not available: {e}"))?;
+            let output = crate::sign::package::output_dir(project, &product_name);
+            std::fs::create_dir_all(&output)
+                .map_err(|e| format!("create {}: {e}", output.display()))?;
+            for (unsigned, declaration) in &unsigned_hqfs {
+                let name = crate::sign::package::signed_sibling(unsigned)
+                    .file_name()
+                    .map(|name| name.to_owned())
+                    .unwrap_or_default();
+                let signed = output.join(name);
+                crate::sign::package::sign_package(
+                    &sdk_env,
+                    unsigned,
+                    &signed,
+                    &signing.store_file,
+                    &signing.store_password,
+                    &signing.key_alias,
+                    &signing.key_password,
+                    &signing.certpath,
+                    &signing.profile,
+                    &signing.sign_alg,
+                )
+                .map_err(|e| format!("Sign failed ({}): {e}", declaration.name))?;
+                record_artifact(&signed);
+                println!("✓ signed {}", signed.display());
+                signed_hqfs.push((declaration.name.clone(), signed));
+            }
+        }
+    }
+
+    // APPQF containers: only signed HQFs, and every input must agree on bundle/version/patch
+    // fields; `patch_pack::pack_appqf` validates before it writes a single entry.
+    for appqf in &appqfs {
+        let paths: Vec<PathBuf> = appqf
+            .patches
+            .iter()
+            .map(|name| {
+                signed_hqfs
+                    .iter()
+                    .find(|(patch, _)| patch == name)
+                    .map(|(_, path)| path.clone())
+                    .ok_or_else(|| {
+                        format!(
+                            "[app.appqf] '{}': patch '{}' has no signed HQF (missing signing?)",
+                            appqf.name, name
+                        )
+                    })
+            })
+            .collect::<Result<_, String>>()?;
+        let out = build_dir.join(format!("{}.appqf", appqf.name));
+        patch_pack::pack_appqf(&paths, &out)?;
+        record_artifact(&out);
+        println!("✓ packed {}", out.display());
+    }
 
     // More than one HAP: assemble the application container from the built packages, then sign
     // the container with the same materials (`sign-app` in the reference). The per-package

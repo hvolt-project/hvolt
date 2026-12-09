@@ -10,6 +10,7 @@ pub(crate) mod module_check;
 pub(crate) mod module_json;
 pub(crate) mod native_compile;
 pub(crate) mod pack_info;
+pub(crate) mod patch_pack;
 pub(crate) mod pkg_context;
 pub(crate) mod res_compile;
 pub mod res_ids;
