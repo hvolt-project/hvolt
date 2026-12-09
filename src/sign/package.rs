@@ -52,8 +52,9 @@ pub fn sign_app(
         match check_cert_expired(&abs_certpath)? {
             Some(false) => {
                 return Err(format!(
-                    "Certificate is expired: {}\n  Run `hvolt sign` to renew.",
-                    abs_certpath.display()
+                    "Certificate is expired: {}\n  Run `hvolt sign` to renew. {}",
+                    abs_certpath.display(),
+                    crate::sign::signing_materials::certificate_cleanup_hint()
                 ));
             }
             Some(true) => { /* valid */ }
@@ -169,8 +170,9 @@ pub fn sign_file(
     if m.certpath.exists() {
         if let Some(false) = check_cert_expired(m.certpath)? {
             return Err(format!(
-                "Certificate is expired: {}\n  Run `hvolt sign` to renew.",
-                m.certpath.display()
+                "Certificate is expired: {}\n  Run `hvolt sign` to renew. {}",
+                m.certpath.display(),
+                crate::sign::signing_materials::certificate_cleanup_hint()
             ));
         }
     }
