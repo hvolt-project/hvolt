@@ -353,7 +353,7 @@ pub enum Command {
         #[arg(long, value_parser = parse_size)]
         size_limit: Option<u64>,
     },
-    /// Run the test suites declared under [test] (read-only UI assertions in this build)
+    /// Run the test suites declared under [test]: assertions, UI input and monkey
     Test {
         /// Suite name(s) to run; omit to run every declared suite
         #[arg(value_name = "SUITE")]
@@ -361,6 +361,15 @@ pub enum Command {
         /// Run every declared suite explicitly (the default when no name is given)
         #[arg(long)]
         all: bool,
+        /// Grant this one run the right to inject input (UI steps and monkey suites)
+        #[arg(long)]
+        allow_input: bool,
+        /// Tighten the run's input-operation budget (cannot exceed [test.input].max_ops)
+        #[arg(long, value_name = "N")]
+        max_ops: Option<u32>,
+        /// Tighten the run's input time budget in seconds
+        #[arg(long, value_name = "SECONDS")]
+        max_duration: Option<u64>,
         /// Answer with the result envelope instead of the step lines
         #[arg(long)]
         json: bool,

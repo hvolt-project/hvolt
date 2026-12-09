@@ -6,6 +6,9 @@
 
 pub(crate) mod artifacts;
 pub(crate) mod config;
+pub(crate) mod input;
+pub(crate) mod license;
+pub(crate) mod monkey;
 pub(crate) mod plan;
 pub(crate) mod run;
 pub(crate) mod selector;

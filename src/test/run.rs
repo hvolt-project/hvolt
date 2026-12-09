@@ -1,5 +1,6 @@
-//! The read-only runner: one layout dump per step, one selector assertion on those bytes, and
-//! the artifacts sealed at the end. No input path exists here, by construction.
+//! The test runner: assertions, input steps behind the run's single licence, and monkey suites.
+//! Planning happens before the caller opens a device connection, so a refused step (input
+//! without `--allow-input`, unknown action) costs zero device calls.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -14,11 +15,14 @@ use crate::support::result::{Artifact, Envelope, Error};
 use super::artifacts::{ArtifactRecord, TaskDir};
 use super::config;
 use super::config::{SelectorSpec, TestConfig, TestSuite};
-use super::plan::{self, Action};
-use super::selector::{self, LayoutNode};
+use super::input::{self, InputAction};
+use super::license::{self, InputLicense, Limits};
+use super::monkey::{self, MonkeyRun};
+use super::plan::{self, StepAction};
+use super::selector::{self, LayoutNode, Rect};
 use super::{code, failure, scope};
 
-/// Idle budget for one dump and for the optional hidumper preflight.
+/// Idle budget for one dump, one preflight and one monkey run.
 pub(crate) const DUMP_IDLE: Duration = Duration::from_secs(60);
 
 /// What the CLI passes down after it has opened a connection.
@@ -27,14 +31,19 @@ pub(crate) struct Options {
     pub(crate) json: bool,
     pub(crate) out: Option<PathBuf>,
     pub(crate) device: Option<String>,
+    /// The run's one grant. Every input step and monkey suite needs it.
+    pub(crate) allow_input: bool,
+    pub(crate) max_ops: Option<u32>,
+    pub(crate) max_duration_ms: Option<u64>,
 }
 
-/// One step that passed planning: read-only, selector-valid.
+/// One step that passed planning.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedStep {
     pub(crate) index: usize,
-    pub(crate) action: Action,
+    pub(crate) action: StepAction,
     pub(crate) selector: SelectorSpec,
+    pub(crate) point: Option<[i64; 2]>,
     pub(crate) timeout_ms: u64,
 }
 
@@ -42,53 +51,81 @@ pub(crate) struct PreparedStep {
 pub(crate) struct PreparedSuite<'a> {
     pub(crate) suite: &'a TestSuite,
     pub(crate) steps: Vec<PreparedStep>,
+    pub(crate) monkey: Option<monkey::Plan>,
+}
+
+impl PreparedSuite<'_> {
+    fn needs_input(&self) -> bool {
+        self.monkey.is_some() || self.steps.iter().any(|step| step.action.is_input())
+    }
+
+    fn has_input_step(&self) -> bool {
+        self.steps.iter().any(|step| step.action.is_input())
+    }
 }
 
 /// Validate the declaration and the whole step list. This runs before the caller connects, so a
-/// refused injection step is guaranteed to have cost zero device calls.
+/// refused input step is guaranteed to have cost zero device calls.
 pub(crate) fn prepare<'a>(
     config: &'a TestConfig,
     names: &[String],
     app_bundle: &str,
+    allow_input: bool,
 ) -> Result<Vec<PreparedSuite<'a>>, Error> {
     config::validate(config, app_bundle)?;
     let selected = config::select(config, names)?;
     let mut prepared = Vec::with_capacity(selected.len());
     for suite in selected {
-        if suite.kind != "ui" {
-            return Err(Error::new(
-                code("TEST.STEP.UNSUPPORTED"),
-                format!(
-                    "suite {:?}: kind `{}` is not implemented in this build (only `ui`)",
-                    suite.name, suite.kind
-                ),
-            ));
+        if suite.kind == "monkey" {
+            if !allow_input {
+                return Err(license::not_granted_suite(&suite.name));
+            }
+            let monkey = monkey::from_suite(0, suite)?;
+            prepared.push(PreparedSuite {
+                suite,
+                steps: Vec::new(),
+                monkey: Some(monkey),
+            });
+            continue;
         }
         let actions = plan::check_all(&suite.steps)?;
         let mut steps = Vec::with_capacity(suite.steps.len());
         for (index, (step, action)) in suite.steps.iter().zip(actions).enumerate() {
+            if action.is_input() && !allow_input {
+                return Err(license::not_granted(index, action.as_str()));
+            }
+            let point = match &action {
+                StepAction::Input(input) => input.primary_point(),
+                _ => None,
+            };
             steps.push(PreparedStep {
                 index,
                 action,
                 selector: step.selector.clone().unwrap_or_default(),
+                point,
                 timeout_ms: step
                     .timeout_ms
                     .unwrap_or(super::config::DEFAULT_STEP_TIMEOUT_MS),
             });
         }
-        prepared.push(PreparedSuite { suite, steps });
+        prepared.push(PreparedSuite {
+            suite,
+            steps,
+            monkey: None,
+        });
     }
     Ok(prepared)
 }
 
-/// The dump/shell operations the runner needs. Production implementation wraps the device
-/// connection; tests feed synthesized bytes without a device.
+/// The dump/shell/pull operations the runner needs. Production wraps the device connection;
+/// tests script the answers.
 pub(crate) trait Source {
     fn dump(&mut self, remote: &str, local: &Path, idle: Duration) -> Result<UiDump, UiError>;
     fn shell(&mut self, argv: &[String], idle: Duration) -> Result<ShellRun, ShellError>;
+    fn pull_dir(&mut self, remote: &str, local: &Path, idle: Duration) -> Result<u64, String>;
 }
 
-/// The real source: the same `device ui dump` pipeline the CLI already uses.
+/// The real source: the same device paths the CLI already uses.
 pub(crate) struct ConnSource<'a> {
     pub(crate) conn: &'a mut HdcConn,
 }
@@ -106,6 +143,13 @@ impl Source for ConnSource<'_> {
             &std::sync::atomic::AtomicBool::new(false),
         )
     }
+
+    fn pull_dir(&mut self, remote: &str, local: &Path, idle: Duration) -> Result<u64, String> {
+        let report =
+            crate::device::file_dir::pull_dir(self.conn, remote, local, false, idle, |_, _, _| {})
+                .map_err(|error| error.to_string())?;
+        Ok(report.files.len() as u64)
+    }
 }
 
 /// One executed step, as it appears in `data.steps[]`.
@@ -118,6 +162,8 @@ pub(crate) struct StepRun {
     pub(crate) duration_ms: u64,
     pub(crate) selector: SelectorSpec,
     pub(crate) matched: Option<MatchInfo>,
+    pub(crate) input: Option<InputInfo>,
+    pub(crate) license_seq: Option<u32>,
     pub(crate) artifacts: Vec<ArtifactRecord>,
     pub(crate) error: Option<(String, String)>,
 }
@@ -132,11 +178,23 @@ pub(crate) struct MatchInfo {
     pub(crate) matches: u64,
 }
 
+/// What one injection did. The text value never appears here — only its length.
+#[derive(Debug, Clone)]
+pub(crate) struct InputInfo {
+    pub(crate) ops: u32,
+    pub(crate) point: Vec<u64>,
+    pub(crate) remote_exit: Option<i64>,
+    pub(crate) text_chars: Option<u64>,
+    pub(crate) sensitive: bool,
+    pub(crate) window_id: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SuiteRun {
     pub(crate) name: String,
     pub(crate) kind: String,
     pub(crate) bundle: String,
+    pub(crate) seed: Option<u64>,
     pub(crate) steps: u64,
     pub(crate) passed: u64,
     pub(crate) failed: u64,
@@ -148,12 +206,34 @@ pub(crate) struct Stop {
     pub(crate) at_step: Option<u64>,
 }
 
+/// A granted licence as the payload reports it (no device state, no secret material).
+#[derive(Debug, Clone)]
+pub(crate) struct LicenseInfo {
+    pub(crate) task_id: String,
+    pub(crate) ops_used: u32,
+    pub(crate) max_ops: u32,
+    pub(crate) sensitive_ops: u32,
+}
+
+impl LicenseInfo {
+    fn of(license: &InputLicense) -> Self {
+        Self {
+            task_id: license.task_id().to_string(),
+            ops_used: license.ops_used(),
+            max_ops: license.max_ops(),
+            sensitive_ops: license.sensitive_ops(),
+        }
+    }
+}
+
 /// The payload every consumer (envelope, schema test, skill sample) reads. One producer.
 pub(crate) fn payload(
     task_id: &str,
     device: Option<&str>,
+    license: Option<&LicenseInfo>,
     suites: &[SuiteRun],
     steps: &[StepRun],
+    monkeys: &[MonkeyRun],
     stop: &Stop,
 ) -> Value {
     let steps_json: Vec<Value> = steps.iter().map(step_json).collect();
@@ -164,19 +244,50 @@ pub(crate) fn payload(
                 "name": suite.name,
                 "kind": suite.kind,
                 "bundle": suite.bundle,
+                "seed": suite.seed,
                 "steps": suite.steps,
                 "passed": suite.passed,
                 "failed": suite.failed,
             })
         })
         .collect();
+    let monkeys_json: Vec<Value> = monkeys
+        .iter()
+        .map(|run| {
+            json!({
+                "suite": run.suite,
+                "bundle": run.bundle,
+                "seed": run.seed,
+                "count": run.count,
+                "duration_s": run.duration_s,
+                "interval_ms": run.interval_ms,
+                "crashed": run.crashed,
+                "faults_before": run.faults_before,
+                "faults_after": run.faults_after,
+                "report_dir": run.report_dir,
+                "report_files": run.report_files,
+                "auto_stop": run.auto_stop,
+            })
+        })
+        .collect();
+    let license_json = license.map(|license| {
+        json!({
+            "granted": true,
+            "task_id": license.task_id,
+            "ops_used": license.ops_used,
+            "max_ops": license.max_ops,
+            "sensitive_ops": license.sensitive_ops,
+        })
+    });
     let passed = steps.iter().filter(|step| step.ok).count() as u64;
     let failed = steps.iter().filter(|step| !step.ok).count() as u64;
     json!({
         "task_id": task_id,
         "device": device,
+        "license": license_json,
         "suites": suites_json,
         "steps": steps_json,
+        "monkey": monkeys_json,
         "counts": {
             "steps": steps.len() as u64,
             "passed": passed,
@@ -207,6 +318,16 @@ fn step_json(step: &StepRun) -> Value {
             "matches": matched.matches,
         })
     });
+    let input = step.input.as_ref().map(|input| {
+        json!({
+            "ops": input.ops,
+            "point": input.point,
+            "remote_exit": input.remote_exit,
+            "text_chars": input.text_chars,
+            "sensitive": input.sensitive,
+            "window_id": input.window_id,
+        })
+    });
     let artifacts: Vec<Value> = step
         .artifacts
         .iter()
@@ -231,6 +352,8 @@ fn step_json(step: &StepRun) -> Value {
         "duration_ms": step.duration_ms,
         "selector": selector,
         "match": matched,
+        "input": input,
+        "license_seq": step.license_seq.map(|seq| seq as u64),
         "artifacts": artifacts,
         "error": error,
     })
@@ -245,13 +368,36 @@ pub(crate) fn execute(
     config: &TestConfig,
 ) -> Result<(), Error> {
     let started = Instant::now();
+    if prepared.iter().any(PreparedSuite::needs_input) && !options.allow_input {
+        // Defence in depth: `prepare` already refused this, but no caller may reach a device
+        // with an input step and no grant.
+        let suite = prepared
+            .iter()
+            .find(|suite| suite.needs_input())
+            .map(|suite| suite.suite.name.clone())
+            .unwrap_or_default();
+        return Err(license::not_granted_suite(&suite));
+    }
     let base = options
         .out
         .clone()
         .unwrap_or_else(|| PathBuf::from(&config.out_dir));
     let task = TaskDir::create(&base)?;
+    let limits = limits_for(config, options);
+    let mut license = if prepared.iter().any(PreparedSuite::needs_input) && options.allow_input {
+        let bundle = prepared
+            .iter()
+            .find(|suite| suite.needs_input())
+            .map(|suite| suite.suite.bundle.clone())
+            .unwrap_or_default();
+        Some(InputLicense::grant(task.id(), &bundle, limits, started))
+    } else {
+        None
+    };
+
     let mut suites = Vec::with_capacity(prepared.len());
     let mut steps: Vec<StepRun> = Vec::new();
+    let mut monkeys: Vec<MonkeyRun> = Vec::new();
     let mut stop = Stop {
         reason: "all_passed".to_string(),
         at_step: None,
@@ -260,20 +406,90 @@ pub(crate) fn execute(
 
     'suites: for prepared_suite in prepared {
         let suite = prepared_suite.suite;
-        if suite.require_foreground {
-            if let Err(error) = check_foreground(source, &suite.bundle) {
+        let needs_focus = suite.require_foreground || prepared_suite.has_input_step();
+        let scope = if needs_focus {
+            match check_focus(source, &suite.bundle) {
+                Ok(scope) => Some(scope),
+                Err(error) => {
+                    stop.reason = "scope".to_string();
+                    first_error = Some(error);
+                    break 'suites;
+                }
+            }
+        } else {
+            None
+        };
+        if let (Some(license), Some(scope)) = (license.as_mut(), scope.as_ref()) {
+            if license.bundle() != suite.bundle {
                 stop.reason = "scope".to_string();
-                first_error = Some(error);
+                first_error = Some(scope_error(format!(
+                    "suite {:?} targets {}, but this run's licence was granted for {}",
+                    suite.name,
+                    suite.bundle,
+                    license.bundle()
+                )));
                 break 'suites;
             }
+            license.set_window_id(scope.window_id);
         }
+
         let mut summary = SuiteRun {
             name: suite.name.clone(),
             kind: suite.kind.clone(),
             bundle: suite.bundle.clone(),
+            seed: suite.seed,
             steps: prepared_suite.steps.len() as u64,
             ..SuiteRun::default()
         };
+
+        if let Some(plan) = &prepared_suite.monkey {
+            let Some(license) = license.as_mut() else {
+                stop.reason = "license".to_string();
+                first_error = Some(license::not_granted_suite(&suite.name));
+                break 'suites;
+            };
+            match monkey::execute(
+                plan,
+                &suite.name,
+                license,
+                source,
+                &task,
+                limits.max_ops,
+                Instant::now(),
+            ) {
+                Ok(run) => {
+                    summary.passed = 1;
+                    summary.steps = 1;
+                    if run.crashed {
+                        summary.passed = 0;
+                        summary.failed = 1;
+                        stop.reason = "crashed".to_string();
+                        first_error = Some(Error::new(
+                            code("TEST.MONKEY"),
+                            format!(
+                                "suite {:?}: a crash record for {} appeared during the run (seed {})",
+                                suite.name, suite.bundle, run.seed
+                            ),
+                        ));
+                    }
+                    monkeys.push(run);
+                    suites.push(summary);
+                    if stop.reason == "crashed" {
+                        break 'suites;
+                    }
+                }
+                Err(error) => {
+                    summary.failed = 1;
+                    summary.steps = 1;
+                    stop.reason = "monkey_failed".to_string();
+                    first_error = Some(error);
+                    suites.push(summary);
+                    break 'suites;
+                }
+            }
+            continue;
+        }
+
         for step in &prepared_suite.steps {
             if started.elapsed().as_millis() as u64 > config.timeout_ms {
                 stop.reason = "timeout".to_string();
@@ -287,7 +503,7 @@ pub(crate) fn execute(
                 ));
                 break 'suites;
             }
-            let outcome = run_step(&task, source, suite, step);
+            let outcome = run_step(&task, source, suite, step, scope.as_ref(), license.as_mut());
             let run = outcome?;
             if !options.json {
                 print_step(&run);
@@ -321,12 +537,22 @@ pub(crate) fn execute(
         suites.push(summary);
     }
 
-    let data = payload(task.id(), options.device.as_deref(), &suites, &steps, &stop);
+    let license_info = license.as_ref().map(LicenseInfo::of);
+    let data = payload(
+        task.id(),
+        options.device.as_deref(),
+        license_info.as_ref(),
+        &suites,
+        &steps,
+        &monkeys,
+        &stop,
+    );
     let result = task.write_result(&data)?;
     let mut records: Vec<ArtifactRecord> = steps
         .iter()
         .flat_map(|step| step.artifacts.iter().cloned())
         .collect();
+    records.extend(monkey_artifacts(&task));
     records.push(result);
     task.write_manifest(task.id(), &records)?;
 
@@ -375,13 +601,213 @@ pub(crate) fn execute(
     }
 }
 
+fn limits_for(config: &TestConfig, options: &Options) -> Limits {
+    let max_ops = options
+        .max_ops
+        .unwrap_or(config.input.max_ops)
+        .min(config.input.max_ops);
+    let max_duration_ms = options
+        .max_duration_ms
+        .unwrap_or(config.input.max_duration_ms)
+        .min(config.input.max_duration_ms);
+    Limits {
+        max_ops,
+        min_interval: Duration::from_millis(u64::from(config.input.min_interval_ms)),
+        max_duration: Duration::from_millis(max_duration_ms),
+    }
+}
+
 fn run_step(
+    task: &TaskDir,
+    source: &mut dyn Source,
+    suite: &TestSuite,
+    step: &PreparedStep,
+    scope: Option<&Scope>,
+    license: Option<&mut InputLicense>,
+) -> Result<StepRun, Error> {
+    match &step.action {
+        StepAction::AssertVisible | StepAction::AssertNotVisible => {
+            run_assert_step(task, source, suite, step)
+        }
+        StepAction::Input(action) => {
+            let Some(license) = license else {
+                return Err(license::not_granted(step.index, step.action.as_str()));
+            };
+            let Some(scope) = scope else {
+                return Err(scope_error(format!(
+                    "step {} needs input but no focused window was resolved",
+                    step.index
+                )));
+            };
+            run_input_step(task, source, suite, step, action, scope, license)
+        }
+    }
+}
+
+fn run_assert_step(
     task: &TaskDir,
     source: &mut dyn Source,
     suite: &TestSuite,
     step: &PreparedStep,
 ) -> Result<StepRun, Error> {
     let began = Instant::now();
+    let (local, bytes) = dump_layout(task, source, suite, step)?;
+    let nodes = selector::parse(&bytes)?;
+    let artifact = task.record("layout", &local, &bytes);
+    let mut evaluation = evaluate(&step.action, &step.selector, &nodes);
+    let elapsed = began.elapsed().as_millis() as u64;
+    if elapsed > step.timeout_ms {
+        evaluation = Evaluation {
+            ok: false,
+            chosen: evaluation.chosen,
+            error: Some((
+                "TEST".to_string(),
+                format!(
+                    "step exceeded timeout_ms={} (took {elapsed} ms)",
+                    step.timeout_ms
+                ),
+            )),
+        };
+    }
+    Ok(StepRun {
+        index: step.index,
+        suite: suite.name.clone(),
+        action: step.action.as_str().to_string(),
+        ok: evaluation.ok,
+        duration_ms: elapsed,
+        selector: step.selector.clone(),
+        matched: evaluation.chosen.as_ref().map(match_info),
+        input: None,
+        license_seq: None,
+        artifacts: vec![artifact],
+        error: evaluation.error,
+    })
+}
+
+fn run_input_step(
+    task: &TaskDir,
+    source: &mut dyn Source,
+    suite: &TestSuite,
+    step: &PreparedStep,
+    action: &InputAction,
+    scope: &Scope,
+    license: &mut InputLicense,
+) -> Result<StepRun, Error> {
+    let began = Instant::now();
+    let mut artifacts = Vec::new();
+    let mut matched = None;
+
+    // A selector is resolved from the same dump the artifact keeps; a literal point skips it.
+    let point = if action.needs_selector() {
+        let (local, bytes) = dump_layout(task, source, suite, step)?;
+        let nodes = selector::parse(&bytes)?;
+        let chosen = selector::choose(&nodes, &step.selector)?.ok_or_else(|| {
+            failure(format!(
+                "selector {} matched none of {} nodes",
+                step.selector.describe(),
+                nodes.len()
+            ))
+        })?;
+        matched = Some(match_info(&chosen));
+        artifacts.push(task.record("layout", &local, &bytes));
+        let rect = chosen.node.rect.ok_or_else(|| {
+            failure(format!(
+                "selector {} matched node {}, which has no bounds",
+                step.selector.describe(),
+                chosen.node.path
+            ))
+        })?;
+        Some([(rect.x1 + rect.x2) / 2, (rect.y1 + rect.y2) / 2])
+    } else {
+        step.point
+    };
+
+    let outcome = input::execute(
+        action,
+        license,
+        source,
+        step.index,
+        point,
+        scope.rect,
+        Instant::now(),
+    )?;
+
+    // Focus must still be the declared window after the injection; a stolen focus ends the run
+    // as a recorded step failure (the artifacts above stay).
+    let after = match check_focus(source, &suite.bundle) {
+        Ok(after) => after,
+        Err(error) => {
+            return Ok(StepRun {
+                index: step.index,
+                suite: suite.name.clone(),
+                action: step.action.as_str().to_string(),
+                ok: false,
+                duration_ms: began.elapsed().as_millis() as u64,
+                selector: step.selector.clone(),
+                matched,
+                input: Some(input_info(&outcome, scope, point)),
+                license_seq: Some(outcome.ops),
+                artifacts,
+                error: Some(("TEST.SCOPE".to_string(), error.to_string())),
+            });
+        }
+    };
+    if after.window_id != scope.window_id || after.pid != scope.pid {
+        return Ok(StepRun {
+            index: step.index,
+            suite: suite.name.clone(),
+            action: step.action.as_str().to_string(),
+            ok: false,
+            duration_ms: began.elapsed().as_millis() as u64,
+            selector: step.selector.clone(),
+            matched,
+            input: Some(input_info(&outcome, scope, point)),
+            license_seq: Some(outcome.ops),
+            artifacts,
+            error: Some((
+                "TEST.SCOPE".to_string(),
+                format!(
+                    "focus moved from window {} (pid {}) to window {} (pid {}) after the injection",
+                    scope.window_id, scope.pid, after.window_id, after.pid
+                ),
+            )),
+        });
+    }
+
+    Ok(StepRun {
+        index: step.index,
+        suite: suite.name.clone(),
+        action: step.action.as_str().to_string(),
+        ok: true,
+        duration_ms: began.elapsed().as_millis() as u64,
+        selector: step.selector.clone(),
+        matched,
+        input: Some(input_info(&outcome, scope, point)),
+        license_seq: Some(outcome.ops),
+        artifacts,
+        error: None,
+    })
+}
+
+fn input_info(outcome: &input::InputOutcome, scope: &Scope, point: Option<[i64; 2]>) -> InputInfo {
+    InputInfo {
+        ops: outcome.ops,
+        point: point
+            .map(|point| vec![point[0] as u64, point[1] as u64])
+            .unwrap_or_default(),
+        remote_exit: outcome.remote_exit.map(i64::from),
+        text_chars: outcome.text_chars,
+        sensitive: outcome.sensitive,
+        window_id: Some(u64::from(scope.window_id)),
+    }
+}
+
+fn dump_layout(
+    task: &TaskDir,
+    source: &mut dyn Source,
+    suite: &TestSuite,
+    step: &PreparedStep,
+) -> Result<(PathBuf, Vec<u8>), Error> {
     let remote = format!(
         "/data/local/tmp/hvt-test-{}-{}-{}.json",
         std::process::id(),
@@ -392,9 +818,6 @@ fn run_step(
     let dump = source
         .dump(&remote, &local, DUMP_IDLE)
         .map_err(map_ui_error)?;
-
-    // The artifact is the very buffer the assertion is about to parse: read it back, and hold
-    // the record to the same size/digest the transfer reported.
     let bytes = std::fs::read(&local)
         .map_err(|error| Error::new(code("IO"), format!("read {}: {error}", local.display())))?;
     if bytes.len() as u64 != dump.bytes {
@@ -413,43 +836,7 @@ fn run_step(
             dump.sha256
         )));
     }
-    let nodes = selector::parse(&bytes)?;
-    let artifact = task.record("layout", &local, &bytes);
-    let mut evaluation = evaluate(step.action, &step.selector, &nodes);
-    let elapsed = began.elapsed().as_millis() as u64;
-    if elapsed > step.timeout_ms {
-        evaluation = Evaluation {
-            ok: false,
-            chosen: evaluation.chosen,
-            error: Some((
-                "TEST".to_string(),
-                format!(
-                    "step exceeded timeout_ms={} (took {elapsed} ms)",
-                    step.timeout_ms
-                ),
-            )),
-        };
-    }
-    let matched = evaluation.chosen.as_ref().map(|chosen| MatchInfo {
-        node_path: chosen.node.path.clone(),
-        node_type: chosen.node.node_type.clone(),
-        bounds: chosen.node.bounds.clone(),
-        text: chosen.node.text.clone(),
-        resource_id: chosen.node.resource_id.clone(),
-        matches: chosen.matches as u64,
-    });
-
-    Ok(StepRun {
-        index: step.index,
-        suite: suite.name.clone(),
-        action: step.action.as_str().to_string(),
-        ok: evaluation.ok,
-        duration_ms: elapsed,
-        selector: step.selector.clone(),
-        matched,
-        artifacts: vec![artifact],
-        error: evaluation.error,
-    })
+    Ok((local, bytes))
 }
 
 struct Evaluation {
@@ -458,73 +845,87 @@ struct Evaluation {
     error: Option<(String, String)>,
 }
 
-/// The assertion itself: `assert_visible` needs one matching node with drawable bounds;
-/// `assert_not_visible` needs no match at all. An ambiguous selector is a failure for both,
-/// because "the first one" is exactly the kind of guess this project refuses.
-fn evaluate(action: Action, spec: &SelectorSpec, nodes: &[LayoutNode]) -> Evaluation {
+/// `assert_visible` needs one matching node with drawable bounds; `assert_not_visible` needs no
+/// match at all. An ambiguous selector is a failure for both.
+fn evaluate(action: &StepAction, spec: &SelectorSpec, nodes: &[LayoutNode]) -> Evaluation {
+    let yes = matches!(action, StepAction::AssertVisible);
     match selector::choose(nodes, spec) {
         Err(error) => Evaluation {
             ok: false,
             chosen: None,
             error: Some(("TEST.SELECTOR".to_string(), format!("{error}"))),
         },
-        Ok(None) => match action {
-            Action::AssertVisible => Evaluation {
-                ok: false,
-                chosen: None,
-                error: Some((
-                    "TEST.SELECTOR.NOT_FOUND".to_string(),
-                    format!(
-                        "selector {} matched none of {} nodes",
-                        spec.describe(),
-                        nodes.len()
-                    ),
-                )),
-            },
-            Action::AssertNotVisible => Evaluation {
-                ok: true,
-                chosen: None,
-                error: None,
-            },
-        },
-        Ok(Some(chosen)) => match action {
-            Action::AssertVisible => {
-                let drawable = chosen.node.rect.is_some_and(|rect| rect.area() > 0);
-                if drawable {
-                    Evaluation {
-                        ok: true,
-                        chosen: Some(chosen),
-                        error: None,
-                    }
-                } else {
-                    let path = chosen.node.path.clone();
-                    Evaluation {
-                        ok: false,
-                        chosen: Some(chosen),
-                        error: Some((
-                            "TEST.SELECTOR.NOT_FOUND".to_string(),
-                            format!(
-                                "selector {} matched node {path}, which has no drawable bounds",
-                                spec.describe()
-                            ),
-                        )),
-                    }
+        Ok(None) => {
+            if yes {
+                Evaluation {
+                    ok: false,
+                    chosen: None,
+                    error: Some((
+                        "TEST.SELECTOR.NOT_FOUND".to_string(),
+                        format!(
+                            "selector {} matched none of {} nodes",
+                            spec.describe(),
+                            nodes.len()
+                        ),
+                    )),
+                }
+            } else {
+                Evaluation {
+                    ok: true,
+                    chosen: None,
+                    error: None,
                 }
             }
-            Action::AssertNotVisible => Evaluation {
-                ok: false,
-                error: Some((
-                    "TEST.STEP.FAILED".to_string(),
-                    format!(
-                        "selector {} matched {} node(s); expected none (first at {})",
-                        spec.describe(),
-                        chosen.matches,
-                        chosen.node.path
-                    ),
-                )),
-                chosen: Some(chosen),
-            },
-        },
+        }
+        Ok(Some(chosen)) => {
+            if !yes {
+                return Evaluation {
+                    ok: false,
+                    error: Some((
+                        "TEST.STEP.FAILED".to_string(),
+                        format!(
+                            "selector {} matched {} node(s); expected none (first at {})",
+                            spec.describe(),
+                            chosen.matches,
+                            chosen.node.path
+                        ),
+                    )),
+                    chosen: Some(chosen),
+                };
+            }
+            let drawable = chosen.node.rect.is_some_and(|rect| rect.area() > 0);
+            if drawable {
+                Evaluation {
+                    ok: true,
+                    chosen: Some(chosen),
+                    error: None,
+                }
+            } else {
+                let path = chosen.node.path.clone();
+                Evaluation {
+                    ok: false,
+                    chosen: Some(chosen),
+                    error: Some((
+                        "TEST.SELECTOR.NOT_FOUND".to_string(),
+                        format!(
+                            "selector {} matched node {path}, which has no drawable bounds",
+                            spec.describe()
+                        ),
+                    )),
+                }
+            }
+        }
+    }
+}
+
+fn match_info(chosen: &selector::Chosen) -> MatchInfo {
+    MatchInfo {
+        node_path: chosen.node.path.clone(),
+        node_type: chosen.node.node_type.clone(),
+        bounds: chosen.node.bounds.clone(),
+        text: chosen.node.text.clone(),
+        resource_id: chosen.node.resource_id.clone(),
+        matches: chosen.matches as u64,
     }
 }
 
@@ -556,8 +957,19 @@ fn map_ui_error(error: UiError) -> Error {
     }
 }
 
-/// The opt-in preflight: read-only hidumper + ps, never a launch.
-fn check_foreground(source: &mut dyn Source, bundle: &str) -> Result<(), Error> {
+fn scope_error(message: impl Into<String>) -> Error {
+    scope(message)
+}
+
+/// The focused window and its rectangle: `hidumper -s WindowManagerService -a -a`, then `ps`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Scope {
+    pub(crate) window_id: u32,
+    pub(crate) pid: u32,
+    pub(crate) rect: Rect,
+}
+
+fn check_focus(source: &mut dyn Source, bundle: &str) -> Result<Scope, Error> {
     let dump = source
         .shell(
             &[
@@ -571,10 +983,13 @@ fn check_foreground(source: &mut dyn Source, bundle: &str) -> Result<(), Error> 
         )
         .map_err(|error| Error::new(code("DEVICE.TRANSPORT"), format!("hidumper: {error}")))?;
     let table = String::from_utf8_lossy(&dump.output);
-    let focus = parse_focus_window(&table)
+    let window_id = parse_focus_window(&table)
         .ok_or_else(|| scope("hidumper printed no parseable `Focus window` line"))?;
-    let pid = parse_window_pid(&table, focus)
-        .ok_or_else(|| scope(format!("focus window {focus} is not in the window table")))?;
+    let (pid, rect) = parse_window(&table, window_id).ok_or_else(|| {
+        scope(format!(
+            "focus window {window_id} is not in the window table"
+        ))
+    })?;
     let ps = source
         .shell(
             &[
@@ -587,13 +1002,16 @@ fn check_foreground(source: &mut dyn Source, bundle: &str) -> Result<(), Error> 
         )
         .map_err(|error| Error::new(code("DEVICE.TRANSPORT"), format!("ps: {error}")))?;
     let processes = String::from_utf8_lossy(&ps.output);
-    if pid_line_has_bundle(&processes, pid, bundle) {
-        Ok(())
-    } else {
-        Err(scope(format!(
-            "focus window {focus} belongs to pid {pid}, whose command line does not name {bundle}"
-        )))
+    if !pid_line_has_bundle(&processes, pid, bundle) {
+        return Err(scope(format!(
+            "focus window {window_id} belongs to pid {pid}, whose command line does not name {bundle}"
+        )));
     }
+    Ok(Scope {
+        window_id,
+        pid,
+        rect,
+    })
 }
 
 pub(crate) fn parse_focus_window(table: &str) -> Option<u32> {
@@ -604,8 +1022,8 @@ pub(crate) fn parse_focus_window(table: &str) -> Option<u32> {
     })
 }
 
-/// Columns: `WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [x y w h]`.
-pub(crate) fn parse_window_pid(table: &str, window: u32) -> Option<u32> {
+/// Columns: `WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [x y w h] …`.
+pub(crate) fn parse_window(table: &str, window: u32) -> Option<(u32, Rect)> {
     for line in table.lines() {
         let columns: Vec<&str> = line.split_whitespace().collect();
         if columns.len() < 4 {
@@ -614,11 +1032,39 @@ pub(crate) fn parse_window_pid(table: &str, window: u32) -> Option<u32> {
         let (Ok(pid), Ok(win)) = (columns[2].parse::<u32>(), columns[3].parse::<u32>()) else {
             continue;
         };
-        if win == window {
-            return Some(pid);
+        if win != window {
+            continue;
         }
+        let bracket = columns.iter().position(|column| column.starts_with('['))?;
+        let numbers: Vec<i64> = columns[bracket..]
+            .iter()
+            .filter_map(|column| {
+                column
+                    .trim_matches(|c: char| !c.is_ascii_digit() && c != '-')
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        if numbers.len() < 4 {
+            return None;
+        }
+        let (x, y, w, h) = (numbers[0], numbers[1], numbers[2], numbers[3]);
+        return Some((
+            pid,
+            Rect {
+                x1: x,
+                y1: y,
+                x2: x + w,
+                y2: y + h,
+            },
+        ));
     }
     None
+}
+
+#[cfg(test)]
+pub(crate) fn parse_window_pid(table: &str, window: u32) -> Option<u32> {
+    parse_window(table, window).map(|(pid, _)| pid)
 }
 
 pub(crate) fn pid_line_has_bundle(processes: &str, pid: u32, bundle: &str) -> bool {
@@ -629,18 +1075,66 @@ pub(crate) fn pid_line_has_bundle(processes: &str, pid: u32, bundle: &str) -> bo
     })
 }
 
-/// The synthetic run the skill payload sample is built from. Same `payload` producer as a real
-/// run; only the inputs are invented.
+/// Files a pulled monkey report left behind, recorded as artifacts.
+fn monkey_artifacts(task: &TaskDir) -> Vec<ArtifactRecord> {
+    let root = match task.root().join("monkey") {
+        path if path.is_dir() => path,
+        _ => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    collect_files(&root, &mut out);
+    out.into_iter()
+        .filter_map(|path| {
+            let bytes = std::fs::read(&path).ok()?;
+            Some(task.record("monkey-report", &path, &bytes))
+        })
+        .collect()
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// The skill payload sample: the same `payload` producer a real run uses, fed with a synthetic
+/// run so a renamed field fails the schema test instead of drifting from a hand-written copy.
 #[cfg(test)]
 pub(crate) fn sample_payload() -> Value {
-    let suites = vec![SuiteRun {
-        name: "login".to_string(),
-        kind: "ui".to_string(),
-        bundle: "com.example.demo".to_string(),
-        steps: 2,
-        passed: 1,
-        failed: 1,
-    }];
+    let license = LicenseInfo {
+        task_id: "t20261209T110000-4242".to_string(),
+        ops_used: 2,
+        max_ops: 200,
+        sensitive_ops: 1,
+    };
+    let suites = vec![
+        SuiteRun {
+            name: "login".to_string(),
+            kind: "ui".to_string(),
+            bundle: "com.example.demo".to_string(),
+            seed: None,
+            steps: 3,
+            passed: 3,
+            failed: 0,
+        },
+        SuiteRun {
+            name: "stability".to_string(),
+            kind: "monkey".to_string(),
+            bundle: "com.example.demo".to_string(),
+            seed: Some(20261209),
+            steps: 1,
+            passed: 1,
+            failed: 0,
+        },
+    ];
     let steps = vec![
         StepRun {
             index: 0,
@@ -660,6 +1154,8 @@ pub(crate) fn sample_payload() -> Value {
                 resource_id: Some("login_button".to_string()),
                 matches: 1,
             }),
+            input: None,
+            license_seq: None,
             artifacts: vec![ArtifactRecord {
                 kind: "layout".to_string(),
                 path: "steps/00-assert_visible/layout.json".to_string(),
@@ -672,36 +1168,101 @@ pub(crate) fn sample_payload() -> Value {
         StepRun {
             index: 1,
             suite: "login".to_string(),
-            action: "assert_visible".to_string(),
-            ok: false,
-            duration_ms: 17,
+            action: "click".to_string(),
+            ok: true,
+            duration_ms: 120,
             selector: SelectorSpec {
-                text: Some("Welcome".to_string()),
+                text: Some("Log in".to_string()),
                 ..SelectorSpec::default()
             },
-            matched: None,
+            matched: Some(MatchInfo {
+                node_path: "0.1.2".to_string(),
+                node_type: Some("Button".to_string()),
+                bounds: Some("[40,900][680,980]".to_string()),
+                text: Some("Log in".to_string()),
+                resource_id: Some("login_button".to_string()),
+                matches: 1,
+            }),
+            input: Some(InputInfo {
+                ops: 1,
+                point: vec![360, 940],
+                remote_exit: Some(0),
+                text_chars: None,
+                sensitive: false,
+                window_id: Some(11),
+            }),
+            license_seq: Some(1),
             artifacts: vec![ArtifactRecord {
                 kind: "layout".to_string(),
-                path: "steps/01-assert_visible/layout.json".to_string(),
+                path: "steps/01-click/layout.json".to_string(),
                 bytes: 4096,
                 sha256: "9f2c6a19b3e4d7c08152a6b4c3d0e1f2a3b4c5d6e7f809a1b2c3d4e5f6a7b8c9"
                     .to_string(),
             }],
-            error: Some((
-                "TEST.SELECTOR.NOT_FOUND".to_string(),
-                "selector text=\"Welcome\" matched none of 141 nodes".to_string(),
-            )),
+            error: None,
+        },
+        StepRun {
+            index: 2,
+            suite: "login".to_string(),
+            action: "input_text".to_string(),
+            ok: true,
+            duration_ms: 140,
+            selector: SelectorSpec {
+                resource_id: Some("user_field".to_string()),
+                ..SelectorSpec::default()
+            },
+            matched: Some(MatchInfo {
+                node_path: "0.2".to_string(),
+                node_type: Some("TextInput".to_string()),
+                bounds: Some("[40,300][1000,380]".to_string()),
+                text: None,
+                resource_id: Some("user_field".to_string()),
+                matches: 1,
+            }),
+            input: Some(InputInfo {
+                ops: 2,
+                point: vec![520, 340],
+                remote_exit: Some(0),
+                text_chars: Some(11),
+                sensitive: true,
+                window_id: Some(11),
+            }),
+            license_seq: Some(2),
+            artifacts: vec![ArtifactRecord {
+                kind: "layout".to_string(),
+                path: "steps/02-input_text/layout.json".to_string(),
+                bytes: 4096,
+                sha256: "9f2c6a19b3e4d7c08152a6b4c3d0e1f2a3b4c5d6e7f809a1b2c3d4e5f6a7b8c9"
+                    .to_string(),
+            }],
+            error: None,
         },
     ];
+    let monkeys = vec![MonkeyRun {
+        suite: "stability".to_string(),
+        bundle: "com.example.demo".to_string(),
+        seed: 20261209,
+        count: Some(100),
+        duration_s: None,
+        interval_ms: 1500,
+        crashed: false,
+        faults_before: 0,
+        faults_after: 0,
+        report_dir: Some("/data/local/tmp/wukong/report".to_string()),
+        report_files: 4,
+        auto_stop: "not_needed".to_string(),
+    }];
     let stop = Stop {
-        reason: "step_failed".to_string(),
-        at_step: Some(1),
+        reason: "all_passed".to_string(),
+        at_step: None,
     };
     payload(
         "t20261209T110000-4242",
         Some("3DK0124929000096"),
+        Some(&license),
         &suites,
         &steps,
+        &monkeys,
         &stop,
     )
 }

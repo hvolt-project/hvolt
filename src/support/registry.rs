@@ -136,12 +136,12 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         path: "test",
         about: "执行声明的测试套件",
-        capabilities: &["DEV-29", "DEV-30"],
+        capabilities: &["DEV-17", "DEV-29", "DEV-30"],
         data: Some("test.data"),
         support: Support::Supported,
         examples: &[Example {
-            argv: &["test", "--json"],
-            why: "跑 [test] 声明的只读 UI 断言：每步落一份 dumpLayout 原始 JSON，结果给 data.steps[]",
+            argv: &["test", "--allow-input", "--json"],
+            why: "一次 --allow-input 授予整轮输入：只读断言、UI 注入与 monkey 共用同一任务令牌，结果给 data.steps[]/data.monkey[]",
         }],
         ..UNTESTED
     },
@@ -775,6 +775,11 @@ pub static CAPABILITIES: &[Capability] = &[
     Capability {
         id: "DEV-16",
         title: "设备插件采集与导出",
+        ..UNTESTED_CAP
+    },
+    Capability {
+        id: "DEV-17",
+        title: "点击、滑动、键盘与鼠标输入（单任务许可）",
         ..UNTESTED_CAP
     },
     Capability {

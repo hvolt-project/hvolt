@@ -271,6 +271,36 @@ pub const CODES: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        prefix: "TEST.LICENSE.NOT_GRANTED",
+        stage: Stage::Usage,
+        exit: Exit::Precondition,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "TEST.LICENSE.EXHAUSTED",
+        stage: Stage::Usage,
+        exit: Exit::Precondition,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "TEST.BOUNDARY",
+        stage: Stage::Usage,
+        exit: Exit::Precondition,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "TEST.INPUT",
+        stage: Stage::Remote,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "TEST.MONKEY",
+        stage: Stage::Remote,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    CodeSpec {
         prefix: "TEST",
         stage: Stage::Remote,
         exit: Exit::Failed,

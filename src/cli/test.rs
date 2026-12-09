@@ -1,9 +1,9 @@
 //! `hvolt test`: run the suites `hvolt.toml` declares.
 //!
-//! This build implements T1 (declaration + validation) and T3 (read-only UI assertions).
-//! The declaration is validated **before** a device connection is opened, so a step this build
-//! refuses (`click`, `swipe`, `key`, `input_text`, …) costs zero device calls. There is no
-//! `--allow-input` flag and no `device ui input` command yet, by design.
+//! The declaration is validated **before** a device connection is opened. An input step (or a
+//! monkey suite) additionally needs the run's one grant (`--allow-input`); without it the run is
+//! refused with `TEST.LICENSE.NOT_GRANTED` and never reaches a device. There is still no
+//! `device ui input` command and no per-step prompt, by design.
 
 #[path = "../test/mod.rs"]
 pub(crate) mod kit;
@@ -22,6 +22,10 @@ use kit::run::{self, ConnSource, Options};
 pub(crate) struct TestArgs {
     pub(crate) suites: Vec<String>,
     pub(crate) all: bool,
+    /// The run's single input grant. Every input step and monkey suite needs it.
+    pub(crate) allow_input: bool,
+    pub(crate) max_ops: Option<u32>,
+    pub(crate) max_duration: Option<u64>,
     pub(crate) json: bool,
     pub(crate) out: Option<PathBuf>,
     pub(crate) device: Option<String>,
@@ -53,8 +57,13 @@ pub(crate) fn run(args: TestArgs) -> Result<(), Error> {
     let declaration = config::load(toml).map_err(|error| fail(args.json, error))?;
 
     // Planning runs first: this is where an injection step is refused, before any connection.
-    let prepared = run::prepare(&declaration, &args.suites, &app.app.bundle)
-        .map_err(|error| fail(args.json, error))?;
+    let prepared = run::prepare(
+        &declaration,
+        &args.suites,
+        &app.app.bundle,
+        args.allow_input,
+    )
+    .map_err(|error| fail(args.json, error))?;
 
     // A suite may name its device; a run has one connection, so disagreement must be explicit.
     let device = match args.device {
@@ -97,6 +106,11 @@ pub(crate) fn run(args: TestArgs) -> Result<(), Error> {
         json: args.json,
         out: args.out,
         device: Some(addr),
+        allow_input: args.allow_input,
+        max_ops: args.max_ops,
+        max_duration_ms: args
+            .max_duration
+            .map(|seconds| seconds.saturating_mul(1000)),
     };
     run::execute(&prepared, &mut source, &options, &declaration)
 }

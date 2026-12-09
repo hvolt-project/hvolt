@@ -1002,6 +1002,18 @@ pub static SHAPES: &[Shape] = &[
                 "按执行顺序的步骤结果",
             ),
             field(
+                "license",
+                Ty::Ref("test.license"),
+                Presence::Nullable,
+                "本次运行的单任务输入许可",
+            ),
+            field(
+                "monkey",
+                Ty::RefList("test.monkey"),
+                Presence::Required,
+                "monkey 套件的运行结果",
+            ),
+            field(
                 "counts",
                 Ty::Ref("test.counts"),
                 Presence::Required,
@@ -1017,6 +1029,7 @@ pub static SHAPES: &[Shape] = &[
             field("name", Ty::Str, Presence::Required, "套件名"),
             field("kind", Ty::Str, Presence::Required, "套件类型"),
             field("bundle", Ty::Str, Presence::Required, "目标 bundle"),
+            field("seed", Ty::UInt, Presence::Nullable, "monkey 随机种子"),
             field("steps", Ty::UInt, Presence::Required, "声明的步骤数"),
             field("passed", Ty::UInt, Presence::Required, "通过数"),
             field("failed", Ty::UInt, Presence::Required, "失败数"),
@@ -1042,6 +1055,18 @@ pub static SHAPES: &[Shape] = &[
                 Ty::Ref("test.match"),
                 Presence::Nullable,
                 "命中的节点",
+            ),
+            field(
+                "input",
+                Ty::Ref("test.input"),
+                Presence::Nullable,
+                "注入结果",
+            ),
+            field(
+                "license_seq",
+                Ty::UInt,
+                Presence::Nullable,
+                "该步扣减许可后的操作序号",
             ),
             field(
                 "artifacts",
@@ -1110,6 +1135,82 @@ pub static SHAPES: &[Shape] = &[
         fields: &[
             field("reason", Ty::Str, Presence::Required, "停止原因"),
             field("at_step", Ty::UInt, Presence::Nullable, "停止时所在的步骤"),
+        ],
+    },
+    Shape {
+        id: "test.license",
+        doc: "本次运行的单任务输入许可（不含任何秘密）",
+        fields: &[
+            field("granted", Ty::Bool, Presence::Required, "是否已授予"),
+            field("task_id", Ty::Str, Presence::Required, "任务令牌"),
+            field("ops_used", Ty::UInt, Presence::Required, "已用操作数"),
+            field("max_ops", Ty::UInt, Presence::Required, "操作上限"),
+            field(
+                "sensitive_ops",
+                Ty::UInt,
+                Presence::Required,
+                "其中文本注入次数",
+            ),
+        ],
+    },
+    Shape {
+        id: "test.input",
+        doc: "一次注入的结果；文本只记录长度，不记录内容",
+        fields: &[
+            field("ops", Ty::UInt, Presence::Required, "扣减后的操作序号"),
+            field(
+                "point",
+                Ty::UIntList,
+                Presence::Required,
+                "实际注入的坐标（无可解析坐标时为空）",
+            ),
+            field("remote_exit", Ty::Int, Presence::Nullable, "远端退出码"),
+            field(
+                "text_chars",
+                Ty::UInt,
+                Presence::Nullable,
+                "注入文本的字符数（不含内容）",
+            ),
+            field("sensitive", Ty::Bool, Presence::Required, "是否为文本注入"),
+            field("window_id", Ty::UInt, Presence::Nullable, "目标窗口 ID"),
+        ],
+    },
+    Shape {
+        id: "test.monkey",
+        doc: "一个 monkey 套件的运行结果",
+        fields: &[
+            field("suite", Ty::Str, Presence::Required, "套件名"),
+            field("bundle", Ty::Str, Presence::Required, "强制允许的 bundle"),
+            field("seed", Ty::UInt, Presence::Required, "随机种子（可重放）"),
+            field("count", Ty::UInt, Presence::Nullable, "迭代次数"),
+            field("duration_s", Ty::UInt, Presence::Nullable, "时长（秒）"),
+            field("interval_ms", Ty::UInt, Presence::Required, "事件间隔"),
+            field(
+                "crashed",
+                Ty::Bool,
+                Presence::Required,
+                "运行期间是否出现崩溃记录",
+            ),
+            field(
+                "faults_before",
+                Ty::UInt,
+                Presence::Required,
+                "运行前崩溃记录数",
+            ),
+            field(
+                "faults_after",
+                Ty::UInt,
+                Presence::Required,
+                "运行后崩溃记录数",
+            ),
+            field("report_dir", Ty::Str, Presence::Nullable, "设备侧报告目录"),
+            field(
+                "report_files",
+                Ty::UInt,
+                Presence::Required,
+                "拉回的报告文件数",
+            ),
+            field("auto_stop", Ty::Str, Presence::Required, "停止方式"),
         ],
     },
     Shape {

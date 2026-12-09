@@ -45,8 +45,45 @@ pub(crate) struct TestConfig {
     pub(crate) out_dir: String,
     #[serde(default = "default_run_timeout")]
     pub(crate) timeout_ms: u64,
+    /// Caps the single-task licence carries into this run (`[test.input]`).
+    #[serde(default)]
+    pub(crate) input: InputCaps,
     #[serde(default, rename = "suite")]
     pub(crate) suites: Vec<TestSuite>,
+}
+
+/// `[test.input]`: the licence's ceilings. The CLI may tighten `max_ops`; it cannot raise them
+/// past these without editing the declaration.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub(crate) struct InputCaps {
+    #[serde(default = "default_max_ops")]
+    pub(crate) max_ops: u32,
+    #[serde(default = "default_min_interval_ms")]
+    pub(crate) min_interval_ms: u32,
+    #[serde(default = "default_max_duration_ms")]
+    pub(crate) max_duration_ms: u64,
+}
+
+impl Default for InputCaps {
+    fn default() -> Self {
+        Self {
+            max_ops: default_max_ops(),
+            min_interval_ms: default_min_interval_ms(),
+            max_duration_ms: default_max_duration_ms(),
+        }
+    }
+}
+
+fn default_max_ops() -> u32 {
+    200
+}
+
+fn default_min_interval_ms() -> u32 {
+    500
+}
+
+fn default_max_duration_ms() -> u64 {
+    600_000
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -66,9 +103,22 @@ pub(crate) struct TestSuite {
     /// Opt-in preflight: the declared bundle must own the focused window (read-only hidumper).
     #[serde(default)]
     pub(crate) require_foreground: bool,
-    /// Test an application that is not `[app].bundle` (still read-only in this build).
+    /// Test an application that is not `[app].bundle`.
     #[serde(default)]
     pub(crate) external: bool,
+    // ── monkey (`kind = "monkey"`); rejected on a ui suite ──────────────────────────────
+    #[serde(default)]
+    pub(crate) seed: Option<u64>,
+    #[serde(default)]
+    pub(crate) iterations: Option<u32>,
+    #[serde(default)]
+    pub(crate) duration_s: Option<u32>,
+    #[serde(default)]
+    pub(crate) interval_ms: Option<u32>,
+    #[serde(default)]
+    pub(crate) capture_screenshots: bool,
+    #[serde(default)]
+    pub(crate) bw_screen_check: bool,
     #[serde(default)]
     pub(crate) steps: Vec<TestStep>,
 }
@@ -234,6 +284,24 @@ pub(crate) fn validate(config: &TestConfig, app_bundle: &str) -> Result<(), Erro
     if config.out_dir.trim().is_empty() {
         return Err(usage("[test].out_dir must not be empty"));
     }
+    if config.input.max_ops == 0 || config.input.max_ops > 10_000 {
+        return Err(usage(format!(
+            "[test.input].max_ops must be 1..=10000, got {}",
+            config.input.max_ops
+        )));
+    }
+    if config.input.min_interval_ms > 60_000 {
+        return Err(usage(format!(
+            "[test.input].min_interval_ms must be 0..=60000, got {}",
+            config.input.min_interval_ms
+        )));
+    }
+    if config.input.max_duration_ms == 0 || config.input.max_duration_ms > MAX_TIMEOUT_MS {
+        return Err(usage(format!(
+            "[test.input].max_duration_ms must be 1..={MAX_TIMEOUT_MS}, got {}",
+            config.input.max_duration_ms
+        )));
+    }
     let mut seen: Vec<&str> = Vec::new();
     for suite in &config.suites {
         validate_suite(suite, app_bundle)?;
@@ -294,11 +362,49 @@ fn validate_suite(suite: &TestSuite, app_bundle: &str) -> Result<(), Error> {
             )));
         }
     }
-    if suite.kind == "ui" && suite.steps.is_empty() {
-        return Err(usage(format!(
-            "suite {:?}: a ui suite needs at least one [[test.suite.steps]]",
-            suite.name
-        )));
+    let monkey_fields = suite.iterations.is_some()
+        || suite.duration_s.is_some()
+        || suite.interval_ms.is_some()
+        || suite.capture_screenshots
+        || suite.bw_screen_check;
+    match suite.kind.as_str() {
+        "ui" => {
+            if suite.steps.is_empty() {
+                return Err(usage(format!(
+                    "suite {:?}: a ui suite needs at least one [[test.suite.steps]]",
+                    suite.name
+                )));
+            }
+            if monkey_fields {
+                return Err(usage(format!(
+                    "suite {:?}: iterations/duration_s/interval_ms/capture_screenshots/bw_screen_check belong to a monkey suite",
+                    suite.name
+                )));
+            }
+        }
+        "monkey" => {
+            if !suite.steps.is_empty() {
+                return Err(usage(format!(
+                    "suite {:?}: a monkey suite takes no [[test.suite.steps]]",
+                    suite.name
+                )));
+            }
+            if suite.iterations.is_some() == suite.duration_s.is_some() {
+                return Err(usage(format!(
+                    "suite {:?}: set exactly one of iterations or duration_s",
+                    suite.name
+                )));
+            }
+            if let Some(interval) = suite.interval_ms {
+                if interval == 0 || interval > 60_000 {
+                    return Err(usage(format!(
+                        "suite {:?}: interval_ms must be 1..=60000, got {interval}",
+                        suite.name
+                    )));
+                }
+            }
+        }
+        _ => {}
     }
     Ok(())
 }

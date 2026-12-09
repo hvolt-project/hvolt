@@ -38,12 +38,18 @@ pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
         Command::Test {
             suites,
             all,
+            allow_input,
+            max_ops,
+            max_duration,
             json,
             out,
             device,
         } => test::run(test::TestArgs {
             suites,
             all,
+            allow_input,
+            max_ops,
+            max_duration,
             json,
             out,
             device,

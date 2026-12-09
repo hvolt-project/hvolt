@@ -54,6 +54,15 @@ impl TaskDir {
         Ok(dir.join("layout.json"))
     }
 
+    /// `monkey/<suite>/report`: where a pulled `wukong` report tree lands.
+    pub(crate) fn monkey_report_dir(&self, suite: &str) -> Result<PathBuf, Error> {
+        let dir = self.root.join("monkey").join(suite).join("report");
+        std::fs::create_dir_all(&dir).map_err(|error| {
+            Error::new(code("IO"), format!("create {}: {error}", dir.display()))
+        })?;
+        Ok(dir)
+    }
+
     /// Record an existing file. `bytes` is what the caller already holds for it, so the record
     /// and the digest describe the same buffer the assertion parsed.
     pub(crate) fn record(&self, kind: &str, absolute: &Path, bytes: &[u8]) -> ArtifactRecord {
