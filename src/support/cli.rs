@@ -736,6 +736,16 @@ pub enum DevAction {
         #[arg(short = 'd', long)]
         device: Option<String>,
     },
+    /// Read the current UI tree (read-only)
+    Ui {
+        #[command(subcommand)]
+        action: UiAction,
+    },
+    /// Capture one bounded hitrace window into a local file (read-only)
+    Trace {
+        #[command(subcommand)]
+        action: TraceAction,
+    },
     /// Run one command on the device (argument boundaries preserved)
     Shell {
         /// Command and its arguments; each element stays one argument
@@ -918,13 +928,42 @@ pub enum DeviceFaultAction {
 
 #[derive(Subcommand)]
 pub enum UiAction {
-    /// dump the current layout hierarchy to a json file
+    /// dump the current layout hierarchy: structured summary + raw export
     Dump {
-        /// output file (default: layout-<ts>.json)
+        /// output file for the raw uitest JSON (default: hvolt-ui-<ts>.json)
         #[arg(short, long)]
         out: Option<std::path::PathBuf>,
-        /// target device (serial or ip:port)
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
         #[arg(short, long)]
+        device: Option<String>,
+    },
+}
+
+/// `device trace`: one bounded hitrace capture.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum TraceAction {
+    /// capture hitrace categories for a bounded time into a local file
+    Record {
+        /// comma separated categories (default: sched)
+        #[arg(short, long)]
+        categories: Option<String>,
+        /// capture duration in seconds (default 5, max 60)
+        #[arg(short = 't', long)]
+        seconds: Option<u64>,
+        /// trace buffer in KB (default 4096, max 65536)
+        #[arg(short = 'b', long)]
+        buffer_kb: Option<u64>,
+        /// output file (default: hvolt-trace-<ts>.ftrace)
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long)]
         device: Option<String>,
     },
 }

@@ -385,9 +385,15 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.trace",
-        about: "性能 trace 采集",
+        about: "性能 trace 采集（按类别/时长/缓冲，带 manifest 与原子落盘）",
         capabilities: &["DEV-14"],
         target_scope: TargetScope::Device,
+        data: Some("device.trace.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "trace", "record", "-c", "sched,freq", "-t", "2", "-o", "t.ftrace"],
+            why: "有界 hitrace 窗口 → 本地文件 + manifest（argv/类别/时长/字节/sha256）；超限拒绝而不是截断",
+        }],
         ..UNTESTED
     },
     CommandSpec {
@@ -406,9 +412,15 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.ui",
-        about: "UI 状态与组件查找",
+        about: "UI 状态与组件查找（dumpLayout 结构化摘要 + 原始导出）",
         capabilities: &["DEV-29"],
         target_scope: TargetScope::Device,
+        data: Some("device.ui.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "ui", "dump", "-o", "ui.json"],
+            why: "uitest dumpLayout 的原始 JSON 落盘，同时给节点数/深度/类型直方图；失败保留设备原文",
+        }],
         ..UNTESTED
     },
     CommandSpec {

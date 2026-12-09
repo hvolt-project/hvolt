@@ -388,6 +388,8 @@ mod payload_tests {
                 "device.info" => crate::cli::device::info_data(&sample_info()),
                 "device.process" => crate::cli::device::process_data(&sample_processes()),
                 "device.diag" => crate::cli::device::diag_data(&sample_diag()),
+                "device.ui" => crate::cli::device::ui_data(&sample_ui_dump()),
+                "device.trace" => crate::cli::device::trace_data(&sample_trace_record()),
                 other => panic!("{other}: a supported command without a payload builder"),
             };
             registry_schema::validate(&payload, &registry_schema::render(shape))
@@ -480,6 +482,68 @@ mod payload_tests {
                 args: "[sysmgr-main]".into(),
             },
         ]
+    }
+
+    /// A small layout: a root page, a column, a title and one button.
+    fn sample_ui_dump() -> crate::device::ui::UiDump {
+        use crate::device::ui::{UiDump, UiNode, UiSummary};
+        UiDump {
+            raw_path: std::path::PathBuf::from("hvolt-ui-20261209T100500Z.json"),
+            bytes: 101_336,
+            sha256: DIGEST.to_string(),
+            summary: UiSummary {
+                node_count: 87,
+                depth: 6,
+                root_type: Some("root".to_string()),
+                root_bounds: Some("[0,0][1316,2832]".to_string()),
+                types: vec![
+                    ("root".to_string(), 1),
+                    ("column".to_string(), 3),
+                    ("button".to_string(), 12),
+                ],
+                nodes: vec![
+                    UiNode {
+                        kind: "root".to_string(),
+                        bounds: Some("[0,0][1316,2832]".to_string()),
+                        text: None,
+                    },
+                    UiNode {
+                        kind: "button".to_string(),
+                        bounds: Some("[40,880][1276,960]".to_string()),
+                        text: Some("Start".to_string()),
+                    },
+                ],
+                truncated: false,
+            },
+        }
+    }
+
+    /// One 2 second sched capture with its manifest.
+    fn sample_trace_record() -> crate::device::trace::TraceRecord {
+        crate::device::trace::TraceRecord {
+            path: std::path::PathBuf::from("hvolt-trace-20261209T100500Z.ftrace"),
+            bytes: 3_716_263,
+            sha256: DIGEST.to_string(),
+            manifest_path: std::path::PathBuf::from(
+                "hvolt-trace-20261209T100500Z.ftrace.manifest.json",
+            ),
+            manifest_sha256: DIGEST.to_string(),
+            command: vec![
+                "hitrace".to_string(),
+                "-t".to_string(),
+                "2".to_string(),
+                "-b".to_string(),
+                "4096".to_string(),
+                "-o".to_string(),
+                "/data/local/tmp/hvt-trace-12345.ftrace".to_string(),
+                "sched".to_string(),
+                "freq".to_string(),
+            ],
+            categories: vec!["sched".to_string(), "freq".to_string()],
+            seconds: 2,
+            buffer_kb: 4096,
+            created_at_utc: "2026-12-09T10:05:00Z".to_string(),
+        }
     }
 
     /// A realistic diagnostic report: six sections, one truncation, one failed section left out on

@@ -319,6 +319,96 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.ui.type",
+        doc: "布局树里一类节点的计数",
+        fields: &[
+            field("type", Ty::Str, Presence::Required, "节点类型"),
+            field("count", Ty::UInt, Presence::Required, "出现次数"),
+        ],
+    },
+    Shape {
+        id: "device.ui.node",
+        doc: "布局树摘要里的一个节点",
+        fields: &[
+            field("type", Ty::Str, Presence::Required, "节点类型"),
+            field("bounds", Ty::Str, Presence::Nullable, "边界"),
+            field("text", Ty::Str, Presence::Nullable, "文本"),
+        ],
+    },
+    Shape {
+        id: "device.ui.data",
+        doc: "`device.ui dump` 的结果载荷：原始导出与结构化摘要",
+        fields: &[
+            field(
+                "raw_path",
+                Ty::Str,
+                Presence::Required,
+                "原始 uitest JSON 路径",
+            ),
+            field("bytes", Ty::UInt, Presence::Required, "原始导出字节数"),
+            field("sha256", Ty::Str, Presence::Required, "原始导出摘要"),
+            field("node_count", Ty::UInt, Presence::Required, "节点总数"),
+            field("depth", Ty::UInt, Presence::Required, "树深"),
+            field("root_type", Ty::Str, Presence::Nullable, "根节点类型"),
+            field("root_bounds", Ty::Str, Presence::Nullable, "根节点边界"),
+            field(
+                "types",
+                Ty::RefList("device.ui.type"),
+                Presence::Required,
+                "类型直方图",
+            ),
+            field(
+                "nodes",
+                Ty::RefList("device.ui.node"),
+                Presence::Required,
+                "摘要节点（前 N 个）",
+            ),
+            field("truncated", Ty::Bool, Presence::Required, "摘要是否截断"),
+        ],
+    },
+    Shape {
+        id: "device.trace.data",
+        doc: "`device.trace record` 的结果载荷：本地文件、manifest 与边界",
+        fields: &[
+            field("path", Ty::Str, Presence::Required, "本地 trace 文件"),
+            field("bytes", Ty::UInt, Presence::Required, "文件字节数"),
+            field("sha256", Ty::Str, Presence::Required, "文件摘要"),
+            field(
+                "manifest_path",
+                Ty::Str,
+                Presence::Required,
+                "manifest 路径",
+            ),
+            field(
+                "manifest_sha256",
+                Ty::Str,
+                Presence::Required,
+                "manifest 摘要",
+            ),
+            field("categories", Ty::StrList, Presence::Required, "采集类别"),
+            field("duration_s", Ty::UInt, Presence::Required, "时长（秒）"),
+            field("buffer_kb", Ty::UInt, Presence::Required, "缓冲（KB）"),
+            field(
+                "command",
+                Ty::StrList,
+                Presence::Required,
+                "实际执行的 argv",
+            ),
+            field(
+                "created_at_utc",
+                Ty::Str,
+                Presence::Required,
+                "创建时刻（UTC）",
+            ),
+            field(
+                "truncated",
+                Ty::Bool,
+                Presence::Required,
+                "是否截断（本工具拒绝超限而非截断）",
+            ),
+        ],
+    },
+    Shape {
         id: "device.diag.section",
         doc: "诊断归档里的一个成员与它的摘要",
         fields: &[

@@ -13,6 +13,8 @@ pub(crate) mod registry;
 pub(crate) mod shell;
 pub(crate) mod stream;
 pub(crate) mod target;
+pub(crate) mod trace;
+pub(crate) mod ui;
 #[cfg(feature = "usb")]
 pub(crate) mod usb;
 
@@ -26,5 +28,7 @@ mod file_dir_tests;
 mod infoproc_tests;
 #[cfg(test)]
 mod logfault_tests;
+#[cfg(test)]
+mod uitrace_tests;
 #[cfg(test)]
 mod wire_tests;

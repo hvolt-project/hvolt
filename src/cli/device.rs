@@ -87,6 +87,8 @@ pub(crate) fn device_dispatch(action: DevAction) -> Result<(), Error> {
             json,
             device,
         } => diag(out, max_log_bytes, max_log_lines, json, device),
+        crate::support::cli::DevAction::Ui { action } => device_ui(action),
+        crate::support::cli::DevAction::Trace { action } => trace(action),
         crate::support::cli::DevAction::Info { json, device } => info(json, device),
         crate::support::cli::DevAction::Process {
             filter,
@@ -160,7 +162,7 @@ pub(crate) fn screenshot(out: Option<PathBuf>, device: Option<String>) {
 
 pub(crate) fn ui(action: UiAction) {
     match action {
-        crate::support::cli::UiAction::Dump { out, device } => {
+        crate::support::cli::UiAction::Dump { out, device, .. } => {
             if let Err(e) = crate::device::devtools::ui_dump(device.as_deref(), out.as_deref()) {
                 eprintln!("✗ {}", e);
                 crate::support::cli_exit(1);
@@ -527,6 +529,208 @@ fn diag_error(error: crate::device::diag::DiagError) -> Error {
         DiagError::Archive(_) => "DEVICE.DIAG",
     };
     Error::new(code(text), error.to_string())
+}
+
+// ─── device.ui / device.trace ──────────────────────────────────────
+
+/// `hvolt device ui dump`: structured layout summary + the raw uitest export.
+pub(crate) fn device_ui(action: UiAction) -> Result<(), Error> {
+    match action {
+        UiAction::Dump { out, json, device } => {
+            let started = std::time::Instant::now();
+            let (addr, mut conn) = open_session(device.as_deref(), crate::device::ui::UI_IDLE)?;
+            let _ = addr;
+            let remote = format!("/data/local/tmp/hvt-ui-{}.json", std::process::id());
+            let path = out.unwrap_or_else(default_ui_path);
+            let dump =
+                crate::device::ui::dump(&mut conn, &remote, &path, crate::device::ui::UI_IDLE)
+                    .map_err(|error| fail_with(ui_error(error), "device.ui", &started, json))?;
+            let envelope = Envelope::new("device.ui")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(ui_data(&dump));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!(
+                    "✓ {} ({} bytes, sha256 {})",
+                    dump.raw_path.display(),
+                    dump.bytes,
+                    &dump.sha256[..16.min(dump.sha256.len())]
+                );
+                println!(
+                    "  nodes={} depth={} root={} {}",
+                    dump.summary.node_count,
+                    dump.summary.depth,
+                    dump.summary.root_type.as_deref().unwrap_or("-"),
+                    dump.summary.root_bounds.as_deref().unwrap_or("")
+                );
+                let types: Vec<String> = dump
+                    .summary
+                    .types
+                    .iter()
+                    .take(8)
+                    .map(|(kind, count)| format!("{kind}×{count}"))
+                    .collect();
+                println!("  types: {}", types.join(" "));
+                if dump.summary.truncated {
+                    println!(
+                        "  (summary keeps the first {} nodes; the raw export keeps all)",
+                        crate::device::ui::MAX_SUMMARY_NODES
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn default_ui_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(format!(
+        "hvolt-ui-{}.json",
+        crate::device::diag::utc_string(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or(0)
+        )
+        .replace([':', '-'], "")
+    ))
+}
+
+pub(crate) fn ui_data(dump: &crate::device::ui::UiDump) -> serde_json::Value {
+    let types: Vec<serde_json::Value> = dump
+        .summary
+        .types
+        .iter()
+        .map(|(kind, count)| serde_json::json!({"type": kind, "count": count}))
+        .collect();
+    let nodes: Vec<serde_json::Value> = dump
+        .summary
+        .nodes
+        .iter()
+        .map(|node| {
+            serde_json::json!({
+                "type": node.kind,
+                "bounds": node.bounds,
+                "text": node.text,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "raw_path": dump.raw_path.display().to_string(),
+        "bytes": dump.bytes,
+        "sha256": dump.sha256,
+        "node_count": dump.summary.node_count,
+        "depth": dump.summary.depth,
+        "root_type": dump.summary.root_type,
+        "root_bounds": dump.summary.root_bounds,
+        "types": types,
+        "nodes": nodes,
+        "truncated": dump.summary.truncated,
+    })
+}
+
+/// `hvolt device trace record`: one bounded hitrace capture plus its manifest.
+pub(crate) fn trace(action: crate::support::cli::TraceAction) -> Result<(), Error> {
+    match action {
+        crate::support::cli::TraceAction::Record {
+            categories,
+            seconds,
+            buffer_kb,
+            out,
+            json,
+            device,
+        } => {
+            let started = std::time::Instant::now();
+            let request =
+                crate::device::trace::TraceRequest::new(categories.as_deref(), seconds, buffer_kb)
+                    .map_err(|error| {
+                        fail_with(trace_error(error), "device.trace", &started, json)
+                    })?;
+            let idle = crate::device::trace::idle_for(request.seconds);
+            let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+            let _ = addr;
+            let path = out.unwrap_or_else(default_trace_path);
+            let remote = format!("/data/local/tmp/hvt-trace-{}.ftrace", std::process::id());
+            let record = crate::device::trace::record(&mut conn, &request, &remote, &path, idle)
+                .map_err(|error| fail_with(trace_error(error), "device.trace", &started, json))?;
+            let envelope = Envelope::new("device.trace")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(trace_data(&record));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!(
+                    "✓ {} ({} bytes, sha256 {})",
+                    record.path.display(),
+                    record.bytes,
+                    &record.sha256[..16.min(record.sha256.len())]
+                );
+                println!(
+                    "  categories={} duration={}s buffer={}KB",
+                    record.categories.join(","),
+                    record.seconds,
+                    record.buffer_kb
+                );
+                println!("  manifest: {}", record.manifest_path.display());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn default_trace_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(format!(
+        "hvolt-trace-{}.ftrace",
+        crate::device::diag::utc_string(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or(0)
+        )
+        .replace([':', '-'], "")
+    ))
+}
+
+pub(crate) fn trace_data(record: &crate::device::trace::TraceRecord) -> serde_json::Value {
+    serde_json::json!({
+        "path": record.path.display().to_string(),
+        "bytes": record.bytes,
+        "sha256": record.sha256,
+        "manifest_path": record.manifest_path.display().to_string(),
+        "manifest_sha256": record.manifest_sha256,
+        "categories": record.categories,
+        "duration_s": record.seconds,
+        "buffer_kb": record.buffer_kb,
+        "command": record.command,
+        "created_at_utc": record.created_at_utc,
+        "truncated": false,
+    })
+}
+
+fn ui_error(error: crate::device::ui::UiError) -> Error {
+    use crate::device::ui::UiError;
+    let code_name = match &error {
+        UiError::Permission(_) => "DEVICE.PERMISSION",
+        UiError::Transport(_) => "DEVICE.TRANSPORT",
+        UiError::Remote(_) => "DEVICE.REMOTE",
+        UiError::Protocol(_) => "DEVICE.REMOTE",
+        UiError::Io(_) => "IO",
+    };
+    Error::new(code(code_name), error.to_string())
+}
+
+fn trace_error(error: crate::device::trace::TraceError) -> Error {
+    use crate::device::trace::TraceError;
+    let code_name = match &error {
+        TraceError::Permission(_) => "DEVICE.PERMISSION",
+        TraceError::Transport(_) => "DEVICE.TRANSPORT",
+        TraceError::Remote(_) => "DEVICE.REMOTE",
+        TraceError::Usage(_) => "CLI.USAGE",
+        TraceError::Protocol(_) => "DEVICE.REMOTE",
+        TraceError::Io(_) => "IO",
+    };
+    Error::new(code(code_name), error.to_string())
 }
 
 // ─── device.log ────────────────────────────────────────────────────
