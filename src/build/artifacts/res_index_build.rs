@@ -33,8 +33,10 @@ pub(crate) struct Input<'a> {
 
 /// One resource found in a staged tree.
 struct Found {
-    /// Directory the resource came from, matched against `Input::sources`.
-    sources: String,
+    /// Position in `inputs`. Two scopes can share one record prefix (`applicationResource`
+    /// and the module both record `<module>/resources`), so the allocator groups by this
+    /// position, not by `sources`.
+    input_index: usize,
     qualifiers: Vec<Qualifier>,
     kind: ResourceType,
     name: String,
@@ -53,8 +55,12 @@ pub(crate) fn compile(
     preset: &std::collections::BTreeSet<(u32, String, u32)>,
 ) -> Result<ResourceIndex, String> {
     let mut found: Vec<Found> = Vec::new();
-    for input in inputs {
+    for (index, input) in inputs.iter().enumerate() {
+        let before = found.len();
         collect(input, &mut found)?;
+        for entry in &mut found[before..] {
+            entry.input_index = index;
+        }
     }
     // Group by input directory for the allocator: restool numbers directories in
     // `applicationResource -> moduleResources -> dependencies` order.
@@ -92,10 +98,11 @@ fn groups_of(
 ) -> Vec<(GroupKind, Vec<(ResourceType, String)>)> {
     inputs
         .iter()
-        .map(|input| {
+        .enumerate()
+        .map(|(index, input)| {
             let mut items: Vec<(ResourceType, String)> = found
                 .iter()
-                .filter(|entry| entry.sources == input.sources)
+                .filter(|entry| entry.input_index == index)
                 .map(|entry| (entry.kind, entry.name.clone()))
                 .collect();
             items.sort_by_key(|(kind, name)| (kind.code(), name.clone()));
@@ -271,7 +278,7 @@ fn collect_elements(
                     continue;
                 };
                 out.push(Found {
-                    sources: input.sources.clone(),
+                    input_index: 0,
                     qualifiers: qualifiers.to_vec(),
                     kind,
                     name: name.to_string(),
@@ -372,7 +379,7 @@ fn collect_files(
         let mut bytes = value.into_bytes();
         bytes.push(0);
         out.push(Found {
-            sources: input.sources.clone(),
+            input_index: 0,
             qualifiers: qualifiers.to_vec(),
             kind,
             name: stem.to_string(),

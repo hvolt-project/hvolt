@@ -866,6 +866,12 @@ fn local_module_names(project_dir: &Path, own_module: &str) -> Vec<String> {
     let own_dir = project_dir
         .canonicalize()
         .unwrap_or_else(|_| project_dir.to_path_buf());
+    // `AppScope/` (or `app-resources/`) is the app resource scope, not a module. It carries a
+    // `resources/` directory, so the generic module scan below otherwise enters it as a
+    // module (`moduleNames: "src,AppScope"`), restool numbers its strings/media as module
+    // resources after the entry module, and `app.labelId`/`app.iconId` no longer point at the
+    // app-scope ids the launcher resolves.
+    let app_scope = app_resource_dir(project_dir).map(|path| path.canonicalize().unwrap_or(path));
     let roots = [root, project_dir];
     for dir in roots {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -882,8 +888,15 @@ fn local_module_names(project_dir: &Path, own_module: &str) -> Vec<String> {
                 if name.starts_with('.') || name == "oh_modules" || name == "build" {
                     return None;
                 }
-                if p.canonicalize().unwrap_or_else(|_| p.clone()) == own_dir {
+                let canonical = p.canonicalize().unwrap_or_else(|_| p.clone());
+                if canonical == own_dir {
                     return None;
+                }
+                if let Some(app) = &app_scope {
+                    let p_res = p.join("resources");
+                    if canonical == *app || p_res.canonicalize().unwrap_or(p_res) == *app {
+                        return None;
+                    }
                 }
                 let has_res = p.join("resources").is_dir() || p.join("src/main/resources").is_dir();
                 if has_res && name != own_module {

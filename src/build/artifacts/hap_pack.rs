@@ -202,7 +202,17 @@ pub fn pack(inputs: &PackInputs, out: &Path) -> Result<(), String> {
         if name.starts_with("resources/") && name.ends_with(".json") {
             body = minify_json(&body);
         }
-        let options = if name.starts_with("ets/") || name.starts_with("libs/") {
+        // `resources.index` and `module.json` are read by the installer/resource manager
+        // directly from the archive; the reference stores both (measured: featprobe HAP,
+        // `Stored`, resources.index 1024 B / module.json 1442 B). Deflating
+        // resources.index left the installed app with `Invalid resource ID: 16777216.
+        // ID not found in loaded hap/hsp packages`, so the launcher fell back to the
+        // generic puzzle and dropped the app name even though module.json carried both ids.
+        let options = if name.starts_with("ets/")
+            || name.starts_with("libs/")
+            || name == "module.json"
+            || name == "resources.index"
+        {
             page_aligned
         } else if name.starts_with("resources/rawfile/") {
             stored_word_aligned
