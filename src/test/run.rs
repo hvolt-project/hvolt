@@ -266,6 +266,9 @@ pub(crate) fn payload(
                 "faults_after": run.faults_after,
                 "report_dir": run.report_dir,
                 "report_files": run.report_files,
+                "fault_record": run.fault_record,
+                "fault_reason": run.fault_reason,
+                "elapsed_ms": run.elapsed_ms,
                 "auto_stop": run.auto_stop,
             })
         })
@@ -1250,6 +1253,9 @@ pub(crate) fn sample_payload() -> Value {
         faults_after: 0,
         report_dir: Some("/data/local/tmp/wukong/report".to_string()),
         report_files: 4,
+        fault_record: None,
+        fault_reason: None,
+        elapsed_ms: 60_000,
         auto_stop: "not_needed".to_string(),
     }];
     let stop = Stop {

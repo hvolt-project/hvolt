@@ -466,6 +466,17 @@ impl Source for Fake {
                     Ok(self.run(0, &self.faults_after.clone()))
                 }
             }
+            Some("sh") => {
+                // The device-side watcher reports whether it killed the tool on a fault.
+                let crashed = !self.faults_after.trim().is_empty();
+                Ok(self.run(
+                    0,
+                    &format!("HVOLT_MONKEY_EXIT rc=0 crashed={}\n", u8::from(crashed)),
+                ))
+            }
+            Some("hidumper") if argv.get(1).map(String::as_str) == Some("--print") => {
+                Ok(self.run(0, "fault record body\n"))
+            }
             Some("hidumper") => {
                 if self
                     .calls
@@ -657,7 +668,7 @@ fn a_monkey_suite_forces_the_bundle_records_the_seed_and_detects_a_crash() {
     let config = declaration(&monkey_toml("iterations = 10\ninterval_ms = 800\nseed = 7"));
     let prepared = run::prepare(&config, &[], APP, true).expect("plan");
     let mut source = Fake::new(LAYOUT, true);
-    source.faults_after = format!("record_id 1  {}  jscrash\n", APP);
+    source.faults_after = format!("2026-12-10 14:30:00 True CppCrash 1234567890 {APP}\n");
     let error = run::execute(&prepared, &mut source, &options(&scratch, true), &config)
         .expect_err("crash stops the suite");
     assert_eq!(error.diagnostic().code().as_str(), "TEST.MONKEY");
@@ -670,20 +681,43 @@ fn a_monkey_suite_forces_the_bundle_records_the_seed_and_detects_a_crash() {
     assert_eq!(data["monkey"][0]["seed"], 7);
     assert_eq!(data["monkey"][0]["count"], 10);
     assert_eq!(data["monkey"][0]["report_files"], 2);
+    assert_eq!(data["monkey"][0]["auto_stop"], "mid_run_crash");
+    assert_eq!(data["monkey"][0]["fault_record"], "1234567890");
+    assert_eq!(data["monkey"][0]["fault_reason"], "CppCrash");
     assert_eq!(data["stop"]["reason"], "crashed");
     shape_ok(&data);
 
-    let wukong = source
+    let watcher = source
         .calls
         .iter()
-        .find(|call| call[0] == "wukong")
-        .expect("wukong ran");
+        .find(|call| call[0] == "sh")
+        .expect("watcher ran");
+    let script = &watcher[2];
     for expected in ["-b", APP, "-s", "7", "-c", "10", "-i", "800"] {
-        assert!(
-            wukong.iter().any(|arg| arg == expected),
-            "missing {expected} in {wukong:?}"
-        );
+        assert!(script.contains(expected), "missing {expected} in {script}");
     }
+    assert!(script.contains("hidumper -e --list"));
+    assert!(script.contains("kill -9"));
+}
+
+#[test]
+fn a_monkey_run_without_a_crash_record_completes() {
+    let scratch = Scratch::new("monkey-clean");
+    let config = declaration(&monkey_toml("iterations = 5\ninterval_ms = 800\nseed = 42"));
+    let prepared = run::prepare(&config, &[], APP, true).expect("plan");
+    let mut source = Fake::new(LAYOUT, true);
+    run::execute(&prepared, &mut source, &options(&scratch, true), &config).expect("clean run");
+
+    let task = run_dir(&scratch);
+    let data: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(task.join("result.json")).expect("result"))
+            .expect("parses");
+    assert_eq!(data["monkey"][0]["crashed"], false);
+    assert_eq!(data["monkey"][0]["auto_stop"], "not_needed");
+    assert!(data["monkey"][0]["fault_record"].is_null());
+    assert!(data["monkey"][0]["elapsed_ms"].as_u64().is_some());
+    assert_eq!(data["stop"]["reason"], "all_passed");
+    shape_ok(&data);
 }
 
 #[test]

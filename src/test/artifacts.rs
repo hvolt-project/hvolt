@@ -54,6 +54,15 @@ impl TaskDir {
         Ok(dir.join("layout.json"))
     }
 
+    /// `monkey/<suite>/fault-<id>.txt`: the fault record text kept as evidence.
+    pub(crate) fn monkey_fault_path(&self, suite: &str, id: &str) -> Result<PathBuf, Error> {
+        let dir = self.root.join("monkey").join(suite);
+        std::fs::create_dir_all(&dir).map_err(|error| {
+            Error::new(code("IO"), format!("create {}: {error}", dir.display()))
+        })?;
+        Ok(dir.join(format!("fault-{id}.txt")))
+    }
+
     /// `monkey/<suite>/report`: where a pulled `wukong` report tree lands.
     pub(crate) fn monkey_report_dir(&self, suite: &str) -> Result<PathBuf, Error> {
         let dir = self.root.join("monkey").join(suite).join("report");
