@@ -1249,7 +1249,7 @@ impl AppConfig {
                 sdk_version: default_sdk_version(),
                 compile_sdk_version: default_sdk_version(),
                 target_sdk_version: String::new(),
-                compatible_sdk_version: String::new(),
+                compatible_sdk_version: default_sdk_version(),
                 signing: BTreeMap::new(),
                 bundle_type: default_bundle_type(),
                 products: default_products(),
@@ -1368,6 +1368,23 @@ impl AppConfig {
         Ok(Some(merged))
     }
 
+    /// Resolve the documented "empty compatible = same as sdk_version" rule to a real pin.
+    ///
+    /// The empty string is a toml spelling, not a version: leaving it in the field made
+    /// `compatible_api("")` return `None`, `SdkFacts` warn about API level 0, and
+    /// `module.json` carry `minAPIVersion: 0`. Resolve it once at the read boundary so every
+    /// consumer sees the same non-empty value.
+    fn resolve_compatible_sdk_version(&mut self) {
+        if !self.app.compatible_sdk_version.trim().is_empty() {
+            return;
+        }
+        self.app.compatible_sdk_version = if self.app.sdk_version.trim().is_empty() {
+            default_sdk_version()
+        } else {
+            self.app.sdk_version.clone()
+        };
+    }
+
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let content = match std::fs::read_to_string(path) {
             Ok(content) => content,
@@ -1376,8 +1393,11 @@ impl AppConfig {
                 return Err(format!("read {}: {}", path.display(), error));
             }
         };
-        match toml::from_str(&content) {
-            Ok(config) => Ok(config),
+        match toml::from_str::<Self>(&content) {
+            Ok(mut config) => {
+                config.resolve_compatible_sdk_version();
+                Ok(config)
+            }
             Err(error) => {
                 crate::build::diagnostics::record_toml_invalid(
                     path,
@@ -2058,6 +2078,50 @@ directories = ["res/release"]
         assert!(text.contains("default_product"), "{text}");
         let parsed: AppConfig = toml::from_str(&text).expect("parse hvolt.toml");
         assert_eq!(parsed, original);
+    }
+}
+
+#[cfg(test)]
+mod init_defaults_tests {
+    use super::*;
+
+    /// `hvolt init` writes a real compatible pin, not an empty string that later reads as API 0.
+    #[test]
+    fn default_for_pins_compatible_to_sdk_version() {
+        let cfg = AppConfig::default_for("demo");
+        assert_eq!(cfg.app.compatible_sdk_version, cfg.app.sdk_version);
+        assert_eq!(cfg.app.compatible_sdk_version, SDK_PLATFORM_VERSION);
+        let text = toml::to_string(&cfg).expect("serialize hvolt.toml");
+        assert!(
+            text.contains("compatible_sdk_version = \"26.0.0\""),
+            "{text}"
+        );
+        assert!(!text.contains("compatible_sdk_version = \"\""), "{text}");
+    }
+
+    /// The documented "empty = same as sdk_version" spelling still works at the read boundary.
+    #[test]
+    fn explicit_empty_compatible_resolves_to_sdk_version() {
+        let root = std::env::temp_dir().join(format!("hvolt-compatible-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("hvolt.toml");
+        std::fs::write(
+            &path,
+            r#"[app]
+bundle = "com.example.empty"
+name = "empty"
+version = "1.0.0"
+sdk_version = "26.0.0"
+compatible_sdk_version = ""
+"#,
+        )
+        .unwrap();
+        let cfg = AppConfig::from_file(&path).expect("parse hvolt.toml");
+        assert_eq!(cfg.app.compatible_sdk_version, "26.0.0");
+        assert_eq!(cfg.app.compatible_api_level(), Some(26));
+        let text = toml::to_string(&cfg).expect("serialize hvolt.toml");
+        assert!(!text.contains("compatible_sdk_version = \"\""), "{text}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
