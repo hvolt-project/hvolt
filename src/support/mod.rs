@@ -14,6 +14,8 @@ pub mod result;
 // before any CLI wiring. `skill` stays crate-visible like its other siblings; its machine
 // payloads get their production callers at the wiring batch.
 pub mod registry;
+#[cfg(test)]
+mod registry_contract_tests;
 pub mod registry_schema;
 pub mod shapes;
 pub(crate) mod skill;
