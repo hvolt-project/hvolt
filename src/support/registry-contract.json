@@ -1,6 +1,6 @@
 {
   "schema": "hvolt.registry-contract/v1",
-  "command_count": 72,
+  "command_count": 87,
   "capability_count": 58,
   "shape_count": 60,
   "event_count": 6,
@@ -15,7 +15,43 @@
       ]
     },
     {
+      "path": "agc.certs",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.certs.delete",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
       "path": "agc.device",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.device.add",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.device.delete",
       "support": "blocked",
       "data": null,
       "events": [],
@@ -107,6 +143,27 @@
     },
     {
       "path": "config",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "config.get",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "config.set",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "config.unset",
       "support": "untested",
       "data": null,
       "events": [],
@@ -260,6 +317,33 @@
     },
     {
       "path": "device.fault",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-13F"
+      ]
+    },
+    {
+      "path": "device.fault.export",
+      "support": "supported",
+      "data": "device.fault.data",
+      "events": [],
+      "capabilities": [
+        "DEV-13F"
+      ]
+    },
+    {
+      "path": "device.fault.list",
+      "support": "supported",
+      "data": "device.fault.data",
+      "events": [],
+      "capabilities": [
+        "DEV-13F"
+      ]
+    },
+    {
+      "path": "device.fault.show",
       "support": "supported",
       "data": "device.fault.data",
       "events": [],
@@ -350,6 +434,15 @@
     },
     {
       "path": "device.perf",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-15"
+      ]
+    },
+    {
+      "path": "device.perf.sample",
       "support": "tested",
       "data": "device.perf.data",
       "events": [],
@@ -406,6 +499,15 @@
     },
     {
       "path": "device.trace",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-14"
+      ]
+    },
+    {
+      "path": "device.trace.record",
       "support": "tested",
       "data": "device.trace.data",
       "events": [],
@@ -415,6 +517,15 @@
     },
     {
       "path": "device.ui",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-29"
+      ]
+    },
+    {
+      "path": "device.ui.dump",
       "support": "tested",
       "data": "device.ui.data",
       "events": [],
@@ -458,6 +569,24 @@
     },
     {
       "path": "emulator.image",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "EMU-03/04"
+      ]
+    },
+    {
+      "path": "emulator.images",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "EMU-03/04"
+      ]
+    },
+    {
+      "path": "emulator.images.download",
       "support": "untested",
       "data": null,
       "events": [],
@@ -809,19 +938,24 @@
     {
       "id": "DEV-13F",
       "commands": [
-        "device.fault"
+        "device.fault",
+        "device.fault.export",
+        "device.fault.list",
+        "device.fault.show"
       ]
     },
     {
       "id": "DEV-14",
       "commands": [
-        "device.trace"
+        "device.trace",
+        "device.trace.record"
       ]
     },
     {
       "id": "DEV-15",
       "commands": [
-        "device.perf"
+        "device.perf",
+        "device.perf.sample"
       ]
     },
     {
@@ -901,6 +1035,7 @@
       "id": "DEV-29",
       "commands": [
         "device.ui",
+        "device.ui.dump",
         "test"
       ]
     },
@@ -916,6 +1051,8 @@
         "emulator.create",
         "emulator.delete",
         "emulator.image",
+        "emulator.images",
+        "emulator.images.download",
         "emulator.license",
         "emulator.list",
         "emulator.start",
@@ -1017,7 +1154,11 @@
       "id": "SIG-07",
       "commands": [
         "agc.cert",
+        "agc.certs",
+        "agc.certs.delete",
         "agc.device",
+        "agc.device.add",
+        "agc.device.delete",
         "agc.login",
         "agc.logout",
         "agc.profile",

@@ -382,7 +382,12 @@ mod payload_tests {
                 ),
                 // Owned by the log/fault batch: it upgrades those rows and adds the
                 // producers; until then its rows are handed off here, not silently skipped.
-                "device.log" | "device.fault" => continue,
+                // The three real fault leaves share the same producer set.
+                "device.log"
+                | "device.fault"
+                | "device.fault.list"
+                | "device.fault.show"
+                | "device.fault.export" => continue,
                 // The device payloads are built by the producers the CLI adapter calls, so the
                 // test cannot drift from what a real invocation prints.
                 "device.info" => crate::cli::device::info_data(&sample_info()),

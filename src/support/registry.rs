@@ -185,7 +185,24 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "config",
-        about: "全局环境与 SSH host 配置",
+        about: "全局环境与 SSH host 配置（父路径，不可执行）",
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `config` leaf; executable leaves are `config.get`, `config.set` and `config.unset`"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "config.get",
+        about: "显示全部配置值",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "config.set",
+        about: "设置一个配置键",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "config.unset",
+        about: "删除一个配置键",
         ..UNTESTED
     },
     // skill: the machine discovery surface, implemented in `skill`.
@@ -359,7 +376,16 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.fault",
-        about: "故障查询、读取与导出",
+        about: "故障查询、读取与导出（父路径，不可执行）",
+        capabilities: &["DEV-13F"],
+        target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device fault` leaf; executable leaves are `device.fault.list`, `device.fault.show` and `device.fault.export`"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.fault.list",
+        about: "列出设备保留的故障记录",
         capabilities: &["DEV-13F"],
         target_scope: TargetScope::Device,
         data: Some("device.fault.data"),
@@ -367,6 +393,32 @@ pub static COMMANDS: &[CommandSpec] = &[
         examples: &[Example {
             argv: &["device", "fault", "list", "-n", "5"],
             why: "先用设备的 dump 接口枚举记录，latest/export 都从这份列表解析目标",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.fault.show",
+        about: "读取一条故障记录的正文",
+        capabilities: &["DEV-13F"],
+        target_scope: TargetScope::Device,
+        data: Some("device.fault.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "fault", "show", "latest"],
+            why: "latest/记录 id/文件名 → 设备原文；--json 给 record 与 body",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.fault.export",
+        about: "把一条故障记录原子导出到本地",
+        capabilities: &["DEV-13F"],
+        target_scope: TargetScope::Device,
+        data: Some("device.fault.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "fault", "export", "latest", "-o", "crash.txt"],
+            why: "原子落盘并报告字节数与 sha256；目标已存在时拒绝覆盖",
         }],
         ..UNTESTED
     },
@@ -419,7 +471,16 @@ pub static COMMANDS: &[CommandSpec] = &[
     // Tested on hardware 2026-12-09: M3-UI-TRACE-PRIMITIVES.md (2,541,704 B, sha256 e216b528…).
     CommandSpec {
         path: "device.trace",
-        about: "性能 trace 采集（按类别/时长/缓冲，带 manifest 与原子落盘）",
+        about: "性能 trace 采集（父路径，不可执行）",
+        capabilities: &["DEV-14"],
+        target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device trace` leaf; the executable leaf is `device.trace.record`"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.trace.record",
+        about: "按类别/时长/缓冲采集一段 hitrace（带 manifest 与原子落盘）",
         capabilities: &["DEV-14"],
         target_scope: TargetScope::Device,
         data: Some("device.trace.data"),
@@ -433,7 +494,16 @@ pub static COMMANDS: &[CommandSpec] = &[
     // Tested on hardware 2026-12-09: M3-PERF-SAMPLE.md.
     CommandSpec {
         path: "device.perf",
-        about: "采样事件采集与统计（CPU/负载/内存/每核时间序列 + manifest）",
+        about: "采样事件采集与统计（父路径，不可执行）",
+        capabilities: &["DEV-15"],
+        target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device perf` leaf; the executable leaf is `device.perf.sample`"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.perf.sample",
+        about: "采样 CPU/负载/内存时间序列（JSON/CSV + manifest）",
         capabilities: &["DEV-15"],
         target_scope: TargetScope::Device,
         data: Some("device.perf.data"),
@@ -461,7 +531,16 @@ pub static COMMANDS: &[CommandSpec] = &[
     // M3-TEST-UI-READONLY.md (selector assertions against a real dump).
     CommandSpec {
         path: "device.ui",
-        about: "UI 状态与组件查找（dumpLayout 结构化摘要 + 原始导出）",
+        about: "UI 状态与组件查找（父路径，不可执行）",
+        capabilities: &["DEV-29"],
+        target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device ui` leaf; the executable leaf is `device.ui.dump`"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.ui.dump",
+        about: "导出当前 UI 布局树（结构化摘要 + 原始 JSON）",
         capabilities: &["DEV-29"],
         target_scope: TargetScope::Device,
         data: Some("device.ui.data"),
@@ -590,7 +669,21 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "emulator.image",
-        about: "模拟器镜像管理",
+        about: "模拟器镜像管理（单数父路径，不可执行）",
+        capabilities: &["EMU-03/04"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `emulator.image` leaf; executable leaves are `emulator.images` and `emulator.images.download`"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "emulator.images",
+        about: "列出模拟器系统镜像（--downloaded 只看已下载）",
+        capabilities: &["EMU-03/04"],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "emulator.images.download",
+        about: "下载一个模拟器系统镜像",
         capabilities: &["EMU-03/04"],
         ..UNTESTED
     },
@@ -741,7 +834,23 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "agc.cert",
-        about: "AGC 证书管理",
+        about: "AGC 证书管理（父路径，不可执行）",
+        capabilities: &["SIG-07"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `agc.cert` leaf; executable leaves are `agc.certs` and `agc.certs.delete`; the AGC backend is also absent (agc-local overlay)"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "agc.certs",
+        about: "列出 AGC 证书",
+        capabilities: &["SIG-07"],
+        support: Support::Blocked,
+        blocked_reason: Some(AGC_BLOCKED),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "agc.certs.delete",
+        about: "删除一张 AGC 证书",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
         blocked_reason: Some(AGC_BLOCKED),
@@ -749,7 +858,23 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "agc.device",
-        about: "AGC 设备管理",
+        about: "AGC 设备管理（父路径，不可执行）",
+        capabilities: &["SIG-07"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `agc.device` leaf; executable leaves are `agc.device.add` and `agc.device.delete`; the AGC backend is also absent (agc-local overlay)"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "agc.device.add",
+        about: "注册一个设备 UDID",
+        capabilities: &["SIG-07"],
+        support: Support::Blocked,
+        blocked_reason: Some(AGC_BLOCKED),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "agc.device.delete",
+        about: "删除一条 AGC 设备记录",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
         blocked_reason: Some(AGC_BLOCKED),
@@ -1403,6 +1528,92 @@ mod u2_truth_tests {
                 "{}: blocked claims examples",
                 row.path
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod shape_mismatch_tests {
+    use super::*;
+
+    /// The real clap leaves behind the eight parent paths the audit listed. Each must have
+    /// an exact registry row; a parent path is not an executable leaf.
+    const REAL_LEAVES: &[(&str, Support)] = &[
+        ("device.trace.record", Support::Tested),
+        ("device.perf.sample", Support::Tested),
+        ("device.ui.dump", Support::Tested),
+        ("device.fault.list", Support::Supported),
+        ("device.fault.show", Support::Supported),
+        ("device.fault.export", Support::Supported),
+        ("emulator.images", Support::Untested),
+        ("emulator.images.download", Support::Untested),
+        ("agc.certs", Support::Blocked),
+        ("agc.certs.delete", Support::Blocked),
+        ("agc.device.add", Support::Blocked),
+        ("agc.device.delete", Support::Blocked),
+        ("config.get", Support::Untested),
+        ("config.set", Support::Untested),
+        ("config.unset", Support::Untested),
+    ];
+
+    const OLD_PARENTS: &[&str] = &[
+        "device.trace",
+        "device.perf",
+        "device.ui",
+        "device.fault",
+        "emulator.image",
+        "agc.cert",
+        "agc.device",
+        "config",
+    ];
+
+    #[test]
+    fn every_real_clap_leaf_has_an_exact_row() {
+        for (path, support) in REAL_LEAVES {
+            let row = spec(path).unwrap_or_else(|| panic!("{path} is not registered"));
+            assert_eq!(row.support, *support, "{path}: verdict");
+            assert!(
+                !OLD_PARENTS.contains(path),
+                "{path}: a real leaf cannot be a parent"
+            );
+        }
+    }
+
+    #[test]
+    fn old_parent_paths_are_blocked_not_supported() {
+        for path in OLD_PARENTS {
+            let row = spec(path).unwrap_or_else(|| panic!("{path} is registered"));
+            assert_eq!(row.support, Support::Blocked, "{path}: must be blocked");
+            assert!(
+                row.support != Support::Supported && row.support != Support::Tested,
+                "{path}: parent still claims to be runnable"
+            );
+            let reason = row.blocked_reason.expect("check() requires a reason");
+            assert!(
+                reason.contains("clap has no"),
+                "{path}: reason must name the missing leaf: {reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn real_leaves_keep_their_capability_links() {
+        for path in [
+            "device.trace.record",
+            "device.perf.sample",
+            "device.ui.dump",
+            "device.fault.list",
+            "device.fault.show",
+            "device.fault.export",
+            "emulator.images",
+            "agc.certs",
+            "agc.device.add",
+        ] {
+            let row = spec(path).expect("registered");
+            assert!(!row.capabilities.is_empty(), "{path}: no capability link");
+            for id in row.capabilities {
+                assert!(capability(id).is_some(), "{path}: {id} is not registered");
+            }
         }
     }
 }
