@@ -1,7 +1,7 @@
 {
   "schema": "hvolt.registry-contract/v1",
   "command_count": 72,
-  "capability_count": 49,
+  "capability_count": 50,
   "shape_count": 58,
   "event_count": 6,
   "commands": [
@@ -76,7 +76,8 @@
       "capabilities": [
         "ANA-01",
         "ANA-06",
-        "ANA-11"
+        "ANA-11",
+        "ANA-12"
       ]
     },
     {
@@ -661,6 +662,12 @@
     },
     {
       "id": "ANA-11",
+      "commands": [
+        "analyze"
+      ]
+    },
+    {
+      "id": "ANA-12",
       "commands": [
         "analyze"
       ]

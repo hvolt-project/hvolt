@@ -169,7 +169,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         path: "analyze",
         about: "只读分析产物，按输入类型自动分派",
-        capabilities: &["ANA-01", "ANA-06", "ANA-11"],
+        capabilities: &["ANA-01", "ANA-06", "ANA-11", "ANA-12"],
         data: Some("analyze.data"),
         support: Support::Supported,
         examples: &[Example {
@@ -957,6 +957,11 @@ pub static CAPABILITIES: &[Capability] = &[
     Capability {
         id: "ANA-11",
         title: "ELF/DWARF 符号化与崩溃还原",
+        ..UNTESTED_CAP
+    },
+    Capability {
+        id: "ANA-12",
+        title: "trace/perf/diag 离线报告",
         ..UNTESTED_CAP
     },
     Capability {
