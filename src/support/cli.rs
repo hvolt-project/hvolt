@@ -1051,6 +1051,39 @@ pub enum TraceAction {
         /// output file (default: hvolt-trace-<ts>.ftrace)
         #[arg(short, long)]
         out: Option<std::path::PathBuf>,
+        /// text output format (hitrace --text; conflicts with --raw)
+        #[arg(long, conflicts_with = "raw")]
+        text: bool,
+        /// raw trace output format (hitrace --raw)
+        #[arg(long)]
+        raw: bool,
+        /// trace clock: boot / global / mono / uptime / perf
+        #[arg(long)]
+        trace_clock: Option<String>,
+        /// raw trace file size in KB (hitrace --file_size; raw mode only)
+        #[arg(long)]
+        file_size: Option<u64>,
+        /// total trace size in KB (hitrace --total_size; raw mode only)
+        #[arg(long)]
+        total_size: Option<u64>,
+        /// discard the newest traces when the buffer is full (hitrace --overwrite)
+        #[arg(long)]
+        overwrite: bool,
+        /// long-term collection flag (hitrace --record)
+        #[arg(long = "record")]
+        record: bool,
+        /// enable the snapshot-mode trace service (hitrace --start_bgsrv; changes device state)
+        #[arg(long)]
+        start_bgsrv: bool,
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long)]
+        device: Option<String>,
+    },
+    /// list hitrace categories and the current level threshold (read-only)
+    List {
         /// answer with the result envelope instead of the summary lines
         #[arg(long)]
         json: bool,

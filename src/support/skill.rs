@@ -398,6 +398,7 @@ mod payload_tests {
                 "device.perf" => crate::cli::device::perf_data(&sample_perf()),
                 "device.capture" => crate::cli::device::capture_data(&sample_capture()),
                 "device.list" => crate::cli::device::list_data(&sample_device_list()),
+                "device.trace.list" => crate::cli::device::trace_list_data(&sample_trace_catalog()),
                 "test" => crate::cli::test::sample_data(),
                 "analyze" => crate::cli::analyze::sample_data(),
                 other => panic!("{other}: a supported command without a payload builder"),
@@ -492,6 +493,28 @@ mod payload_tests {
                 args: "[sysmgr-main]".into(),
             },
         ]
+    }
+
+    /// The catalogue the device actually printed on 2026-12-10 (first rows plus the level).
+    fn sample_trace_catalog() -> crate::device::trace::TraceCatalog {
+        use crate::device::trace::{TraceCatalog, TraceCategory};
+        TraceCatalog {
+            categories: vec![
+                TraceCategory {
+                    tag: "ability".to_string(),
+                    description: "Ability Manager Service".to_string(),
+                },
+                TraceCategory {
+                    tag: "accesscontrol".to_string(),
+                    description: "Access Control Module".to_string(),
+                },
+                TraceCategory {
+                    tag: "sched".to_string(),
+                    description: "Scheduling".to_string(),
+                },
+            ],
+            level: Some("Info".to_string()),
+        }
     }
 
     /// One enumerated USB device and a persisted TCP target.

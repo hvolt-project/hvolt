@@ -1,8 +1,8 @@
 {
   "schema": "hvolt.registry-contract/v1",
-  "command_count": 87,
+  "command_count": 88,
   "capability_count": 58,
-  "shape_count": 60,
+  "shape_count": 62,
   "event_count": 6,
   "commands": [
     {
@@ -507,6 +507,15 @@
       ]
     },
     {
+      "path": "device.trace.list",
+      "support": "supported",
+      "data": "device.trace.list.data",
+      "events": [],
+      "capabilities": [
+        "DEV-14"
+      ]
+    },
+    {
       "path": "device.trace.record",
       "support": "tested",
       "data": "device.trace.data",
@@ -948,6 +957,7 @@
       "id": "DEV-14",
       "commands": [
         "device.trace",
+        "device.trace.list",
         "device.trace.record"
       ]
     },
@@ -1211,7 +1221,9 @@
     "device.process.data",
     "device.process.entry",
     "device.shell.data",
+    "device.trace.category",
     "device.trace.data",
+    "device.trace.list.data",
     "device.ui.data",
     "device.ui.node",
     "device.ui.type",

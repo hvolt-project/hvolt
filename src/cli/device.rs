@@ -890,16 +890,41 @@ pub(crate) fn trace(action: crate::support::cli::TraceAction) -> Result<(), Erro
             categories,
             seconds,
             buffer_kb,
+            text,
+            raw,
+            trace_clock,
+            file_size,
+            total_size,
+            overwrite,
+            record,
+            start_bgsrv,
             out,
             json,
             device,
         } => {
             let started = std::time::Instant::now();
-            let request =
-                crate::device::trace::TraceRequest::new(categories.as_deref(), seconds, buffer_kb)
-                    .map_err(|error| {
-                        fail_with(trace_error(error), "device.trace", &started, json)
-                    })?;
+            let options = crate::device::trace::TraceOptions {
+                format: if text {
+                    Some(crate::device::trace::TraceFormat::Text)
+                } else if raw {
+                    Some(crate::device::trace::TraceFormat::Raw)
+                } else {
+                    None
+                },
+                trace_clock,
+                file_size_kb: file_size,
+                total_size_kb: total_size,
+                overwrite,
+                record,
+                start_bgsrv,
+            };
+            let request = crate::device::trace::TraceRequest::new_with_options(
+                categories.as_deref(),
+                seconds,
+                buffer_kb,
+                options,
+            )
+            .map_err(|error| fail_with(trace_error(error), "device.trace", &started, json))?;
             let idle = crate::device::trace::idle_for(request.seconds);
             let (addr, mut conn) = open_session(device.as_deref(), idle)?;
             let _ = addr;
@@ -929,7 +954,52 @@ pub(crate) fn trace(action: crate::support::cli::TraceAction) -> Result<(), Erro
             }
             Ok(())
         }
+        crate::support::cli::TraceAction::List { json, device } => {
+            let started = std::time::Instant::now();
+            let idle = crate::device::trace::idle_for(5);
+            let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+            let _ = addr;
+            let catalog =
+                crate::device::trace::list_categories(&mut conn, idle).map_err(|error| {
+                    fail_with(trace_error(error), "device.trace.list", &started, json)
+                })?;
+            let envelope = Envelope::new("device.trace.list")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(trace_list_data(&catalog));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!(
+                    "✓ {} categories (level: {})",
+                    catalog.categories.len(),
+                    catalog.level.as_deref().unwrap_or("unknown")
+                );
+                for category in &catalog.categories {
+                    println!("  {}\t{}", category.tag, category.description);
+                }
+            }
+            Ok(())
+        }
     }
+}
+
+pub(crate) fn trace_list_data(catalog: &crate::device::trace::TraceCatalog) -> serde_json::Value {
+    let categories: Vec<serde_json::Value> = catalog
+        .categories
+        .iter()
+        .map(|category| {
+            serde_json::json!({
+                "tag": category.tag,
+                "description": category.description,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "count": categories.len(),
+        "categories": categories,
+        "level": catalog.level,
+        "truncated": false,
+    })
 }
 
 fn default_trace_path() -> std::path::PathBuf {

@@ -485,9 +485,28 @@ pub static COMMANDS: &[CommandSpec] = &[
         target_scope: TargetScope::Device,
         data: Some("device.trace.data"),
         support: Support::Tested,
+        examples: &[
+            Example {
+                argv: &["device", "trace", "record", "-c", "sched,freq", "-t", "2", "-o", "t.ftrace"],
+                why: "有界 hitrace 窗口 → 本地文件 + manifest（argv/类别/时长/字节/sha256）；超限拒绝而不是截断",
+            },
+            Example {
+                argv: &["device", "trace", "record", "--text", "--trace-clock", "boot", "-t", "1", "-b", "512", "-o", "t.ftrace"],
+                why: "只读开关按 hitrace argv 透传（--text/--raw/--trace_clock/--file_size/--total_size/--overwrite/--record/--start_bgsrv）；--trace_level 写系统参数，未实现",
+            },
+        ],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.trace.list",
+        about: "列举 hitrace 类别与当前级别阈值（只读）",
+        capabilities: &["DEV-14"],
+        target_scope: TargetScope::Device,
+        data: Some("device.trace.list.data"),
+        support: Support::Supported,
         examples: &[Example {
-            argv: &["device", "trace", "record", "-c", "sched,freq", "-t", "2", "-o", "t.ftrace"],
-            why: "有界 hitrace 窗口 → 本地文件 + manifest（argv/类别/时长/字节/sha256）；超限拒绝而不是截断",
+            argv: &["device", "trace", "list", "--json"],
+            why: "hitrace -l 的类别表 + hitrace --get_level 的阈值；不开始采集、不改系统状态",
         }],
         ..UNTESTED
     },

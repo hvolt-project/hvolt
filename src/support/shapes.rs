@@ -720,6 +720,24 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.trace.category",
+        doc: "hitrace 的一个类别（tag 与说明）",
+        fields: &[
+            field("tag", Ty::Str, Presence::Required, "类别 tag"),
+            field("description", Ty::Str, Presence::Required, "说明"),
+        ],
+    },
+    Shape {
+        id: "device.trace.list.data",
+        doc: "`device.trace list` 的结果载荷：类别与当前级别阈值",
+        fields: &[
+            field("count", Ty::UInt, Presence::Required, "类别数"),
+            field("categories", Ty::RefList("device.trace.category"), Presence::Required, "类别表"),
+            field("level", Ty::Str, Presence::Nullable, "当前 trace level 阈值"),
+            field("truncated", Ty::Bool, Presence::Required, "是否截断（列举不截断）"),
+        ],
+    },
+    Shape {
         id: "device.trace.data",
         doc: "`device.trace record` 的结果载荷：本地文件、manifest 与边界",
         fields: &[

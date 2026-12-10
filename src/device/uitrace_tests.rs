@@ -343,3 +343,160 @@ fn trace_pull_failure_leaves_no_manifest() {
     assert!(!out.exists());
     assert!(!PathBuf::from(format!("{}.manifest.json", out.display())).exists());
 }
+
+// ── DEV-14: hitrace switches are passed through as argv, defaults stay byte-identical ────────
+
+#[test]
+fn default_trace_argv_is_unchanged_and_carries_no_format_switch() {
+    let request = TraceRequest::new(Some("sched"), Some(2), Some(4096)).expect("request");
+    let argv = request.argv("/data/local/tmp/hvt.ftrace");
+    assert_eq!(
+        argv,
+        vec![
+            "hitrace",
+            "-t",
+            "2",
+            "-b",
+            "4096",
+            "-o",
+            "/data/local/tmp/hvt.ftrace",
+            "sched"
+        ]
+    );
+    assert!(!argv
+        .iter()
+        .any(|token| token == "--text" || token == "--raw"));
+}
+
+#[test]
+fn trace_options_are_passed_through_in_hitrace_order() {
+    use super::trace::{TraceFormat, TraceOptions};
+    let options = TraceOptions {
+        format: Some(TraceFormat::Text),
+        trace_clock: Some("boot".to_string()),
+        file_size_kb: Some(1024),
+        total_size_kb: Some(2048),
+        overwrite: true,
+        record: true,
+        start_bgsrv: true,
+    };
+    let request = TraceRequest::new_with_options(Some("sched,freq"), Some(1), Some(512), options)
+        .expect("request");
+    let argv = request.argv("/data/local/tmp/hvt.ftrace");
+    assert_eq!(
+        argv,
+        vec![
+            "hitrace",
+            "-t",
+            "1",
+            "-b",
+            "512",
+            "--text",
+            "--trace_clock",
+            "boot",
+            "--file_size",
+            "1024",
+            "--total_size",
+            "2048",
+            "--overwrite",
+            "--record",
+            "--start_bgsrv",
+            "-o",
+            "/data/local/tmp/hvt.ftrace",
+            "sched",
+            "freq"
+        ]
+    );
+    let raw = TraceRequest::new_with_options(
+        Some("sched"),
+        Some(1),
+        Some(512),
+        TraceOptions {
+            format: Some(TraceFormat::Raw),
+            ..TraceOptions::default()
+        },
+    )
+    .expect("raw request");
+    assert!(raw.argv("/x").contains(&"--raw".to_string()));
+}
+
+#[test]
+fn trace_options_are_validated_before_any_device_call() {
+    use super::trace::TraceOptions;
+    assert!(matches!(
+        TraceRequest::new_with_options(
+            Some("sched"),
+            Some(1),
+            Some(512),
+            TraceOptions {
+                trace_clock: Some("bogus".to_string()),
+                ..TraceOptions::default()
+            }
+        ),
+        Err(TraceError::Usage(_))
+    ));
+    assert!(matches!(
+        TraceRequest::new_with_options(
+            Some("sched"),
+            Some(1),
+            Some(512),
+            TraceOptions {
+                file_size_kb: Some(0),
+                ..TraceOptions::default()
+            }
+        ),
+        Err(TraceError::Usage(_))
+    ));
+}
+
+#[test]
+fn the_category_catalogue_parses_the_device_listing_and_level() {
+    use super::trace::{parse_categories, parse_level};
+    let listing = "2026/12/10 20:31:09 hitrace enter, running_state is SHOW_LIST_CATEGORY\n\
+                   tagName:   description:\n\
+                   ability - Ability Manager Service\n\
+                   accesscontrol - Access Control Module\n\
+                   sched - Scheduling\n";
+    let categories = parse_categories(listing);
+    assert_eq!(categories.len(), 3);
+    assert_eq!(categories[0].tag, "ability");
+    assert_eq!(categories[0].description, "Ability Manager Service");
+    assert_eq!(categories[2].tag, "sched");
+    assert_eq!(
+        parse_level("2026/12/10 20:31:10 the current trace level threshold is Info"),
+        Some("Info".to_string())
+    );
+    assert_eq!(parse_level("nothing here"), None);
+}
+
+#[test]
+fn trace_list_asks_for_the_catalogue_and_the_level_in_two_readonly_calls() {
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        assert!(
+            command.contains("'hitrace'") && command.contains("'-l'"),
+            "{command}"
+        );
+        shell_reply(
+            io,
+            channel,
+            &command,
+            b"tagName:   description:\nability - Ability Manager Service\nsched - Scheduling\n",
+            0,
+        );
+        let (channel, command) = shell_call(io);
+        assert!(command.contains("'--get_level'"), "{command}");
+        shell_reply(
+            io,
+            channel,
+            &command,
+            b"2026/12/10 20:31:10 the current trace level threshold is Info\n",
+            0,
+        );
+    });
+    let mut conn = daemon.connect();
+    let catalog = trace::list_categories(&mut conn, IDLE).expect("catalogue");
+    assert_eq!(catalog.categories.len(), 2);
+    assert_eq!(catalog.categories[1].tag, "sched");
+    assert_eq!(catalog.level.as_deref(), Some("Info"));
+}
