@@ -535,6 +535,56 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.app.ability",
+        doc: "bundle 的一个 ability",
+        fields: &[
+            field("name", Ty::Str, Presence::Required, "ability 名"),
+            field("module", Ty::Str, Presence::Nullable, "所属模块"),
+            field("kind", Ty::Str, Presence::Nullable, "ability 类型（原样数字/字符串）"),
+            field("label", Ty::Str, Presence::Nullable, "label 资源"),
+            field("label_id", Ty::UInt, Presence::Nullable, "label 资源 id"),
+            field("exported", Ty::Bool, Presence::Nullable, "是否导出"),
+        ],
+    },
+    Shape {
+        id: "device.app.info.data",
+        doc: "`device.app info` 的结果载荷：bundle 事实与 ability 列表",
+        fields: &[
+            field("bundle", Ty::Str, Presence::Required, "bundle 名"),
+            field("version_name", Ty::Str, Presence::Nullable, "版本名"),
+            field("version_code", Ty::UInt, Presence::Nullable, "版本号"),
+            field("uid", Ty::UInt, Presence::Nullable, "uid"),
+            field("app_id", Ty::Str, Presence::Nullable, "appId"),
+            field("code_path", Ty::Str, Presence::Nullable, "安装路径"),
+            field("vendor", Ty::Str, Presence::Nullable, "vendor"),
+            field("description", Ty::Str, Presence::Nullable, "描述"),
+            field("update_time", Ty::UInt, Presence::Nullable, "更新时间（ms）"),
+            field("first_install_time", Ty::UInt, Presence::Nullable, "首次安装时间（ms）"),
+            field("user_id", Ty::UInt, Presence::Required, "bm dump 的 user id"),
+            field("modules", Ty::StrList, Presence::Required, "模块名"),
+            field("abilities", Ty::RefList("device.app.ability"), Presence::Required, "ability 表"),
+            field("ability_count", Ty::UInt, Presence::Required, "ability 数"),
+        ],
+    },
+    Shape {
+        id: "device.app.bundle",
+        doc: "`device.app list` 的一行",
+        fields: &[
+            field("bundle", Ty::Str, Presence::Required, "bundle 名"),
+            field("version_code", Ty::UInt, Presence::Nullable, "版本号（列表给出时）"),
+            field("uid", Ty::UInt, Presence::Nullable, "uid（列表给出时）"),
+        ],
+    },
+    Shape {
+        id: "device.app.list.data",
+        doc: "`device.app list` 的结果载荷：已安装 bundle 列表",
+        fields: &[
+            field("count", Ty::UInt, Presence::Required, "bundle 数"),
+            field("bundles", Ty::RefList("device.app.bundle"), Presence::Required, "bundle 表"),
+            field("truncated", Ty::Bool, Presence::Required, "是否截断（列表不截断）"),
+        ],
+    },
+    Shape {
         id: "device.capture.data",
         doc: "`device.capture` 的结果载荷：PNG、尺寸与 manifest",
         fields: &[

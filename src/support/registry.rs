@@ -428,7 +428,33 @@ pub static COMMANDS: &[CommandSpec] = &[
         capabilities: &["DEV-05", "DEV-19", "DEV-18"],
         target_scope: TargetScope::Device,
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `device app` leaf; the implemented entry points are the top-level `push`, `uninstall` and `start`, which are not registered in this tree"),
+        blocked_reason: Some("clap has no `device app install|uninstall|clear|enable|disable|force-stop` leaf; read-only slices are `device.app.info` / `device.app.list`"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.info",
+        about: "bundle 只读信息（bm dump -n <bundle> -u <user>）",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.info.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "info", "com.example.demo", "--json"],
+            why: "bm dump -n 的 JSON 解析出 bundle/version/uid/ability；只读，不安装/卸载/清数据",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.list",
+        about: "已安装 bundle 列表（bm dump -a，只读）",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.list.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "list", "--json"],
+            why: "bm dump -a 的列表解析；JSON 数组与逐行两种形态都接受，空列表是错误",
+        }],
         ..UNTESTED
     },
     // Tested on hardware 2026-12-09: M3-DEVICE-INFO-PROCESS.md.

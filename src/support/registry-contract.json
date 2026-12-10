@@ -1,8 +1,8 @@
 {
   "schema": "hvolt.registry-contract/v1",
-  "command_count": 88,
+  "command_count": 90,
   "capability_count": 58,
-  "shape_count": 62,
+  "shape_count": 66,
   "event_count": 6,
   "commands": [
     {
@@ -267,6 +267,24 @@
       "capabilities": [
         "DEV-05",
         "DEV-18",
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.info",
+      "support": "supported",
+      "data": "device.app.info.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.list",
+      "support": "supported",
+      "data": "device.app.list.data",
+      "events": [],
+      "capabilities": [
         "DEV-19"
       ]
     },
@@ -990,7 +1008,9 @@
     {
       "id": "DEV-19",
       "commands": [
-        "device.app"
+        "device.app",
+        "device.app.info",
+        "device.app.list"
       ]
     },
     {
@@ -1198,6 +1218,10 @@
     "capability.state.entry",
     "command.schema.entry",
     "command.state.entry",
+    "device.app.ability",
+    "device.app.bundle",
+    "device.app.info.data",
+    "device.app.list.data",
     "device.capture.data",
     "device.diag.data",
     "device.diag.failure",

@@ -803,6 +803,11 @@ pub enum DevAction {
         #[arg(short = 'd', long)]
         device: Option<String>,
     },
+    /// Read-only bundle facts (bm dump)
+    App {
+        #[command(subcommand)]
+        action: AppAction,
+    },
     /// Read the current UI tree (read-only)
     Ui {
         #[command(subcommand)]
@@ -1005,6 +1010,34 @@ pub enum UiAction {
         json: bool,
         /// target device (default: configured target)
         #[arg(short, long)]
+        device: Option<String>,
+    },
+}
+
+/// `device app`: read-only bundle queries. No install/uninstall/clear/enable/disable here.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum AppAction {
+    /// bundle facts from `bm dump -n <bundle> -u <user>`
+    Info {
+        /// bundle name (e.g. com.example.demo)
+        bundle: String,
+        /// user id passed to bm dump (default 100; this ROM requires it)
+        #[arg(short = 'u', long)]
+        user: Option<u64>,
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long = "device")]
+        device: Option<String>,
+    },
+    /// installed bundles from `bm dump -a`
+    List {
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long = "device")]
         device: Option<String>,
     },
 }

@@ -399,6 +399,8 @@ mod payload_tests {
                 "device.capture" => crate::cli::device::capture_data(&sample_capture()),
                 "device.list" => crate::cli::device::list_data(&sample_device_list()),
                 "device.trace.list" => crate::cli::device::trace_list_data(&sample_trace_catalog()),
+                "device.app.info" => crate::cli::device::app_info_data(&sample_app_info()),
+                "device.app.list" => crate::cli::device::app_list_data(&sample_app_list()),
                 "test" => crate::cli::test::sample_data(),
                 "analyze" => crate::cli::analyze::sample_data(),
                 other => panic!("{other}: a supported command without a payload builder"),
@@ -540,6 +542,52 @@ mod payload_tests {
                 },
             ],
             target: Some("127.0.0.1:5555".to_string()),
+        }
+    }
+
+    /// The real shape of `bm dump -n` on this ROM: bundle line, then applicationInfo/ability JSON.
+    fn sample_app_info() -> crate::device::appinfo::AppInfo {
+        use crate::device::appinfo::{AppAbility, AppInfo};
+        AppInfo {
+            bundle: "com.example.native_demo".to_string(),
+            version_name: Some("1.0.1".to_string()),
+            version_code: Some(1_000_001),
+            uid: Some(20_020_333),
+            app_id: Some("com.example.native_demo_BDiK".to_string()),
+            code_path: Some("/data/app/el1/bundle/public/com.example.native_demo".to_string()),
+            vendor: Some("example".to_string()),
+            description: Some(String::new()),
+            update_time: Some(1_796_884_177_582),
+            first_install_time: Some(1_796_811_070_873),
+            user_id: 100,
+            modules: vec!["src".to_string()],
+            abilities: vec![AppAbility {
+                name: "EntryAbility".to_string(),
+                module: Some("src".to_string()),
+                kind: Some("1".to_string()),
+                label: Some("$string:EntryAbility_label".to_string()),
+                label_id: Some(16_777_221),
+                exported: None,
+            }],
+        }
+    }
+
+    /// One installed bundle row.
+    fn sample_app_list() -> crate::device::appinfo::AppList {
+        use crate::device::appinfo::{AppList, AppListEntry};
+        AppList {
+            bundles: vec![
+                AppListEntry {
+                    bundle: "com.example.native_demo".to_string(),
+                    version_code: Some(1_000_001),
+                    uid: Some(20_020_333),
+                },
+                AppListEntry {
+                    bundle: "com.ohos.sceneboard".to_string(),
+                    version_code: None,
+                    uid: None,
+                },
+            ],
         }
     }
 

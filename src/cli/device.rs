@@ -86,6 +86,7 @@ pub(crate) fn device_dispatch(action: DevAction) -> Result<(), Error> {
         } => diag(out, max_log_bytes, max_log_lines, json, device),
         crate::support::cli::DevAction::Capture { out, json, device } => capture(out, json, device),
         crate::support::cli::DevAction::Perf { action } => perf(action),
+        crate::support::cli::DevAction::App { action } => app(action),
         crate::support::cli::DevAction::Ui { action } => device_ui(action),
         crate::support::cli::DevAction::Trace { action } => trace(action),
         crate::support::cli::DevAction::Info { json, device } => info(json, device),
@@ -528,6 +529,135 @@ fn diag_error(error: crate::device::diag::DiagError) -> Error {
         DiagError::Archive(_) => "DEVICE.DIAG",
     };
     Error::new(code(text), error.to_string())
+}
+
+// ─── device.app ────────────────────────────────────────────────────
+
+/// `hvolt device app`: read-only bundle facts. Write operations are out of scope here.
+pub(crate) fn app(action: crate::support::cli::AppAction) -> Result<(), Error> {
+    match action {
+        crate::support::cli::AppAction::Info {
+            bundle,
+            user,
+            json,
+            device,
+        } => {
+            let started = std::time::Instant::now();
+            let user = user.unwrap_or(crate::device::appinfo::DEFAULT_USER_ID);
+            let idle = crate::device::appinfo::APP_IDLE;
+            let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+            let _ = addr;
+            let info = crate::device::appinfo::info(&mut conn, &bundle, user, idle)
+                .map_err(|error| fail_with(app_error(error), "device.app.info", &started, json))?;
+            let envelope = Envelope::new("device.app.info")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(app_info_data(&info));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!(
+                    "✓ {} {} (uid {})",
+                    info.bundle,
+                    info.version_name.as_deref().unwrap_or("?"),
+                    info.uid
+                        .map(|uid| uid.to_string())
+                        .unwrap_or_else(|| "?".to_string())
+                );
+                for ability in &info.abilities {
+                    println!(
+                        "  {} ({})",
+                        ability.name,
+                        ability.module.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+            Ok(())
+        }
+        crate::support::cli::AppAction::List { json, device } => {
+            let started = std::time::Instant::now();
+            let idle = crate::device::appinfo::APP_IDLE;
+            let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+            let _ = addr;
+            let list = crate::device::appinfo::list(&mut conn, idle)
+                .map_err(|error| fail_with(app_error(error), "device.app.list", &started, json))?;
+            let envelope = Envelope::new("device.app.list")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(app_list_data(&list));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!("✓ {} bundles", list.bundles.len());
+                for row in &list.bundles {
+                    println!("  {}", row.bundle);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn app_info_data(info: &crate::device::appinfo::AppInfo) -> serde_json::Value {
+    let abilities: Vec<serde_json::Value> = info
+        .abilities
+        .iter()
+        .map(|ability| {
+            serde_json::json!({
+                "name": ability.name,
+                "module": ability.module,
+                "kind": ability.kind,
+                "label": ability.label,
+                "label_id": ability.label_id,
+                "exported": ability.exported,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "bundle": info.bundle,
+        "version_name": info.version_name,
+        "version_code": info.version_code,
+        "uid": info.uid,
+        "app_id": info.app_id,
+        "code_path": info.code_path,
+        "vendor": info.vendor,
+        "description": info.description,
+        "update_time": info.update_time,
+        "first_install_time": info.first_install_time,
+        "user_id": info.user_id,
+        "modules": info.modules,
+        "abilities": abilities,
+        "ability_count": info.abilities.len(),
+    })
+}
+
+pub(crate) fn app_list_data(list: &crate::device::appinfo::AppList) -> serde_json::Value {
+    let bundles: Vec<serde_json::Value> = list
+        .bundles
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "bundle": row.bundle,
+                "version_code": row.version_code,
+                "uid": row.uid,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "count": bundles.len(),
+        "bundles": bundles,
+        "truncated": false,
+    })
+}
+
+fn app_error(error: crate::device::appinfo::AppError) -> Error {
+    use crate::device::appinfo::AppError;
+    let code_name = match &error {
+        AppError::Permission(_) => "DEVICE.PERMISSION",
+        AppError::Transport(_) => "DEVICE.TRANSPORT",
+        AppError::Remote(_) => "DEVICE.REMOTE",
+        AppError::Usage(_) => "CLI.USAGE",
+        AppError::Protocol(_) => "DEVICE.REMOTE",
+    };
+    Error::new(code(code_name), error.to_string())
 }
 
 // ─── device.list ───────────────────────────────────────────────────
