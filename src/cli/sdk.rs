@@ -4,6 +4,12 @@ use crate::support::cli::SdkAction;
 pub(crate) fn sdk(action: SdkAction) {
     match action {
         crate::support::cli::SdkAction::Info => crate::sdk::manage::show_info(),
+        crate::support::cli::SdkAction::Check { path } => {
+            if let Err(e) = crate::sdk::check::run(path.as_deref()) {
+                eprintln!("✗ {e}");
+                crate::support::cli_exit(1);
+            }
+        }
         crate::support::cli::SdkAction::Set { path, global } => {
             crate::sdk::manage::set_sdk(&path, global)
         }

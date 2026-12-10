@@ -607,6 +607,12 @@ pub enum CertAction {
 pub enum SdkAction {
     /// Show current SDK configuration and detected paths
     Info,
+    /// Check SDK manifest, required components/tools and conditional tool availability
+    Check {
+        /// SDK root/directory to inspect (default: the resolved SDK)
+        #[arg(value_name = "PATH")]
+        path: Option<std::path::PathBuf>,
+    },
     /// Set SDK path for current project (or --global for all projects)
     Set {
         /// SDK path
