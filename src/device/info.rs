@@ -146,7 +146,114 @@ fn groups() -> Vec<Group> {
     ]
 }
 
-/// Collect everything one local run can: each group independently, failures recorded.
+/// Which `hidumper` views the caller asked for. Every one is a read-only dump.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SectionSet {
+    pub services: bool,
+    pub cpu: bool,
+    pub memory: bool,
+    pub network: bool,
+    pub storage: bool,
+    pub ipc: bool,
+}
+
+impl SectionSet {
+    pub(crate) fn any(&self) -> bool {
+        self.services || self.cpu || self.memory || self.network || self.storage || self.ipc
+    }
+
+    /// The requested sections in a fixed order, with the exact device argv.
+    pub(crate) fn requested(&self) -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
+        let mut rows = Vec::new();
+        if self.services {
+            rows.push(("services", "hidumper -ls", vec!["hidumper", "-ls"]));
+        }
+        if self.cpu {
+            rows.push(("cpu", "hidumper --cpuusage", vec!["hidumper", "--cpuusage"]));
+        }
+        if self.memory {
+            rows.push(("memory", "hidumper --mem", vec!["hidumper", "--mem"]));
+        }
+        if self.network {
+            rows.push(("network", "hidumper --net", vec!["hidumper", "--net"]));
+        }
+        if self.storage {
+            rows.push((
+                "storage",
+                "hidumper --storage",
+                vec!["hidumper", "--storage"],
+            ));
+        }
+        if self.ipc {
+            rows.push(("ipc", "hidumper --ipc", vec!["hidumper", "--ipc"]));
+        }
+        rows
+    }
+}
+
+/// One requested `hidumper` view. `missing` is set when the device refused or returned nothing;
+/// the raw text is still kept so the caller can judge it instead of trusting a fabricated zero.
+#[derive(Debug, Clone)]
+pub(crate) struct InfoSection {
+    pub name: String,
+    pub source: String,
+    pub argv: Vec<String>,
+    pub raw: String,
+    pub bytes: u64,
+    pub missing: bool,
+    pub warning: Option<String>,
+}
+
+/// Run each requested `hidumper` view. A refused view is a `missing` section, not a failure of
+/// the whole `device info`; a dead connection still fails the command.
+pub(crate) fn collect_sections(
+    conn: &mut HdcConn,
+    set: SectionSet,
+    idle: Duration,
+) -> Result<Vec<InfoSection>, InfoError> {
+    let mut sections = Vec::new();
+    for (name, source, argv) in set.requested() {
+        let owned: Vec<String> = argv.iter().map(|arg| arg.to_string()).collect();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let run = match shell::run_argv(conn, &owned, idle, &stop) {
+            Ok(run) => run,
+            Err(shell::ShellError::Transport(text)) => return Err(InfoError::Transport(text)),
+            Err(error) => {
+                return Err(InfoError::Remote(error.to_string()));
+            }
+        };
+        let text = String::from_utf8_lossy(&run.output).into_owned();
+        let (missing, warning) = match run.end {
+            shell::ShellEnd::Exited(0) => {
+                if text.trim().is_empty() {
+                    (true, Some("device printed nothing".to_string()))
+                } else {
+                    (false, None)
+                }
+            }
+            shell::ShellEnd::Exited(code) => (
+                true,
+                Some(format!(
+                    "hidumper exited {code}: {}",
+                    text.trim().chars().take(160).collect::<String>()
+                )),
+            ),
+            end => (true, Some(format!("no exit status ({end:?})"))),
+        };
+        sections.push(InfoSection {
+            name: name.to_string(),
+            source: source.to_string(),
+            argv: owned,
+            bytes: text.len() as u64,
+            raw: text,
+            missing,
+            warning,
+        });
+    }
+    Ok(sections)
+}
+
+/// Read the device's identity and basic resources.
 pub(crate) fn collect(
     conn: &mut HdcConn,
     serial: Option<&str>,
@@ -424,6 +531,24 @@ fn push_field(report: &mut InfoReport, key: &str, value: &str, source: &str) {
         value: value.to_string(),
         source: source.to_string(),
     });
+}
+
+/// One `hidumper` view as the CLI reports it: source, exact argv, raw text and whether it was
+/// refused. `missing` sections keep their raw text and warning.
+pub(crate) fn section_json(section: &InfoSection) -> serde_json::Value {
+    serde_json::json!({
+        "name": section.name,
+        "source": section.source,
+        "argv": section.argv,
+        "bytes": section.bytes,
+        "missing": section.missing,
+        "warning": section.warning,
+        "raw": section.raw,
+    })
+}
+
+pub(crate) fn sections_json(sections: &[InfoSection]) -> Vec<serde_json::Value> {
+    sections.iter().map(section_json).collect()
 }
 
 /// The payload `device info` answers with; the CLI prints it, the diag archive stores it.

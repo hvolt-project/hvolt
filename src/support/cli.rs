@@ -752,6 +752,24 @@ pub enum DevAction {
     Connect { addr: String },
     /// System information: model, OS, ABI, memory, storage - each field with its source
     Info {
+        /// System ability list (hidumper -ls)
+        #[arg(long)]
+        services: bool,
+        /// Per-process CPU usage (hidumper --cpuusage)
+        #[arg(long)]
+        cpu: bool,
+        /// Memory view (hidumper --mem)
+        #[arg(long)]
+        memory: bool,
+        /// Network view (hidumper --net)
+        #[arg(long)]
+        network: bool,
+        /// Storage view (hidumper --storage)
+        #[arg(long)]
+        storage: bool,
+        /// IPC view (hidumper --ipc)
+        #[arg(long)]
+        ipc: bool,
         /// Answer with the result envelope instead of the human summary
         #[arg(long)]
         json: bool,

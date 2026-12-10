@@ -913,6 +913,19 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.info.section",
+        doc: "`device info --<view>` 的一段 hidumper 输出：来源、argv、原文与缺失原因",
+        fields: &[
+            field("name", Ty::Str, Presence::Required, "分节名（services/cpu/memory/network/storage/ipc）"),
+            field("source", Ty::Str, Presence::Required, "产生它的命令"),
+            field("argv", Ty::StrList, Presence::Required, "设备 argv"),
+            field("bytes", Ty::UInt, Presence::Required, "原文字节数"),
+            field("missing", Ty::Bool, Presence::Required, "设备拒绝或输出为空"),
+            field("warning", Ty::Str, Presence::Nullable, "缺失原因（含设备原文）"),
+            field("raw", Ty::Str, Presence::Required, "设备原文，不伪造"),
+        ],
+    },
+    Shape {
         id: "device.info.field",
         doc: "`device info` 的一个真实字段与产出它的命令",
         fields: &[
@@ -995,6 +1008,12 @@ pub static SHAPES: &[Shape] = &[
             ),
             field("count", Ty::UInt, Presence::Required, "字段数"),
             field("missing_count", Ty::UInt, Presence::Required, "缺失字段数"),
+            field(
+                "sections",
+                Ty::RefList("device.info.section"),
+                Presence::Required,
+                "请求的 hidumper 分节（默认空数组）",
+            ),
         ],
     },
     Shape {

@@ -2,7 +2,7 @@
   "schema": "hvolt.registry-contract/v1",
   "command_count": 91,
   "capability_count": 58,
-  "shape_count": 68,
+  "shape_count": 69,
   "event_count": 6,
   "commands": [
     {
@@ -1245,6 +1245,7 @@
     "device.info.data",
     "device.info.field",
     "device.info.missing",
+    "device.info.section",
     "device.list.data",
     "device.log.data",
     "device.log.event",

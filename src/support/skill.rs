@@ -390,7 +390,7 @@ mod payload_tests {
                 | "device.fault.export" => continue,
                 // The device payloads are built by the producers the CLI adapter calls, so the
                 // test cannot drift from what a real invocation prints.
-                "device.info" => crate::cli::device::info_data(&sample_info()),
+                "device.info" => crate::cli::device::info_data(&sample_info(), &[]),
                 "device.process" => crate::cli::device::process_data(&sample_processes()),
                 "device.diag" => crate::cli::device::diag_data(&sample_diag()),
                 "device.ui" => crate::cli::device::ui_data(&sample_ui_dump()),

@@ -89,7 +89,27 @@ pub(crate) fn device_dispatch(action: DevAction) -> Result<(), Error> {
         crate::support::cli::DevAction::App { action } => app(action),
         crate::support::cli::DevAction::Ui { action } => device_ui(action),
         crate::support::cli::DevAction::Trace { action } => trace(action),
-        crate::support::cli::DevAction::Info { json, device } => info(json, device),
+        crate::support::cli::DevAction::Info {
+            services,
+            cpu,
+            memory,
+            network,
+            storage,
+            ipc,
+            json,
+            device,
+        } => info(
+            crate::device::info::SectionSet {
+                services,
+                cpu,
+                memory,
+                network,
+                storage,
+                ipc,
+            },
+            json,
+            device,
+        ),
         crate::support::cli::DevAction::Process {
             filter,
             json,
@@ -300,7 +320,11 @@ pub(crate) fn shell_data(run: &crate::device::shell::ShellRun) -> serde_json::Va
 // ─── device.info ───────────────────────────────────────────────────
 
 /// `hvolt device info`: real device fields, each naming the command that answered it.
-pub(crate) fn info(json: bool, device: Option<String>) -> Result<(), Error> {
+pub(crate) fn info(
+    sections: crate::device::info::SectionSet,
+    json: bool,
+    device: Option<String>,
+) -> Result<(), Error> {
     let started = std::time::Instant::now();
     let (addr, mut conn) = open_session(device.as_deref(), crate::device::info::INFO_IDLE)?;
     let serial = if addr.contains(':') {
@@ -311,9 +335,19 @@ pub(crate) fn info(json: bool, device: Option<String>) -> Result<(), Error> {
     match crate::device::info::collect(&mut conn, serial.as_deref(), crate::device::info::INFO_IDLE)
     {
         Ok(report) => {
+            let views = if sections.any() {
+                crate::device::info::collect_sections(
+                    &mut conn,
+                    sections,
+                    crate::device::info::INFO_IDLE,
+                )
+                .map_err(|error| fail_with(info_error(error), "device.info", &started, json))?
+            } else {
+                Vec::new()
+            };
             let envelope = Envelope::new("device.info")
                 .with_duration_ms(elapsed_ms(&started))
-                .with_data(info_data(&report));
+                .with_data(info_data(&report, &views));
             if json {
                 print_envelope(&envelope);
             } else {
@@ -323,6 +357,21 @@ pub(crate) fn info(json: bool, device: Option<String>) -> Result<(), Error> {
                 for missing in &report.missing {
                     eprintln!("✗ {:<20} {}", missing.key, missing.reason);
                 }
+                for view in &views {
+                    println!("[{0}] {1} ({2} bytes)", view.name, view.source, view.bytes);
+                    if view.missing {
+                        println!(
+                            "  ! {}",
+                            view.warning.as_deref().unwrap_or("view unavailable")
+                        );
+                    }
+                    for line in view.raw.lines().take(40) {
+                        println!("  {line}");
+                    }
+                    if view.raw.lines().count() > 40 {
+                        println!("  … (full text in --json)");
+                    }
+                }
             }
             Ok(())
         }
@@ -330,8 +379,13 @@ pub(crate) fn info(json: bool, device: Option<String>) -> Result<(), Error> {
     }
 }
 
-pub(crate) fn info_data(report: &crate::device::info::InfoReport) -> serde_json::Value {
-    crate::device::info::report_json(report)
+pub(crate) fn info_data(
+    report: &crate::device::info::InfoReport,
+    sections: &[crate::device::info::InfoSection],
+) -> serde_json::Value {
+    let mut data = crate::device::info::report_json(report);
+    data["sections"] = serde_json::Value::Array(crate::device::info::sections_json(sections));
+    data
 }
 
 fn info_error(error: crate::device::info::InfoError) -> Error {

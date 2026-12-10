@@ -32,6 +32,8 @@ mod fake_daemon;
 #[cfg(test)]
 mod file_dir_tests;
 #[cfg(test)]
+mod info_sections_tests;
+#[cfg(test)]
 mod infoproc_tests;
 #[cfg(test)]
 mod logfault_tests;

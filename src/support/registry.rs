@@ -478,10 +478,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         target_scope: TargetScope::Device,
         data: Some("device.info.data"),
         support: Support::Tested,
-        examples: &[Example {
-            argv: &["device", "info", "--json"],
-            why: "型号/OS/ABI/内存逐字段带来源；拿不到的字段进 missing 并给原因",
-        }],
+        examples: &[
+            Example {
+                argv: &["device", "info", "--json"],
+                why: "型号/OS/ABI/内存逐字段带来源；拿不到的字段进 missing 并给原因",
+            },
+            Example {
+                argv: &["device", "info", "--services", "--cpu", "--memory", "--json"],
+                why: "分节只读 hidumper（-ls/--cpuusage/--mem/--net/--storage/--ipc），每节 source/argv/raw/missing/warning；--zip 与 --mem-* 写/调试类不做",
+            },
+        ],
         ..UNTESTED
     },
     // Tested on hardware 2026-12-09: M3-DEVICE-DIAG.md.
