@@ -1,16 +1,191 @@
 // Build: the build chain — pack, native compile, ArkTS/ABC, resources, HAP assembly.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Once;
+use std::time::{Duration, SystemTime};
+
+/// SIGINT is an operator stopping the build, not a build verdict: leave with the shell's
+/// interrupt status (128 + 2), never 0 and never a generic failure.
+const INTERRUPT_EXIT: i32 = 130;
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+static SIGNAL_WRITE: AtomicI32 = AtomicI32::new(-1);
+static INSTALL: Once = Once::new();
 
 pub(crate) fn build(product: Option<String>) {
+    let project = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let started = SystemTime::now();
+    arm_interrupt_guard();
     // A killed build can leave a lock or a half-unpacked dependency behind; sweeping before the
     // chain starts keeps the cache from growing one leftover per crash. A failure here is not
     // fatal: the build can still proceed with what is already installed.
     let _ = crate::build::deps::registry::sweep_leftovers();
-    crate::build::deps::pipeline::build_and_sign(std::path::Path::new("."), product.as_deref())
-        .unwrap_or_else(|e| {
+    match crate::build::deps::pipeline::build_and_sign(Path::new("."), product.as_deref()) {
+        Ok(()) if !interrupted() => {}
+        Ok(()) => leave_interrupted(&project, started),
+        Err(e) if interrupted() => {
+            let _ = e;
+            leave_interrupted(&project, started);
+        }
+        Err(e) => {
             eprintln!("✗ {}", e);
             crate::support::cli_exit(1);
-        });
+        }
+    }
+}
+
+/// Exit through the interrupt path after cleaning this run's half-built output.
+fn leave_interrupted(project: &Path, started: SystemTime) -> ! {
+    cleanup_interrupted_build(project, started);
+    eprintln!("interrupted");
+    std::process::exit(interrupt_exit_code());
+}
+
+/// Install the one process-wide SIGINT guard.
+///
+/// The handler only records the flag and wakes the watcher through a non-blocking pipe: the
+/// watcher (a normal thread) can then walk `/proc` and terminate every build child. Keeping the
+/// kill outside the signal handler leaves `read`/`wait` interruptible and lets the build map the
+/// final exit itself instead of dying mid-write.
+#[allow(unsafe_code)]
+fn arm_interrupt_guard() {
+    INSTALL.call_once(move || {
+        let mut fds = [-1; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return;
+        }
+        let flags = unsafe { libc::fcntl(fds[1], libc::F_GETFL) };
+        if flags >= 0 {
+            unsafe {
+                libc::fcntl(fds[1], libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
+        SIGNAL_WRITE.store(fds[1], Ordering::SeqCst);
+        unsafe {
+            libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t);
+        }
+        let read_fd = fds[0];
+        let _ = std::thread::Builder::new()
+            .name("hvolt-sigint".to_string())
+            .spawn(move || watch_for_interrupt(read_fd));
+    });
+}
+
+#[allow(unsafe_code)]
+extern "C" fn on_sigint(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+    let fd = SIGNAL_WRITE.load(Ordering::SeqCst);
+    if fd >= 0 {
+        let byte = b"x";
+        unsafe {
+            libc::write(fd, byte.as_ptr() as *const libc::c_void, 1);
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+fn watch_for_interrupt(read_fd: i32) {
+    let mut byte = [0u8; 1];
+    loop {
+        let n = unsafe { libc::read(read_fd, byte.as_mut_ptr() as *mut libc::c_void, 1) };
+        if n == 1 {
+            break;
+        }
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return;
+        }
+    }
+    terminate_descendants();
+}
+
+/// Signal every descendant until it is gone: SIGINT first, then SIGTERM, then SIGKILL.
+#[allow(unsafe_code)]
+fn terminate_descendants() {
+    for round in 0..100 {
+        let pids = descendants(std::process::id() as i32);
+        if pids.is_empty() {
+            return;
+        }
+        let signal = if round < 20 {
+            libc::SIGINT
+        } else if round < 60 {
+            libc::SIGTERM
+        } else {
+            libc::SIGKILL
+        };
+        for pid in pids {
+            unsafe {
+                libc::kill(pid, signal);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Build children from `/proc/<pid>/task/<pid>/children`, recursively.
+fn descendants(root: i32) -> Vec<i32> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(pid) = stack.pop() {
+        let path = format!("/proc/{pid}/task/{pid}/children");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for token in text.split_whitespace() {
+            if let Ok(child) = token.parse::<i32>() {
+                out.push(child);
+                stack.push(child);
+            }
+        }
+    }
+    out
+}
+
+/// Remove this run's build output, keep artifacts that predate it, and sweep dependency locks.
+fn cleanup_interrupted_build(project: &Path, started: SystemTime) {
+    let build = project.join("build");
+    let out = build.join("hvolt-out");
+    for _ in 0..3 {
+        if !out.exists() {
+            break;
+        }
+        if std::fs::remove_dir_all(&out).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Ok(entries) = std::fs::read_dir(&build) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let new = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .map(|modified| modified >= started)
+                .unwrap_or(false);
+            if new {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    let _ = crate::build::deps::registry::sweep_leftovers();
+}
+
+fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
+}
+
+fn interrupt_exit_code() -> i32 {
+    if interrupted() {
+        INTERRUPT_EXIT
+    } else {
+        1
+    }
 }
 
 pub(crate) fn pack_hap(module_build: PathBuf, out: PathBuf, hvolt_out: bool) {
@@ -438,5 +613,50 @@ fn pick_module<'a>(
             .find(|(n, _)| n == module)
             .map(|(_, m)| m)
             .ok_or_else(|| format!("module {module} not found"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupt_maps_to_130_and_a_normal_failure_to_1() {
+        INTERRUPTED.store(true, Ordering::SeqCst);
+        assert!(interrupted());
+        assert_eq!(interrupt_exit_code(), 130);
+        INTERRUPTED.store(false, Ordering::SeqCst);
+        assert!(!interrupted());
+        assert_eq!(interrupt_exit_code(), 1);
+    }
+
+    #[test]
+    fn cleanup_removes_this_runs_output_and_keeps_older_packages() {
+        let root = std::env::temp_dir().join(format!("hvolt-sigint-clean-{}", std::process::id()));
+        let build = root.join("build");
+        std::fs::create_dir_all(build.join("hvolt-out")).unwrap();
+        std::fs::write(build.join("hvolt-out/partial"), b"x").unwrap();
+        let started = SystemTime::now();
+        let old = build.join("old-signed.hap");
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(started - Duration::from_secs(60))
+            .unwrap();
+        let new = build.join("new-unsigned.hap");
+        std::fs::write(&new, b"new").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&new)
+            .unwrap()
+            .set_modified(started + Duration::from_secs(1))
+            .unwrap();
+        cleanup_interrupted_build(&root, started);
+        assert!(!build.join("hvolt-out").exists());
+        assert!(!new.exists());
+        assert!(old.exists(), "a package from an earlier build survives");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
