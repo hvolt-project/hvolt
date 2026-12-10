@@ -114,7 +114,7 @@
     },
     {
       "path": "deps.add",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -123,7 +123,7 @@
     },
     {
       "path": "deps.check",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -132,7 +132,7 @@
     },
     {
       "path": "deps.info",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -141,7 +141,7 @@
     },
     {
       "path": "deps.install",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -168,7 +168,7 @@
     },
     {
       "path": "deps.publish",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -177,7 +177,7 @@
     },
     {
       "path": "deps.remove",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -186,7 +186,7 @@
     },
     {
       "path": "deps.update",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -195,7 +195,7 @@
     },
     {
       "path": "device.admin",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -204,7 +204,7 @@
     },
     {
       "path": "device.app",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -242,7 +242,7 @@
     },
     {
       "path": "device.disconnect",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -251,7 +251,7 @@
     },
     {
       "path": "device.event",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -296,7 +296,7 @@
     },
     {
       "path": "device.key",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -323,7 +323,7 @@
     },
     {
       "path": "device.media",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -332,7 +332,7 @@
     },
     {
       "path": "device.notification",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -341,7 +341,7 @@
     },
     {
       "path": "device.param",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -359,7 +359,7 @@
     },
     {
       "path": "device.permission",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -368,7 +368,7 @@
     },
     {
       "path": "device.power",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -397,7 +397,7 @@
     },
     {
       "path": "device.status",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -424,7 +424,7 @@
     },
     {
       "path": "device.wait",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -494,7 +494,7 @@
     },
     {
       "path": "emulator.status",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [
@@ -556,7 +556,7 @@
     },
     {
       "path": "sdk.install",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": []
@@ -581,7 +581,7 @@
     },
     {
       "path": "sdk.sign",
-      "support": "untested",
+      "support": "blocked",
       "data": null,
       "events": [],
       "capabilities": [

@@ -270,6 +270,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "断开设备连接",
         capabilities: &["DEV-02"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device disconnect` leaf; only `device connect` exists (probe + persist target), so there is no disconnect path"),
         ..UNTESTED
     },
     CommandSpec {
@@ -277,6 +279,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "设备连接与运行状态",
         capabilities: &["DEV-02"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device status` leaf; state is reported by `device list` and `device info`"),
         ..UNTESTED
     },
     CommandSpec {
@@ -284,6 +288,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "等待设备可用",
         capabilities: &["DEV-02"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device wait` leaf; no wait-for-ready implementation exists"),
         ..UNTESTED
     },
     CommandSpec {
@@ -369,6 +375,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "安装、卸载、停止与包管理",
         capabilities: &["DEV-05", "DEV-19", "DEV-18"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device app` leaf; the implemented entry points are the top-level `push`, `uninstall` and `start`, which are not registered in this tree"),
         ..UNTESTED
     },
     // Tested on hardware 2026-12-09: M3-DEVICE-INFO-PROCESS.md.
@@ -404,6 +412,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "设备认证密钥",
         capabilities: &["DEV-10"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device key` leaf; RSA-3072 keys are generated automatically on first connect (`hdc_proto::load_from_home`), with no show/rotate command"),
         ..UNTESTED
     },
     // Tested on hardware 2026-12-09: M3-UI-TRACE-PRIMITIVES.md (2,541,704 B, sha256 e216b528…).
@@ -481,6 +491,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "系统参数",
         capabilities: &["DEV-20"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device param` leaf; system-parameter read/write is not implemented (the `device diag` snapshot is not the param tool)"),
         ..UNTESTED
     },
     CommandSpec {
@@ -488,6 +500,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "电源",
         capabilities: &["DEV-21"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device power` leaf; power mode/wakeup/suspend/timeout is not implemented"),
         ..UNTESTED
     },
     CommandSpec {
@@ -495,6 +509,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "公共事件",
         capabilities: &["DEV-22"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device event` leaf; public-event publish/dump is not implemented"),
         ..UNTESTED
     },
     CommandSpec {
@@ -502,6 +518,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "通知",
         capabilities: &["DEV-23"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device notification` leaf; notification dump/setting is not implemented"),
         ..UNTESTED
     },
     CommandSpec {
@@ -509,6 +527,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "权限与令牌",
         capabilities: &["DEV-24"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device permission` leaf; permission/token query and toggle are not implemented"),
         ..UNTESTED
     },
     CommandSpec {
@@ -516,6 +536,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "媒体库与媒体文件",
         capabilities: &["DEV-26"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device media` leaf; mediatool subcommands have not been surveyed or implemented"),
         ..UNTESTED
     },
     CommandSpec {
@@ -523,6 +545,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "重启、模式、提权、挂载等授权操作",
         capabilities: &["DEV-11"],
         target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `device admin` leaf; reboot/mode/mount/smode are not implemented and require per-operation authorization"),
         ..UNTESTED
     },
     // emulator
@@ -536,6 +560,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         path: "emulator.status",
         about: "模拟器状态",
         capabilities: &["EMU-03/04"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `emulator status` leaf; instance state is reported by `emulator list --details`"),
         ..UNTESTED
     },
     CommandSpec {
@@ -579,24 +605,32 @@ pub static COMMANDS: &[CommandSpec] = &[
         path: "deps.add",
         about: "添加依赖",
         capabilities: &["BLD-11"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `deps add` leaf; dependency declarations are edited in hvolt.toml, and the implemented paths are `dep sync`/`dep fetch`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.remove",
         about: "移除依赖",
         capabilities: &["BLD-11"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `deps remove` leaf; declarations are edited in hvolt.toml, and the implemented paths are `dep sync`/`dep fetch`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.update",
         about: "更新依赖",
         capabilities: &["BLD-11"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `deps update` leaf; no resolver update path is implemented"),
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.install",
         about: "安装依赖到缓存",
         capabilities: &["BLD-11"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `deps install` leaf; the implemented install path is `dep sync`/`dep fetch`"),
         ..UNTESTED
     },
     CommandSpec {
@@ -609,12 +643,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         path: "deps.info",
         about: "依赖详情",
         capabilities: &["BLD-11"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `deps info` leaf; only `deps list`/`deps verify` are implemented"),
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.check",
         about: "校验依赖一致性",
         capabilities: &["BLD-11"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `deps check` leaf; the implemented check is `deps verify`"),
         ..UNTESTED
     },
     CommandSpec {
@@ -627,6 +665,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         path: "deps.publish",
         about: "发布依赖包",
         capabilities: &["BLD-11"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `deps publish` leaf; registry publishing is not implemented"),
         ..UNTESTED
     },
     // sdk
@@ -643,6 +683,8 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         path: "sdk.install",
         about: "安装 SDK",
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `sdk install` leaf; the implemented acquisition path is `sdk download`, `sdk use` and `sdk import`"),
         ..UNTESTED
     },
     CommandSpec {
@@ -660,6 +702,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         path: "sdk.sign",
         about: "SDK 目录签名",
         capabilities: &["SIG-08"],
+        support: Support::Blocked,
+        blocked_reason: Some("clap has no `sdk sign` leaf; only `sdk check` is implemented (directory signing/verification absent)"),
         ..UNTESTED
     },
     CommandSpec {
@@ -684,7 +728,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "AGC 登出",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some(AGC_BLOCKED),
+        blocked_reason: Some("clap has no `agc logout` leaf; the AGC backend is also absent from this build (agc-local overlay)"),
         ..UNTESTED
     },
     CommandSpec {
@@ -716,7 +760,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "AGC profile 管理",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some(AGC_BLOCKED),
+        blocked_reason: Some("clap has no `agc profile` leaf; the AGC backend is also absent from this build (agc-local overlay)"),
         ..UNTESTED
     },
     CommandSpec {
@@ -724,7 +768,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "AGC 签名",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some(AGC_BLOCKED),
+        blocked_reason: Some("clap has no `agc sign` leaf; the AGC backend is also absent from this build (agc-local overlay)"),
         ..UNTESTED
     },
 ];
@@ -1032,7 +1076,7 @@ pub static CAPABILITIES: &[Capability] = &[
 const AGC_BLOCKED: &str = "AGC 后端不在本构建：`agc-local` overlay 未随本二进制编译";
 
 /// Why the native toolchain cannot run: its declaration is an open item, not an oversight.
-const NATIVE_BLOCKED: &str = "托管 LLVM 链路与 native NAPI 的 hvolt.toml 声明未定案";
+const NATIVE_BLOCKED: &str = "clap has no `sdk native` leaf; the managed LLVM/native declaration is also not frozen (B5 ruling pending)";
 
 /// The row every `Untested` command starts from: contract registered, nothing claimed.
 const UNTESTED: CommandSpec = CommandSpec {
@@ -1294,5 +1338,71 @@ mod u1_capability_tests {
     #[test]
     fn the_registry_stays_consistent_with_the_u1_rows() {
         check().expect("registry must check clean");
+    }
+}
+
+#[cfg(test)]
+mod u2_truth_tests {
+    use super::*;
+
+    /// Every path the completion audit called "declared but no clap production entry" is
+    /// Blocked with a reason that names the missing leaf. A later batch must not quietly
+    /// return one to `Untested`, which would advertise it again.
+    const DECLARED_WITHOUT_A_LEAF: &[&str] = &[
+        "device.disconnect",
+        "device.status",
+        "device.wait",
+        "device.app",
+        "device.key",
+        "device.param",
+        "device.power",
+        "device.event",
+        "device.notification",
+        "device.permission",
+        "device.media",
+        "device.admin",
+        "deps.add",
+        "deps.remove",
+        "deps.update",
+        "deps.install",
+        "deps.info",
+        "deps.check",
+        "deps.publish",
+        "sdk.install",
+        "sdk.native",
+        "sdk.sign",
+        "agc.logout",
+        "agc.profile",
+        "agc.sign",
+        "emulator.status",
+    ];
+
+    #[test]
+    fn declared_without_a_leaf_is_blocked_and_named() {
+        for path in DECLARED_WITHOUT_A_LEAF {
+            let row = spec(path).unwrap_or_else(|| panic!("{path} is registered"));
+            assert_eq!(row.support, Support::Blocked, "{path}: must be blocked");
+            let reason = row.blocked_reason.expect("check() requires a reason");
+            assert!(
+                reason.contains("clap has no"),
+                "{path}: reason must name the missing leaf: {reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_rows_claim_no_payload() {
+        for row in COMMANDS
+            .iter()
+            .filter(|row| row.support == Support::Blocked)
+        {
+            assert!(row.data.is_none(), "{}: blocked claims data", row.path);
+            assert!(row.events.is_empty(), "{}: blocked claims events", row.path);
+            assert!(
+                row.examples.is_empty(),
+                "{}: blocked claims examples",
+                row.path
+            );
+        }
     }
 }

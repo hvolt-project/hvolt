@@ -720,7 +720,14 @@ mod payload_tests {
             .iter()
             .filter(|row| row["support"] == "blocked")
             .count();
-        assert_eq!(blocked, 8, "the blocked surface moved");
+        assert_eq!(
+            blocked,
+            registry::COMMANDS
+                .iter()
+                .filter(|row| row.support == Support::Blocked)
+                .count(),
+            "the payload must mirror every blocked row"
+        );
         // The tree is shared: the gate asserts the rows the registry batches own, not the
         // exhaustive count another batch is free to grow.
         let supported_paths: Vec<&str> = commands
@@ -743,6 +750,67 @@ mod payload_tests {
                 supported_paths.contains(&path),
                 "{path} left the supported surface: {supported_paths:?}"
             );
+        }
+    }
+
+    /// A blocked command is never advertised as usable: it carries no data shape and its
+    /// registry row names the wall. The agent-facing surface must not turn "blocked" into
+    /// "supported" by omission.
+    #[test]
+    fn blocked_commands_are_not_advertised_as_usable() {
+        let payload = capabilities_payload();
+        let commands = payload["commands"].as_array().expect("array");
+        for row in commands {
+            if row["support"] != "blocked" {
+                continue;
+            }
+            let path = row["path"].as_str().expect("path");
+            let spec = registry::spec(path).unwrap_or_else(|| panic!("{path} is registered"));
+            assert_eq!(spec.support, Support::Blocked, "{path}: payload disagrees");
+            assert!(
+                spec.blocked_reason
+                    .is_some_and(|reason| !reason.trim().is_empty()),
+                "{path}: blocked without a reason"
+            );
+            assert!(
+                row["data"].is_null(),
+                "{path}: blocked advertises a data shape"
+            );
+        }
+        let blocked_paths: Vec<&str> = commands
+            .iter()
+            .filter(|row| row["support"] == "blocked")
+            .filter_map(|row| row["path"].as_str())
+            .collect();
+        for path in [
+            "device.disconnect",
+            "device.status",
+            "device.wait",
+            "device.app",
+            "device.key",
+            "device.param",
+            "device.power",
+            "device.event",
+            "device.notification",
+            "device.permission",
+            "device.media",
+            "device.admin",
+            "deps.add",
+            "deps.remove",
+            "deps.update",
+            "deps.install",
+            "deps.info",
+            "deps.check",
+            "deps.publish",
+            "sdk.install",
+            "sdk.native",
+            "sdk.sign",
+            "agc.logout",
+            "agc.profile",
+            "agc.sign",
+            "emulator.status",
+        ] {
+            assert!(blocked_paths.contains(&path), "{path} must be blocked");
         }
     }
 
