@@ -465,13 +465,9 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
             }
         };
         if has_native && needs_shared_stl && !already_carries_runtime {
-            if let Some(runtime) = crate::build::artifacts::native_compile::cxx_runtime(&sdk_root) {
-                let abi_dir = libs_dir.join("arm64-v8a");
-                std::fs::create_dir_all(&abi_dir)
-                    .map_err(|e| format!("mkdir {}: {e}", abi_dir.display()))?;
-                let dest = abi_dir.join("libc++_shared.so");
-                std::fs::copy(&runtime, &dest)
-                    .map_err(|e| format!("copy {}: {e}", runtime.display()))?;
+            if let Some(dest) = crate::build::artifacts::native_compile::inject_shared_runtime(
+                &sdk_root, &libs_dir,
+            )? {
                 files.push(dest);
             }
         }

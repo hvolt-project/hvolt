@@ -47,6 +47,25 @@ pub(crate) fn cxx_runtime(sdk_root: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Copy the SDK's `libc++_shared.so` beside a target's `.so` for the package.
+///
+/// The copy is the NDK's file byte for byte (the device's loader and the linked target must
+/// agree on one ABI). `Ok(None)` when this SDK has no native toolchain: the caller then
+/// leaves the package without the runtime rather than inventing one.
+pub(crate) fn inject_shared_runtime(
+    sdk_root: &Path,
+    libs_dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let Some(runtime) = cxx_runtime(sdk_root) else {
+        return Ok(None);
+    };
+    let abi_dir = libs_dir.join("arm64-v8a");
+    std::fs::create_dir_all(&abi_dir).map_err(|e| format!("mkdir {}: {e}", abi_dir.display()))?;
+    let dest = abi_dir.join("libc++_shared.so");
+    std::fs::copy(&runtime, &dest).map_err(|e| format!("copy {}: {e}", runtime.display()))?;
+    Ok(Some(dest))
+}
+
 /// The host's own copy of a build tool, falling back to the SDK's.
 ///
 /// `cmake` and `ninja` are general-purpose tools: the SDK ships pinned copies only so a
@@ -539,6 +558,11 @@ fn ordered_compile_flags(
     flags.extend(build.iter().map(|s| s.to_string()));
     if let Some(std) = cxx_std {
         flags.push(format!("-std={std}"));
+        // The matrix contract: a C++ target starts with exceptions and RTTI on. User flags
+        // stay last, so a project can still opt out explicitly with `-fno-exceptions` /
+        // `-fno-rtti`.
+        flags.push("-fexceptions".to_string());
+        flags.push("-frtti".to_string());
     }
     flags.extend(defines.iter().map(|d| format!("-D{d}")));
     flags.extend(user.iter().cloned());
@@ -895,11 +919,88 @@ mod tests {
         );
         assert_eq!(
             flags,
-            vec!["-common", "-O0", "-std=c++17", "-DFOO=1", "-O3"]
+            vec![
+                "-common",
+                "-O0",
+                "-std=c++17",
+                "-fexceptions",
+                "-frtti",
+                "-DFOO=1",
+                "-O3"
+            ]
         );
         assert_eq!(flags.iter().position(|f| f == "-common"), Some(0));
         assert_eq!(flags.iter().position(|f| f == "-O0"), Some(1));
-        assert_eq!(flags.iter().position(|f| f == "-O3"), Some(4));
+        assert_eq!(flags.iter().position(|f| f == "-O3"), Some(6));
+    }
+
+    #[test]
+    fn cxx_compile_flags_enable_exceptions_and_rtti_but_c_does_not() {
+        let profile = flags_profile();
+        let cxx = compile_argv(CompileSpec {
+            profile: &profile,
+            source: Path::new("entry.cpp"),
+            object: Path::new("entry.o"),
+            includes: &[],
+            user_flags: &[],
+            defines: &[],
+            cxx_std: Some("c++17"),
+            target: "entry",
+            build_type: "Debug",
+        });
+        assert!(cxx.iter().any(|f| f == "-std=c++17"), "{cxx:?}");
+        assert!(cxx.iter().any(|f| f == "-fexceptions"), "{cxx:?}");
+        assert!(cxx.iter().any(|f| f == "-frtti"), "{cxx:?}");
+        let c = compile_argv(CompileSpec {
+            profile: &profile,
+            source: Path::new("hello.c"),
+            object: Path::new("hello.o"),
+            includes: &[],
+            user_flags: &[],
+            defines: &[],
+            cxx_std: None,
+            target: "entry",
+            build_type: "Debug",
+        });
+        assert!(!c.iter().any(|f| f == "-fexceptions"), "{c:?}");
+        assert!(!c.iter().any(|f| f == "-frtti"), "{c:?}");
+    }
+
+    #[test]
+    fn link_flags_carry_the_selected_shared_stl() {
+        let profile = flags_profile();
+        let argv = link_argv(LinkSpec {
+            profile: &profile,
+            target: "entry",
+            out: Path::new("libentry.so"),
+            objects: &[PathBuf::from("entry.o")],
+            lib_dirs: &[],
+            prebuilt: &[],
+            libs: &["ace_napi.z".to_string()],
+            stl: "c++_shared",
+            module_dir: Path::new("."),
+        })
+        .expect("link");
+        assert!(argv.iter().any(|f| f == "-lc++"), "{argv:?}");
+        assert!(argv.iter().any(|f| f == "-lace_napi.z"), "{argv:?}");
+        assert!(argv.iter().any(|f| f == "-lm"), "{argv:?}");
+    }
+
+    #[test]
+    fn the_shared_runtime_is_injected_beside_the_target() {
+        let root = test_dir("inject");
+        let sdk_runtime =
+            crate::sdk::manage::component_root(&root, "native").join("llvm/lib/aarch64-linux-ohos");
+        std::fs::create_dir_all(&sdk_runtime).expect("mkdir");
+        let source = sdk_runtime.join("libc++_shared.so");
+        std::fs::write(&source, b"runtime").expect("write");
+        let libs = root.join("libs");
+        let dest = inject_shared_runtime(&root, &libs)
+            .expect("inject")
+            .expect("the SDK has a runtime");
+        assert_eq!(dest, libs.join("arm64-v8a/libc++_shared.so"));
+        assert_eq!(std::fs::read(&dest).expect("copy"), b"runtime");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
