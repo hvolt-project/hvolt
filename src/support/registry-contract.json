@@ -1,8 +1,8 @@
 {
   "schema": "hvolt.registry-contract/v1",
-  "command_count": 90,
+  "command_count": 91,
   "capability_count": 58,
-  "shape_count": 66,
+  "shape_count": 68,
   "event_count": 6,
   "commands": [
     {
@@ -688,6 +688,15 @@
       ]
     },
     {
+      "path": "push",
+      "support": "supported",
+      "data": "push.data",
+      "events": [],
+      "capabilities": [
+        "DEV-05"
+      ]
+    },
+    {
       "path": "run",
       "support": "untested",
       "data": null,
@@ -929,7 +938,8 @@
     {
       "id": "DEV-05",
       "commands": [
-        "device.app"
+        "device.app",
+        "push"
       ]
     },
     {
@@ -1253,6 +1263,8 @@
     "device.ui.type",
     "event.schema.entry",
     "pack.data",
+    "push.data",
+    "push.package",
     "skill.capabilities.data",
     "skill.check.data",
     "skill.entry",

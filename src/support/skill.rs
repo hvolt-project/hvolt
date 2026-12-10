@@ -400,6 +400,11 @@ mod payload_tests {
                 "device.list" => crate::cli::device::list_data(&sample_device_list()),
                 "device.trace.list" => crate::cli::device::trace_list_data(&sample_trace_catalog()),
                 "device.app.info" => crate::cli::device::app_info_data(&sample_app_info()),
+                "push" => crate::cli::deploy::push_data(
+                    true,
+                    Some("3DK0124929000096"),
+                    &sample_push_packages(),
+                ),
                 "device.app.list" => crate::cli::device::app_list_data(&sample_app_list()),
                 "test" => crate::cli::test::sample_data(),
                 "analyze" => crate::cli::analyze::sample_data(),
@@ -543,6 +548,26 @@ mod payload_tests {
             ],
             target: Some("127.0.0.1:5555".to_string()),
         }
+    }
+
+    /// One signed entry HAP as `push --json` reports it.
+    fn sample_push_packages() -> Vec<crate::cli::deploy::PushPackage> {
+        vec![
+            crate::cli::deploy::PushPackage {
+                path: "output/entry-signed.hap".to_string(),
+                bytes: 1_548_688,
+                sha256: DIGEST.to_string(),
+                bundle: Some("com.example.native_demo".to_string()),
+                version: Some("1.0.1".to_string()),
+            },
+            crate::cli::deploy::PushPackage {
+                path: "output/shared-signed.hsp".to_string(),
+                bytes: 96_512,
+                sha256: DIGEST.to_string(),
+                bundle: Some("com.example.native_demo".to_string()),
+                version: Some("1.0.1".to_string()),
+            },
+        ]
     }
 
     /// The real shape of `bm dump -n` on this ROM: bundle line, then applicationInfo/ability JSON.

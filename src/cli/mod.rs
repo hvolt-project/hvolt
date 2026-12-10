@@ -36,6 +36,12 @@ use crate::support::result::Error;
 pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
     match command {
         Command::Device { action } => device::device_dispatch(action),
+        Command::Push {
+            device,
+            device_flag,
+            hap,
+            json,
+        } => deploy::push(device, device_flag, hap, json),
         Command::Test {
             suites,
             all,
@@ -66,8 +72,8 @@ pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
 /// The families that still own their exit codes.
 fn legacy(command: Command) {
     match command {
-        // Handled in `dispatch`: the device and test leaves answer with the contract's `Error`.
-        Command::Device { .. } => {}
+        // Handled in `dispatch`: these leaves answer with the contract's `Error`.
+        Command::Device { .. } | Command::Push { .. } => {}
         Command::Test { .. } => {}
         Command::Analyze { .. } => {}
         Command::Deps { action } => match action {
@@ -109,11 +115,6 @@ fn legacy(command: Command) {
             key_password,
             bundle,
         ),
-        Command::Push {
-            device,
-            device_flag,
-            hap,
-        } => deploy::push(device, device_flag, hap),
         Command::Pack { product } => pack::pack(product),
         Command::PackHap {
             module_build,

@@ -154,6 +154,9 @@ pub enum Command {
         /// Install this one package file instead of the project's signed packages
         #[arg(long, value_name = "FILE")]
         hap: Option<PathBuf>,
+        /// Answer with the result envelope instead of the progress lines
+        #[arg(long)]
+        json: bool,
     },
     /// Reassemble the declared package from the last build's intermediates (no recompile)
     Pack {

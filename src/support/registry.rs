@@ -432,6 +432,19 @@ pub static COMMANDS: &[CommandSpec] = &[
         ..UNTESTED
     },
     CommandSpec {
+        path: "push",
+        about: "安装项目的签名包（或 --hap 指定的包）",
+        capabilities: &["DEV-05"],
+        target_scope: TargetScope::Device,
+        data: Some("push.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["push", "--hap", "output/entry-signed.hap", "--json"],
+            why: "安装结论 + 目标 + 包清单（path/bytes/sha256/bundle/version），字段全部来自真实安装路径与包文件",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
         path: "device.app.info",
         about: "bundle 只读信息（bm dump -n <bundle> -u <user>）",
         capabilities: &["DEV-19"],
@@ -1398,7 +1411,8 @@ fn check_links(row: &CommandSpec, errors: &mut Vec<String>) {
             errors.push(format!("{}: capability {id} is not registered", row.path));
         }
     }
-    let device_domain = row.path.starts_with("device.");
+    // `push` is the one deliberate top-level device leaf (the install entry point).
+    let device_domain = row.path.starts_with("device.") || row.path == "push";
     let device_scope = row.target_scope == TargetScope::Device;
     if device_domain != device_scope {
         errors.push(format!(

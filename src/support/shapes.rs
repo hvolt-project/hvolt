@@ -535,6 +535,28 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "push.package",
+        doc: "`push` 安装的一个包：文件本身的大小/摘要与包内声明的身份",
+        fields: &[
+            field("path", Ty::Str, Presence::Required, "本地包路径"),
+            field("bytes", Ty::UInt, Presence::Required, "文件字节数"),
+            field("sha256", Ty::Str, Presence::Required, "文件摘要"),
+            field("bundle", Ty::Str, Presence::Nullable, "包内 module.json 的 bundleName"),
+            field("version", Ty::Str, Presence::Nullable, "包内 app.versionName"),
+        ],
+    },
+    Shape {
+        id: "push.data",
+        doc: "`push` 的结果载荷：安装结论、目标与包的清单",
+        fields: &[
+            field("installed", Ty::Bool, Presence::Required, "是否安装成功"),
+            field("device", Ty::Str, Presence::Nullable, "目标设备（addr/serial）"),
+            field("count", Ty::UInt, Presence::Required, "包数"),
+            field("bytes", Ty::UInt, Presence::Required, "包总字节数"),
+            field("packages", Ty::RefList("push.package"), Presence::Required, "包清单"),
+        ],
+    },
+    Shape {
         id: "device.app.ability",
         doc: "bundle 的一个 ability",
         fields: &[
