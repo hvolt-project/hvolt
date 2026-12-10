@@ -210,17 +210,6 @@ fn local_entries_lists_dirs_before_files_and_keeps_empty_ones() {
     assert_eq!(entries[2].size, 2);
 }
 
-#[test]
-fn remote_is_dir_asks_the_device_once() {
-    let daemon = FakeDaemon::start(|io| {
-        let (channel, command) = shell_call(io);
-        assert!(command.contains("test -d"), "{command}");
-        shell_reply(io, channel, &command, b"", 0);
-    });
-    let mut conn = daemon.connect();
-    assert!(file_dir::remote_is_dir(&mut conn, "/data/local/tmp/tree", IDLE).expect("probe"));
-}
-
 // ── push ────────────────────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -459,4 +448,80 @@ fn dir_entry_shape_is_what_the_walk_produces() {
     };
     assert_eq!(entry.relative, "a/b.txt");
     let _ = file::FileError::Timeout;
+}
+
+// ── long-tail entry types: symlink/FIFO are refused, never followed or opened ────────────────
+
+#[test]
+fn ensure_regular_file_accepts_a_file_and_refuses_symlink_and_fifo() {
+    let scratch = Scratch::new("longtail-types");
+    let file = scratch.file("plain.txt");
+    std::fs::write(&file, b"ok").expect("write");
+    file::ensure_regular_file(&file).expect("a regular file passes");
+
+    let link = scratch.file("link");
+    std::os::unix::fs::symlink(&file, &link).expect("symlink");
+    match file::ensure_regular_file(&link) {
+        Err(FileError::Unsupported(text)) => assert!(text.contains("symbolic link"), "{text}"),
+        other => panic!("expected a symlink refusal, got {other:?}"),
+    }
+
+    let fifo = scratch.file("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success());
+    match file::ensure_regular_file(&fifo) {
+        Err(FileError::Unsupported(text)) => assert!(text.contains("FIFO"), "{text}"),
+        other => panic!("expected a FIFO refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn pull_refuses_a_device_symlink_before_opening_the_file_channel() {
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        assert!(command.contains("stat"), "{command}");
+        shell_reply(io, channel, &command, b"symbolic link\n", 0);
+    });
+    let mut conn = daemon.connect();
+    let scratch = Scratch::new("longtail-pull-link");
+    let out = scratch.file("link_copy");
+    let mut progress = |_sent: u64, _total: u64| {};
+    match file::pull_checked(
+        &mut conn,
+        "/data/local/tmp/hvolt-longtail/dev3/dir_link",
+        &out,
+        IDLE,
+        &mut progress,
+    ) {
+        Err(FileError::Unsupported(text)) => assert!(text.contains("symbolic link"), "{text}"),
+        other => panic!("expected a symlink refusal, got {other:?}"),
+    }
+    assert!(!out.exists());
+}
+
+#[test]
+fn pull_refuses_a_device_fifo_before_opening_the_file_channel() {
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        assert!(command.contains("stat"), "{command}");
+        shell_reply(io, channel, &command, b"FIFO (named pipe)\n", 0);
+    });
+    let mut conn = daemon.connect();
+    let scratch = Scratch::new("longtail-pull-fifo");
+    let out = scratch.file("pipe_copy");
+    let mut progress = |_sent: u64, _total: u64| {};
+    match file::pull_checked(
+        &mut conn,
+        "/data/local/tmp/hvolt-longtail/dev2/pipe",
+        &out,
+        IDLE,
+        &mut progress,
+    ) {
+        Err(FileError::Unsupported(text)) => assert!(text.contains("FIFO"), "{text}"),
+        other => panic!("expected a FIFO refusal, got {other:?}"),
+    }
+    assert!(!out.exists());
 }

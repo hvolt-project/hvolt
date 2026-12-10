@@ -128,29 +128,6 @@ fn arg(value: &str) -> String {
 
 /// Whether a device path is a directory (one `test -d`, so a file path never reaches the
 /// directory walker).
-pub(crate) fn remote_is_dir(
-    conn: &mut HdcConn,
-    remote: &str,
-    idle: Duration,
-) -> Result<bool, FileError> {
-    file::validate_remote_path(remote)?;
-    let argv = vec![
-        arg("sh"),
-        arg("-c"),
-        arg("test -d \"$1\" || test -d \"$2\""),
-        arg("sh"),
-        arg(remote),
-        arg(remote),
-    ];
-    match shell_text(conn, &argv, idle)?.0 {
-        ShellEnd::Exited(0) => Ok(true),
-        ShellEnd::Exited(_) => Ok(false),
-        end => Err(FileError::Transport(format!(
-            "test -d ended without an exit status ({end:?})"
-        ))),
-    }
-}
-
 /// Enumerate the device tree below `root` (inclusive of `root`'s children only).
 pub(crate) fn remote_entries(
     conn: &mut HdcConn,
@@ -273,8 +250,17 @@ fn walk_local(root: &Path, dir: &Path, out: &mut Vec<DirEntry>) -> Result<(), Fi
                 mtime: mtime_secs(&metadata),
             });
         } else {
+            use std::os::unix::fs::FileTypeExt;
+            let kind = metadata.file_type();
+            let what = if kind.is_symlink() {
+                "symbolic link"
+            } else if kind.is_fifo() {
+                "FIFO (named pipe)"
+            } else {
+                "special file"
+            };
             return Err(FileError::Unsupported(format!(
-                "not a regular file or directory: {}",
+                "not a regular file or directory: {what} at {} (symlinks are not followed)",
                 path.display()
             )));
         }

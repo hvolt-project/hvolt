@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use super::shell::{self, ShellEnd};
+
 use super::hdc_proto::{
     new_channel_id, put_str, put_uint, HdcConn, PayloadProtect, RecvError, CMD_FILE_BEGIN,
     CMD_FILE_CHECK, CMD_FILE_DATA, CMD_FILE_FINISH, CMD_FILE_INIT, CMD_KERNEL_CHANNEL_CLOSE,
@@ -357,6 +359,86 @@ fn hex(digest: &[u8]) -> String {
 }
 
 /// Stream one local file to the device.
+/// Refuse a local entry that is not a regular file: a FIFO would block on open, and a symlink
+/// would be dereferenced into a regular file, silently changing the entry's type on the device.
+pub(crate) fn ensure_regular_file(path: &Path) -> Result<(), FileError> {
+    use std::os::unix::fs::FileTypeExt;
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|e| FileError::LocalIo(format!("stat {}: {e}", path.display())))?;
+    let kind = metadata.file_type();
+    if kind.is_file() {
+        return Ok(());
+    }
+    if kind.is_dir() {
+        return Err(FileError::InvalidArgument(format!(
+            "{} is a directory; use a directory transfer",
+            path.display()
+        )));
+    }
+    let what = if kind.is_symlink() {
+        "symbolic link"
+    } else if kind.is_fifo() {
+        "FIFO (named pipe)"
+    } else {
+        "special file"
+    };
+    Err(FileError::Unsupported(format!(
+        "refusing to transfer {what} {}: only regular files are transferred (symlinks are not followed)",
+        path.display()
+    )))
+}
+
+/// The device's own type name for one path (`stat -c %F`), used to refuse non-files before a pull.
+pub(crate) fn remote_kind(
+    conn: &mut HdcConn,
+    remote: &str,
+    idle: Duration,
+) -> Result<String, FileError> {
+    validate_remote_path(remote)?;
+    let argv = vec![
+        "stat".to_string(),
+        "-c".to_string(),
+        "%F".to_string(),
+        remote.to_string(),
+    ];
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let run = shell::run_argv(conn, &argv, idle, &stop).map_err(|error| match error {
+        shell::ShellError::Transport(text) => FileError::Transport(text),
+        other => FileError::Protocol(other.to_string()),
+    })?;
+    let text = String::from_utf8_lossy(&run.output).trim().to_string();
+    match run.end {
+        ShellEnd::Exited(0) => Ok(text),
+        ShellEnd::Exited(_) => Err(FileError::Device(format!(
+            "cannot stat {remote}: {}",
+            crate::device::devtools::preview(text.as_bytes())
+        ))),
+        end => Err(FileError::Transport(format!(
+            "stat {remote} ended without an exit status ({end:?})"
+        ))),
+    }
+}
+
+/// Pull one remote entry, refusing anything that is not a regular file.
+///
+/// A device symlink must not become a local regular file (or directory); a FIFO must not be
+/// opened. The preflight costs one `stat` and happens before the file channel is opened.
+pub(crate) fn pull_checked(
+    conn: &mut HdcConn,
+    remote: &str,
+    local: &Path,
+    idle: Duration,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<TransferReport, FileError> {
+    let kind = remote_kind(conn, remote, idle)?;
+    if !matches!(kind.as_str(), "regular file" | "regular empty file") {
+        return Err(FileError::Unsupported(format!(
+            "device entry is a {kind} at {remote}: only regular files are transferred \\             (symlinks are not followed)"
+        )));
+    }
+    pull(conn, remote, local, progress)
+}
+
 pub(crate) fn push(
     conn: &mut HdcConn,
     local: &Path,
@@ -364,6 +446,7 @@ pub(crate) fn push(
     options: &PushOptions<'_>,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<TransferReport, FileError> {
+    ensure_regular_file(local)?;
     validate_remote(remote)?;
     let mut file = File::open(local)
         .map_err(|e| FileError::LocalIo(format!("open {}: {e}", local.display())))?;

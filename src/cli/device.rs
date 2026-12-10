@@ -1614,9 +1614,11 @@ fn device_file_pull(
     device: Option<&str>,
 ) -> Result<(String, PushOutcome), Error> {
     let (addr, mut conn) = open_session(device, FILE_PULL_IDLE)?;
-    let is_dir = crate::device::file_dir::remote_is_dir(&mut conn, remote, FILE_PULL_IDLE)
-        .map_err(file_error)?;
-    if is_dir {
+    // `test -d` follows symlinks; the entry kind must be the entry's own type so a device
+    // symlink (to a file or a directory) is refused instead of silently materialised.
+    let kind =
+        crate::device::file::remote_kind(&mut conn, remote, FILE_PULL_IDLE).map_err(file_error)?;
+    if kind == "directory" {
         let report = crate::device::file_dir::pull_dir(
             &mut conn,
             remote,
@@ -1627,16 +1629,21 @@ fn device_file_pull(
         )
         .map_err(file_error)?;
         Ok((addr, PushOutcome::Dir(report)))
-    } else {
+    } else if matches!(kind.as_str(), "regular file" | "regular empty file") {
         let mut progress = |_sent: u64, _total: u64| {};
-        let report = crate::device::file::pull(
+        let report = crate::device::file::pull_checked(
             &mut conn,
             remote,
             std::path::Path::new(local),
+            FILE_PULL_IDLE,
             &mut progress,
         )
         .map_err(file_error)?;
         Ok((addr, PushOutcome::File(report)))
+    } else {
+        Err(file_error(crate::device::file::FileError::Unsupported(format!(
+            "device entry is a {kind} at {remote}: only regular files and directories are transferred (symlinks are not followed)"
+        ))))
     }
 }
 
