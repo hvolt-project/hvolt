@@ -1,7 +1,7 @@
 {
   "schema": "hvolt.registry-contract/v1",
   "command_count": 72,
-  "capability_count": 50,
+  "capability_count": 58,
   "shape_count": 58,
   "event_count": 6,
   "commands": [
@@ -86,9 +86,12 @@
       "data": null,
       "events": [],
       "capabilities": [
+        "ANA-10",
         "BLD-01",
         "BLD-03",
-        "BLD-05"
+        "BLD-05",
+        "BLD-08",
+        "PKG-07"
       ]
     },
     {
@@ -522,7 +525,10 @@
       "capabilities": [
         "PKG-01",
         "PKG-02",
-        "PKG-03"
+        "PKG-03",
+        "PKG-04",
+        "PKG-05",
+        "PKG-10"
       ]
     },
     {
@@ -595,6 +601,8 @@
       "data": null,
       "events": [],
       "capabilities": [
+        "SIG-01",
+        "SIG-02",
         "SIG-03",
         "SIG-04",
         "SIG-06"
@@ -661,6 +669,12 @@
       ]
     },
     {
+      "id": "ANA-10",
+      "commands": [
+        "build"
+      ]
+    },
+    {
       "id": "ANA-11",
       "commands": [
         "analyze"
@@ -694,6 +708,12 @@
       "id": "BLD-06",
       "commands": [
         "check"
+      ]
+    },
+    {
+      "id": "BLD-08",
+      "commands": [
+        "build"
       ]
     },
     {
@@ -937,6 +957,42 @@
       "id": "PKG-03",
       "commands": [
         "pack"
+      ]
+    },
+    {
+      "id": "PKG-04",
+      "commands": [
+        "pack"
+      ]
+    },
+    {
+      "id": "PKG-05",
+      "commands": [
+        "pack"
+      ]
+    },
+    {
+      "id": "PKG-07",
+      "commands": [
+        "build"
+      ]
+    },
+    {
+      "id": "PKG-10",
+      "commands": [
+        "pack"
+      ]
+    },
+    {
+      "id": "SIG-01",
+      "commands": [
+        "sign"
+      ]
+    },
+    {
+      "id": "SIG-02",
+      "commands": [
+        "sign"
       ]
     },
     {

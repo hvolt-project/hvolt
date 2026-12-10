@@ -119,7 +119,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         path: "build",
         about: "构建 hvolt.toml 声明的目标",
-        capabilities: &["BLD-01", "BLD-03", "BLD-05"],
+        capabilities: &["BLD-01", "BLD-03", "BLD-05", "BLD-08", "PKG-07", "ANA-10"],
         ..UNTESTED
     },
     CommandSpec {
@@ -151,7 +151,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         path: "pack",
         about: "不重编译，按声明重新组装产物",
-        capabilities: &["PKG-01", "PKG-02", "PKG-03"],
+        capabilities: &["PKG-01", "PKG-02", "PKG-03", "PKG-04", "PKG-05", "PKG-10"],
         data: Some("pack.data"),
         support: Support::Supported,
         examples: &[Example {
@@ -163,7 +163,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         path: "sign",
         about: "按声明签名产物",
-        capabilities: &["SIG-03", "SIG-04", "SIG-06"],
+        capabilities: &["SIG-01", "SIG-02", "SIG-03", "SIG-04", "SIG-06"],
         ..UNTESTED
     },
     CommandSpec {
@@ -890,6 +890,11 @@ pub static CAPABILITIES: &[Capability] = &[
         ..UNTESTED_CAP
     },
     Capability {
+        id: "BLD-08",
+        title: "资源 ID 区间、定义一致性、重复与非法引用，带源码定位",
+        ..UNTESTED_CAP
+    },
+    Capability {
         id: "BLD-09",
         title: "系统能力声明、SDK 可用性与设备匹配",
         ..UNTESTED_CAP
@@ -917,6 +922,16 @@ pub static CAPABILITIES: &[Capability] = &[
     Capability {
         id: "NAT-04",
         title: "native NAPI 的 hvolt.toml 声明设计",
+        ..UNTESTED_CAP
+    },
+    Capability {
+        id: "SIG-01",
+        title: "密钥对、CSR、根/中间 CA、算法、指纹与材料校验；私钥不导出",
+        ..UNTESTED_CAP
+    },
+    Capability {
+        id: "SIG-02",
+        title: "应用/profile/自定义证书、证书链、用途与有效期",
         ..UNTESTED_CAP
     },
     Capability {
@@ -955,6 +970,11 @@ pub static CAPABILITIES: &[Capability] = &[
         ..UNTESTED_CAP
     },
     Capability {
+        id: "ANA-10",
+        title: "从 hvolt.toml 生成 RPCID，与设备 PCID 匹配并列缺失",
+        ..UNTESTED_CAP
+    },
+    Capability {
         id: "ANA-11",
         title: "ELF/DWARF 符号化与崩溃还原",
         ..UNTESTED_CAP
@@ -977,6 +997,26 @@ pub static CAPABILITIES: &[Capability] = &[
     Capability {
         id: "PKG-03",
         title: "完整 APP/multiApp 组装与校验",
+        ..UNTESTED_CAP
+    },
+    Capability {
+        id: "PKG-04",
+        title: "HQF/APPQF 生成、校验、归包、安装与诊断",
+        ..UNTESTED_CAP
+    },
+    Capability {
+        id: "PKG-05",
+        title: "独立 RES 生成、校验、打包与内省",
+        ..UNTESTED_CAP
+    },
+    Capability {
+        id: "PKG-07",
+        title: "版本、包名、兼容级别与设备类型归一化，带差异清单",
+        ..UNTESTED_CAP
+    },
+    Capability {
+        id: "PKG-10",
+        title: "HNP 打包、名称版本、HAP 集成、校验与内省",
         ..UNTESTED_CAP
     },
 ];
@@ -1196,4 +1236,57 @@ pub fn registry_hash() -> String {
     CAPABILITIES.hash(&mut h);
     shapes::hash().hash(&mut h);
     format!("{:016x}", h.finish())
+}
+
+#[cfg(test)]
+mod u1_capability_tests {
+    use super::*;
+
+    /// The U1 declarations added with the completion audit: id → the only command that
+    /// really calls the implementation. `Untested` is deliberate: this batch declares the
+    /// row, it does not promote report evidence to `Tested`.
+    const U1_ROWS: &[(&str, &[&str])] = &[
+        ("BLD-08", &["build"]),
+        ("PKG-04", &["pack"]),
+        ("PKG-05", &["pack"]),
+        ("PKG-07", &["build"]),
+        ("PKG-10", &["pack"]),
+        ("SIG-01", &["sign"]),
+        ("SIG-02", &["sign"]),
+        ("ANA-10", &["build"]),
+    ];
+
+    #[test]
+    fn every_u1_row_is_declared_and_links_the_real_command() {
+        for &(id, commands) in U1_ROWS {
+            let row = capability(id).unwrap_or_else(|| panic!("{id} is not registered"));
+            assert_eq!(
+                row.support,
+                Support::Untested,
+                "{id}: must not claim coverage"
+            );
+            assert_eq!(
+                capability_commands(id).as_slice(),
+                commands,
+                "{id}: command links"
+            );
+        }
+    }
+
+    #[test]
+    fn u1_rows_do_not_claim_analyze_or_device_commands() {
+        for (id, _) in U1_ROWS {
+            for path in capability_commands(id) {
+                assert!(
+                    !path.starts_with("analyze") && !path.starts_with("device."),
+                    "{id}: falsely attached to {path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_registry_stays_consistent_with_the_u1_rows() {
+        check().expect("registry must check clean");
+    }
 }
