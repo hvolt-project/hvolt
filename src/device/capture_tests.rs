@@ -134,7 +134,7 @@ fn a_png_capture_writes_the_image_and_a_matching_manifest() {
             io,
             channel,
             &command,
-            b"ScreenCap saved to /data/local/tmp/hvt-cap-123.png",
+            b"ScreenCap saved to /data/local/tmp/hvolt-cap-123.png",
             0,
         );
         serve_pull(io, PNG_1X1);
@@ -148,7 +148,7 @@ fn a_png_capture_writes_the_image_and_a_matching_manifest() {
     let mut conn = daemon.connect();
     let scratch = Scratch::new("cap-ok");
     let out = scratch.file("shot.png");
-    let shot = capture::capture(&mut conn, "/data/local/tmp/hvt-cap-123.png", &out, IDLE)
+    let shot = capture::capture(&mut conn, "/data/local/tmp/hvolt-cap-123.png", &out, IDLE)
         .expect("capture");
     assert_eq!(shot.width, 1);
     assert_eq!(shot.height, 1);
@@ -198,7 +198,7 @@ fn a_non_png_upload_is_rejected_and_leaves_nothing_behind() {
             io,
             channel,
             &command,
-            b"ScreenCap saved to /data/local/tmp/hvt-cap-9.png",
+            b"ScreenCap saved to /data/local/tmp/hvolt-cap-9.png",
             0,
         );
         serve_pull(io, b"not a png at all, just text bytes........");
@@ -206,7 +206,7 @@ fn a_non_png_upload_is_rejected_and_leaves_nothing_behind() {
     let mut conn = daemon.connect();
     let scratch = Scratch::new("cap-bad");
     let out = scratch.file("shot.png");
-    match capture::capture(&mut conn, "/data/local/tmp/hvt-cap-9.png", &out, IDLE) {
+    match capture::capture(&mut conn, "/data/local/tmp/hvolt-cap-9.png", &out, IDLE) {
         Err(CaptureError::Protocol(text)) => assert!(text.contains("PNG"), "{text}"),
         other => panic!("expected a protocol error, got {other:?}"),
     }
@@ -261,7 +261,7 @@ fn a_refused_pull_is_a_remote_failure_not_an_empty_png() {
             io,
             channel,
             &command,
-            b"ScreenCap saved to /data/local/tmp/hvt-cap-7.png",
+            b"ScreenCap saved to /data/local/tmp/hvolt-cap-7.png",
             0,
         );
         serve_refused_pull(io);
@@ -269,7 +269,7 @@ fn a_refused_pull_is_a_remote_failure_not_an_empty_png() {
     let mut conn = daemon.connect();
     let scratch = Scratch::new("cap-pull");
     let out = scratch.file("shot.png");
-    match capture::capture(&mut conn, "/data/local/tmp/hvt-cap-7.png", &out, IDLE) {
+    match capture::capture(&mut conn, "/data/local/tmp/hvolt-cap-7.png", &out, IDLE) {
         Err(CaptureError::Remote(text)) => assert!(text.contains("Permission denied"), "{text}"),
         other => panic!("expected the pull failure, got {other:?}"),
     }

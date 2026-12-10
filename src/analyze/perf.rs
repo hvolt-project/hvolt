@@ -1,4 +1,4 @@
-//! Performance analysis: the `hvt.perf/v1` series (JSON or CSV) and its manifest.
+//! Performance analysis: the `hvolt.perf/v1` series (JSON or CSV) and its manifest.
 //!
 //! A series is a table of samples; this module reduces every numeric column to count/min/max/avg
 //! and carries the manifest's permission boundaries and truncation facts. There is no verdict.
@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::{code, Error, Input, Kind};
 
 pub(crate) fn owns(schema: &str) -> bool {
-    matches!(schema, "hvolt.perf/v1" | "hvt.perf/v1")
+    matches!(schema, "hvolt.perf/v1")
 }
 
 const KNOWN: [(&str, &str); 6] = [

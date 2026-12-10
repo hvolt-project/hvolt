@@ -812,7 +812,7 @@ fn dump_layout(
     step: &PreparedStep,
 ) -> Result<(PathBuf, Vec<u8>), Error> {
     let remote = format!(
-        "/data/local/tmp/hvt-test-{}-{}-{}.json",
+        "/data/local/tmp/hvolt-test-{}-{}-{}.json",
         std::process::id(),
         suite.name,
         step.index

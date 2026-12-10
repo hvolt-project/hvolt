@@ -1,4 +1,4 @@
-//! Trace analysis: read a `hvt.trace/v1` manifest, parse the adjacent ftrace text, and count
+//! Trace analysis: read a `hvolt.trace/v1` manifest, parse the adjacent ftrace text, and count
 //! events, tasks, CPUs and the time range. Nothing here decides pass or fail.
 
 use std::collections::BTreeMap;
@@ -11,10 +11,9 @@ use serde_json::{json, Value};
 
 use super::{code, sha256_hex, Error, Input, Kind, MAX_TRACE_LINES};
 
-/// The schemas this analyzer accepts (the device writer spells it `hvolt`, the design notes use
-/// the shorter `hvt`; both name the same contract).
+/// The schema this analyzer accepts.
 pub(crate) fn owns(schema: &str) -> bool {
-    matches!(schema, "hvolt.trace/v1" | "hvt.trace/v1")
+    matches!(schema, "hvolt.trace/v1")
 }
 
 static LINE: LazyLock<Regex> = LazyLock::new(|| {

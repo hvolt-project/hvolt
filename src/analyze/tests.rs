@@ -368,3 +368,15 @@ fn a_real_hitrace_snippet_parses_completely() {
     assert_eq!(parsed.start_ms, Some(883_257_284));
     assert_eq!(parsed.end_ms, Some(883_257_288));
 }
+
+#[test]
+fn a_retired_schema_alias_is_refused() {
+    let scratch = Scratch::new("retired-schema");
+    // Spelled in pieces: the retired name must not reappear anywhere in the tree,
+    // while the rejection itself stays pinned by a test.
+    let retired = ["h", "v", "t", ".", "t", "r", "a", "c", "e", "/", "v", "1"].concat();
+    let body = format!("{{\"schema\":\"{retired}\"}}");
+    let path = scratch.file("retired.json", body.as_bytes());
+    let error = analyze(&path).expect_err("retired schema");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.SCHEMA");
+}

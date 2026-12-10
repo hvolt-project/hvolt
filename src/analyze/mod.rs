@@ -2,8 +2,8 @@
 //!
 //! Three inputs are recognised by content, never by file extension alone:
 //!
-//! - a `hvt.trace/v1` manifest next to its `.ftrace`, or the `.ftrace` next to its manifest;
-//! - a `hvt.perf/v1` series (JSON or CSV) or its manifest;
+//! - a `hvolt.trace/v1` manifest next to its `.ftrace`, or the `.ftrace` next to its manifest;
+//! - a `hvolt.perf/v1` series (JSON or CSV) or its manifest;
 //! - a device diagnostics tar (its embedded `manifest.json` plus a member summary).
 //!
 //! The module answers with data and warnings only. It has no pass/fail verdict, opens no device

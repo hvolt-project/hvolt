@@ -606,7 +606,7 @@ mod payload_tests {
                 "-b".to_string(),
                 "4096".to_string(),
                 "-o".to_string(),
-                "/data/local/tmp/hvt-trace-12345.ftrace".to_string(),
+                "/data/local/tmp/hvolt-trace-12345.ftrace".to_string(),
                 "sched".to_string(),
                 "freq".to_string(),
             ],

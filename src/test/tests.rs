@@ -598,7 +598,7 @@ selector = { text = "Loading" }"#,
 #[test]
 fn an_input_run_uses_the_licence_and_never_records_the_text() {
     let scratch = Scratch::new("input");
-    std::env::set_var("HVT_TEST_TEXT", SECRET);
+    std::env::set_var("HVOLT_TEST_TEXT", SECRET);
     let config = declaration(&suite_toml(
         r#"[[test.suite.steps]]
 action = "click"
@@ -607,7 +607,7 @@ selector = { resource_id = "login_button" }
 [[test.suite.steps]]
 action = "input_text"
 selector = { resource_id = "user_field" }
-text_env = "HVT_TEST_TEXT""#,
+text_env = "HVOLT_TEST_TEXT""#,
     ));
     let prepared = run::prepare(&config, &[], APP, true).expect("plan");
     let mut source = Fake::new(LAYOUT, true);
@@ -642,7 +642,7 @@ text_env = "HVT_TEST_TEXT""#,
 #[test]
 fn focus_drift_after_an_injection_stops_the_step() {
     let scratch = Scratch::new("drift");
-    std::env::set_var("HVT_TEST_TEXT", "abc");
+    std::env::set_var("HVOLT_TEST_TEXT", "abc");
     let config = declaration(&suite_toml(
         r#"[[test.suite.steps]]
 action = "click"

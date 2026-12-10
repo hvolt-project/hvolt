@@ -262,7 +262,7 @@ fn function_decorator_blocks(source: &str) -> Vec<(usize, Vec<String>)> {
 ///
 /// `import * as NS from '@kit.ArkUI'` 报
 /// `Namespace import or export of Kit is not supported currently.`，锚在 `import` 的 `i`
-/// （实测 `fixtures/kit-namespace` 1:1）。hvt 原来在重写 Kit 导入时直接把这个绑定丢掉、
+/// （实测 `fixtures/kit-namespace` 1:1）。hvolt 原来在重写 Kit 导入时直接把这个绑定丢掉、
 /// 不报任何东西。
 pub(in crate::build::stage::ets_checker) fn kit_namespace_import_violations(
     source: &str,

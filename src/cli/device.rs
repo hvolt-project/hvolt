@@ -553,7 +553,7 @@ pub(crate) fn capture(
     let idle = crate::device::capture::CAPTURE_IDLE;
     let (addr, mut conn) = open_session(device.as_deref(), idle)?;
     let _ = addr;
-    let remote = format!("/data/local/tmp/hvt-cap-{}.png", std::process::id());
+    let remote = format!("/data/local/tmp/hvolt-cap-{}.png", std::process::id());
     let shot = crate::device::capture::capture(&mut conn, &remote, &path, idle)
         .map_err(|error| fail_with(capture_error(error), "device.capture", &started, json))?;
     let envelope = Envelope::new("device.capture")
@@ -744,7 +744,7 @@ pub(crate) fn device_ui(action: UiAction) -> Result<(), Error> {
             let started = std::time::Instant::now();
             let (addr, mut conn) = open_session(device.as_deref(), crate::device::ui::UI_IDLE)?;
             let _ = addr;
-            let remote = format!("/data/local/tmp/hvt-ui-{}.json", std::process::id());
+            let remote = format!("/data/local/tmp/hvolt-ui-{}.json", std::process::id());
             let path = out.unwrap_or_else(default_ui_path);
             let dump =
                 crate::device::ui::dump(&mut conn, &remote, &path, crate::device::ui::UI_IDLE)
@@ -855,7 +855,7 @@ pub(crate) fn trace(action: crate::support::cli::TraceAction) -> Result<(), Erro
             let (addr, mut conn) = open_session(device.as_deref(), idle)?;
             let _ = addr;
             let path = out.unwrap_or_else(default_trace_path);
-            let remote = format!("/data/local/tmp/hvt-trace-{}.ftrace", std::process::id());
+            let remote = format!("/data/local/tmp/hvolt-trace-{}.ftrace", std::process::id());
             let record = crate::device::trace::record(&mut conn, &request, &remote, &path, idle)
                 .map_err(|error| fail_with(trace_error(error), "device.trace", &started, json))?;
             let envelope = Envelope::new("device.trace")

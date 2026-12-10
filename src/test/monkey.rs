@@ -263,8 +263,8 @@ fn watcher_script(plan: &Plan) -> String {
     format!(
         "bundle='{bundle}'\n\
          before=$(hidumper -e --list -n 20 | grep -c \"$bundle\")\n\
-         mkdir -p /data/local/tmp/hvt-monkey\n\
-         {wukong} > /data/local/tmp/hvt-monkey/out.log 2>&1 &\n\
+         mkdir -p /data/local/tmp/hvolt-monkey\n\
+         {wukong} > /data/local/tmp/hvolt-monkey/out.log 2>&1 &\n\
          WP=$!\n\
          crashed=0\n\
          while kill -0 \"$WP\" 2>/dev/null; do\n\

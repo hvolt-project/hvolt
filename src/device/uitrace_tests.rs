@@ -126,7 +126,7 @@ fn ui_dump_writes_the_raw_export_and_summarises_the_same_bytes() {
             io,
             channel,
             &command,
-            b"DumpLayout saved to:/data/local/tmp/hvt-ui-123.json",
+            b"DumpLayout saved to:/data/local/tmp/hvolt-ui-123.json",
             0,
         );
         serve_pull(io, LAYOUT.as_bytes(), false);
@@ -140,7 +140,7 @@ fn ui_dump_writes_the_raw_export_and_summarises_the_same_bytes() {
     let mut conn = daemon.connect();
     let scratch = Scratch::new("ui-dump");
     let out = scratch.file("layout.json");
-    let dump = ui::dump(&mut conn, "/data/local/tmp/hvt-ui-123.json", &out, IDLE).expect("dump");
+    let dump = ui::dump(&mut conn, "/data/local/tmp/hvolt-ui-123.json", &out, IDLE).expect("dump");
     assert_eq!(dump.bytes, LAYOUT.len() as u64);
     assert_eq!(dump.sha256, sha_of(LAYOUT.as_bytes()));
     assert_eq!(dump.summary.node_count, 4);
@@ -214,7 +214,7 @@ fn trace_record_writes_the_file_manifest_and_matching_digests() {
             io,
             channel,
             &command,
-            b"capture done, start to read trace.\ntrace read done, output: /data/local/tmp/hvt.ftrace\nTraceFinish done.\n",
+            b"capture done, start to read trace.\ntrace read done, output: /data/local/tmp/hvolt.ftrace\nTraceFinish done.\n",
             0,
         );
         serve_pull(io, TRACE, false);
@@ -232,7 +232,7 @@ fn trace_record_writes_the_file_manifest_and_matching_digests() {
     let record = trace::record(
         &mut conn,
         &request,
-        "/data/local/tmp/hvt.ftrace",
+        "/data/local/tmp/hvolt.ftrace",
         &out,
         trace::idle_for(2),
     )
@@ -259,7 +259,7 @@ fn trace_record_writes_the_file_manifest_and_matching_digests() {
             "-b",
             "4096",
             "-o",
-            "/data/local/tmp/hvt.ftrace",
+            "/data/local/tmp/hvolt.ftrace",
             "sched"
         ])
     );
@@ -308,7 +308,7 @@ fn trace_permission_failure_is_not_disguised_as_a_capture() {
     match trace::record(
         &mut conn,
         &request,
-        "/data/local/tmp/hvt.ftrace",
+        "/data/local/tmp/hvolt.ftrace",
         &out,
         trace::idle_for(1),
     ) {
@@ -333,7 +333,7 @@ fn trace_pull_failure_leaves_no_manifest() {
     match trace::record(
         &mut conn,
         &request,
-        "/data/local/tmp/hvt.ftrace",
+        "/data/local/tmp/hvolt.ftrace",
         &out,
         trace::idle_for(1),
     ) {
