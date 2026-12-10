@@ -2,7 +2,7 @@
   "schema": "hvolt.registry-contract/v1",
   "command_count": 72,
   "capability_count": 58,
-  "shape_count": 58,
+  "shape_count": 60,
   "event_count": 6,
   "commands": [
     {
@@ -305,8 +305,8 @@
     },
     {
       "path": "device.list",
-      "support": "untested",
-      "data": null,
+      "support": "supported",
+      "data": "device.list.data",
       "events": [],
       "capabilities": [
         "DEV-01"
@@ -1051,6 +1051,7 @@
     "device.diag.data",
     "device.diag.failure",
     "device.diag.section",
+    "device.entry",
     "device.fault.data",
     "device.fault.record",
     "device.file.entry",
@@ -1059,6 +1060,7 @@
     "device.info.data",
     "device.info.field",
     "device.info.missing",
+    "device.list.data",
     "device.log.data",
     "device.log.event",
     "device.log.line",

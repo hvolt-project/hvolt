@@ -737,7 +737,14 @@ pub enum EmuAction {
 #[derive(Subcommand)]
 pub enum DevAction {
     /// List connected devices
-    List,
+    List {
+        /// Answer with the result envelope instead of the text listing
+        #[arg(long)]
+        json: bool,
+        /// Add transport/state/connection/source and the persisted target to the text listing
+        #[arg(short, long)]
+        verbose: bool,
+    },
     /// Connect to a device via TCP
     Connect { addr: String },
     /// System information: model, OS, ABI, memory, storage - each field with its source

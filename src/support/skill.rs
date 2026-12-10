@@ -392,6 +392,7 @@ mod payload_tests {
                 "device.trace" => crate::cli::device::trace_data(&sample_trace_record()),
                 "device.perf" => crate::cli::device::perf_data(&sample_perf()),
                 "device.capture" => crate::cli::device::capture_data(&sample_capture()),
+                "device.list" => crate::cli::device::list_data(&sample_device_list()),
                 "test" => crate::cli::test::sample_data(),
                 "analyze" => crate::cli::analyze::sample_data(),
                 other => panic!("{other}: a supported command without a payload builder"),
@@ -486,6 +487,32 @@ mod payload_tests {
                 args: "[sysmgr-main]".into(),
             },
         ]
+    }
+
+    /// One enumerated USB device and a persisted TCP target.
+    fn sample_device_list() -> crate::device::registry::DeviceList {
+        use crate::device::registry::{DeviceEntry, DeviceList};
+        DeviceList {
+            devices: vec![
+                DeviceEntry {
+                    serial: "3DK0124929000096".to_string(),
+                    state: "Connected".to_string(),
+                    transport: "USB".to_string(),
+                    connection: "localhost".to_string(),
+                    description: "HDCD USB device".to_string(),
+                    source: "usb".to_string(),
+                },
+                DeviceEntry {
+                    serial: "127.0.0.1:5555".to_string(),
+                    state: "Configured".to_string(),
+                    transport: "TCP".to_string(),
+                    connection: "target".to_string(),
+                    description: "persisted install target (not probed)".to_string(),
+                    source: "config".to_string(),
+                },
+            ],
+            target: Some("127.0.0.1:5555".to_string()),
+        }
     }
 
     /// One 1316x2832 screenshot with its manifest.

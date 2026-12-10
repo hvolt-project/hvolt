@@ -250,6 +250,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         about: "完整设备枚举、状态与详情",
         capabilities: &["DEV-01"],
         target_scope: TargetScope::Device,
+        data: Some("device.list.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "list", "--json"],
+            why: "沿用默认文本口径；JSON 给 devices 数组（serial/state/transport/connection/description/source）与持久目标，`-v` 只加详情不改默认格式",
+        }],
         ..UNTESTED
     },
     CommandSpec {

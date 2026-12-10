@@ -72,10 +72,7 @@ pub(crate) fn emulator(action: EmuAction) {
 /// disagree. The registry views keep their own exit path (they are not part of this slice).
 pub(crate) fn device_dispatch(action: DevAction) -> Result<(), Error> {
     match action {
-        crate::support::cli::DevAction::List => {
-            crate::device::registry::list();
-            Ok(())
-        }
+        crate::support::cli::DevAction::List { json, verbose } => device_list(json, verbose),
         crate::support::cli::DevAction::Connect { addr } => {
             crate::device::registry::connect(&addr);
             Ok(())
@@ -531,6 +528,58 @@ fn diag_error(error: crate::device::diag::DiagError) -> Error {
         DiagError::Archive(_) => "DEVICE.DIAG",
     };
     Error::new(code(text), error.to_string())
+}
+
+// ─── device.list ───────────────────────────────────────────────────
+
+/// `hvolt device list`: the legacy text listing (unchanged), `-v` detail, or the envelope.
+pub(crate) fn device_list(json: bool, verbose: bool) -> Result<(), Error> {
+    let started = std::time::Instant::now();
+    let list = crate::device::registry::list_state();
+    if json {
+        let envelope = Envelope::new("device.list")
+            .with_duration_ms(elapsed_ms(&started))
+            .with_data(list_data(&list));
+        print_envelope(&envelope);
+        return Ok(());
+    }
+    crate::device::registry::list();
+    if verbose {
+        for line in crate::device::registry::verbose_lines(&list) {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn list_data(list: &crate::device::registry::DeviceList) -> serde_json::Value {
+    let devices: Vec<serde_json::Value> = list
+        .devices
+        .iter()
+        .map(|device| {
+            serde_json::json!({
+                "serial": device.serial,
+                "state": device.state,
+                "transport": device.transport,
+                "connection": device.connection,
+                "description": device.description,
+                "source": device.source,
+            })
+        })
+        .collect();
+    let usb_count = list
+        .devices
+        .iter()
+        .filter(|device| device.source == "usb")
+        .count();
+    serde_json::json!({
+        "count": devices.len(),
+        "usb_count": usb_count,
+        "devices": devices,
+        "target": list.target,
+        "target_source": list.target.as_ref().map(|_| "config"),
+        "truncated": false,
+    })
 }
 
 // ─── device.capture ────────────────────────────────────────────────

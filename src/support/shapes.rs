@@ -511,6 +511,30 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.entry",
+        doc: "`device list` 的一行：枚举到的设备或持久目标",
+        fields: &[
+            field("serial", Ty::Str, Presence::Required, "序列号或地址"),
+            field("state", Ty::Str, Presence::Required, "Connected / Configured"),
+            field("transport", Ty::Str, Presence::Required, "USB / TCP"),
+            field("connection", Ty::Str, Presence::Required, "本地连接列（localhost / target）"),
+            field("description", Ty::Str, Presence::Required, "一行说明"),
+            field("source", Ty::Str, Presence::Required, "usb / config"),
+        ],
+    },
+    Shape {
+        id: "device.list.data",
+        doc: "`device list` 的结果载荷：设备行与持久目标",
+        fields: &[
+            field("count", Ty::UInt, Presence::Required, "行数"),
+            field("usb_count", Ty::UInt, Presence::Required, "USB 枚举行数"),
+            field("devices", Ty::RefList("device.entry"), Presence::Required, "设备行"),
+            field("target", Ty::Str, Presence::Nullable, "持久安装目标"),
+            field("target_source", Ty::Str, Presence::Nullable, "目标来源（config）"),
+            field("truncated", Ty::Bool, Presence::Required, "是否截断（枚举不截断）"),
+        ],
+    },
+    Shape {
         id: "device.capture.data",
         doc: "`device.capture` 的结果载荷：PNG、尺寸与 manifest",
         fields: &[
