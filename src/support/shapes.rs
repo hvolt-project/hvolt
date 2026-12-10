@@ -557,6 +557,18 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.app.lifecycle.data",
+        doc: "`device.app start/force-stop` 的结果载荷：实际 argv 与设备原文",
+        fields: &[
+            field("action", Ty::Str, Presence::Required, "start / force-stop"),
+            field("bundle", Ty::Str, Presence::Required, "bundle 名"),
+            field("ability", Ty::Str, Presence::Nullable, "ability 名（force-stop 为 null）"),
+            field("argv", Ty::StrList, Presence::Required, "设备 argv"),
+            field("ok", Ty::Bool, Presence::Required, "命令是否成功"),
+            field("output", Ty::Str, Presence::Required, "设备原文"),
+        ],
+    },
+    Shape {
         id: "device.app.ability",
         doc: "bundle 的一个 ability",
         fields: &[

@@ -1,5 +1,6 @@
 // device: the hdc wire protocol, its transports, and the device-facing commands.
 
+pub(crate) mod app_lifecycle;
 pub(crate) mod appinfo;
 pub(crate) mod capture;
 pub(crate) mod devtools;
@@ -21,6 +22,8 @@ pub(crate) mod ui;
 #[cfg(feature = "usb")]
 pub(crate) mod usb;
 
+#[cfg(test)]
+mod app_lifecycle_tests;
 #[cfg(test)]
 mod appinfo_tests;
 #[cfg(test)]

@@ -627,6 +627,64 @@ pub(crate) fn app(action: crate::support::cli::AppAction) -> Result<(), Error> {
             }
             Ok(())
         }
+        crate::support::cli::AppAction::Start {
+            bundle,
+            ability,
+            json,
+            device,
+        } => {
+            let started = std::time::Instant::now();
+            let ability = ability.unwrap_or_else(|| "EntryAbility".to_string());
+            let idle = crate::device::app_lifecycle::LIFECYCLE_IDLE;
+            let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+            let _ = addr;
+            let run = crate::device::app_lifecycle::start(&mut conn, &bundle, &ability, idle)
+                .map_err(|error| {
+                    fail_with(lifecycle_error(error), "device.app.start", &started, json)
+                })?;
+            let envelope = Envelope::new("device.app.start")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(app_lifecycle_data(&run));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!(
+                    "✓ started {}/{}",
+                    run.bundle,
+                    run.ability.as_deref().unwrap_or("-")
+                );
+            }
+            Ok(())
+        }
+        crate::support::cli::AppAction::ForceStop {
+            bundle,
+            json,
+            device,
+        } => {
+            let started = std::time::Instant::now();
+            let idle = crate::device::app_lifecycle::LIFECYCLE_IDLE;
+            let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+            let _ = addr;
+            let run = crate::device::app_lifecycle::force_stop(&mut conn, &bundle, idle).map_err(
+                |error| {
+                    fail_with(
+                        lifecycle_error(error),
+                        "device.app.force-stop",
+                        &started,
+                        json,
+                    )
+                },
+            )?;
+            let envelope = Envelope::new("device.app.force-stop")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(app_lifecycle_data(&run));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!("✓ force-stopped {}", run.bundle);
+            }
+            Ok(())
+        }
         crate::support::cli::AppAction::List { json, device } => {
             let started = std::time::Instant::now();
             let idle = crate::device::appinfo::APP_IDLE;
@@ -681,6 +739,33 @@ pub(crate) fn app_info_data(info: &crate::device::appinfo::AppInfo) -> serde_jso
         "abilities": abilities,
         "ability_count": info.abilities.len(),
     })
+}
+
+pub(crate) fn app_lifecycle_data(
+    run: &crate::device::app_lifecycle::LifecycleRun,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": match run.action {
+            crate::device::app_lifecycle::LifecycleAction::Start => "start",
+            crate::device::app_lifecycle::LifecycleAction::ForceStop => "force-stop",
+        },
+        "bundle": run.bundle,
+        "ability": run.ability,
+        "argv": run.argv,
+        "ok": true,
+        "output": run.output,
+    })
+}
+
+fn lifecycle_error(error: crate::device::app_lifecycle::LifecycleError) -> Error {
+    use crate::device::app_lifecycle::LifecycleError;
+    let code_name = match &error {
+        LifecycleError::Permission(_) => "DEVICE.PERMISSION",
+        LifecycleError::Transport(_) => "DEVICE.TRANSPORT",
+        LifecycleError::Remote(_) => "DEVICE.REMOTE",
+        LifecycleError::Usage(_) => "CLI.USAGE",
+    };
+    Error::new(code(code_name), error.to_string())
 }
 
 pub(crate) fn app_list_data(list: &crate::device::appinfo::AppList) -> serde_json::Value {

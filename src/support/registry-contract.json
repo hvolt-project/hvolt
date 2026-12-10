@@ -1,8 +1,8 @@
 {
   "schema": "hvolt.registry-contract/v1",
-  "command_count": 91,
+  "command_count": 94,
   "capability_count": 58,
-  "shape_count": 69,
+  "shape_count": 70,
   "event_count": 6,
   "commands": [
     {
@@ -271,6 +271,15 @@
       ]
     },
     {
+      "path": "device.app.force-stop",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-18"
+      ]
+    },
+    {
       "path": "device.app.info",
       "support": "supported",
       "data": "device.app.info.data",
@@ -286,6 +295,24 @@
       "events": [],
       "capabilities": [
         "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.start",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-18"
+      ]
+    },
+    {
+      "path": "device.app.stop",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-18"
       ]
     },
     {
@@ -1012,6 +1039,9 @@
       "id": "DEV-18",
       "commands": [
         "device.app",
+        "device.app.force-stop",
+        "device.app.start",
+        "device.app.stop",
         "device.process"
       ]
     },
@@ -1231,6 +1261,7 @@
     "device.app.ability",
     "device.app.bundle",
     "device.app.info.data",
+    "device.app.lifecycle.data",
     "device.app.list.data",
     "device.capture.data",
     "device.diag.data",

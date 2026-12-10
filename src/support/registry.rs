@@ -428,7 +428,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         capabilities: &["DEV-05", "DEV-19", "DEV-18"],
         target_scope: TargetScope::Device,
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `device app install|uninstall|clear|enable|disable|force-stop` leaf; read-only slices are `device.app.info` / `device.app.list`"),
+        blocked_reason: Some("clap has no `device app install|uninstall|clear|enable|disable|stop` leaf; live leaves are `device.app.info` / `device.app.list` / `device.app.start` / `device.app.force-stop`; a bundle-level `aa stop` is not evidenced"),
         ..UNTESTED
     },
     CommandSpec {
@@ -442,6 +442,41 @@ pub static COMMANDS: &[CommandSpec] = &[
             argv: &["push", "--hap", "output/entry-signed.hap", "--json"],
             why: "安装结论 + 目标 + 包清单（path/bytes/sha256/bundle/version），字段全部来自真实安装路径与包文件",
         }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.start",
+        about: "启动已安装的 bundle（aa start -a <ability> -b <bundle>）",
+        capabilities: &["DEV-18"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "start", "com.example.demo", "-a", "EntryAbility", "--json"],
+            why: "argv 逐项传递；成功判据是设备输出含 start ability successfully，否则保留 aa 原文",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.force-stop",
+        about: "强制停止已安装的 bundle（aa force-stop <bundle>，即应用级 stop）",
+        capabilities: &["DEV-18"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "force-stop", "com.example.demo", "--json"],
+            why: "aa force-stop 是设备上应用级停止的真实命令；不卸载、不清数据",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.stop",
+        about: "应用级 stop（未实现）",
+        capabilities: &["DEV-18"],
+        target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("no confirmed bundle-level `aa stop`: the device's app stop is `aa force-stop` (implemented as device.app.force-stop); `aa stop-service` is service-scoped and device is offline, so this leaf is not guessed"),
         ..UNTESTED
     },
     CommandSpec {
@@ -1352,7 +1387,8 @@ pub fn check() -> Result<(), Vec<String>> {
     }
 }
 
-/// Path uniqueness and spelling: dotted, lowercase, letter-first segments.
+/// Path uniqueness and spelling: dotted, lowercase, letter-first segments. A hyphen is allowed
+/// inside a segment so a clap leaf such as `device.app.force-stop` keeps its real name.
 fn check_path(row: &CommandSpec, seen: &mut Vec<&str>, errors: &mut Vec<String>) {
     if !is_path(row.path) {
         errors.push(format!("{}: not a dotted lowercase path", row.path));
@@ -1463,7 +1499,8 @@ fn is_path(path: &str) -> bool {
         && path.split('.').all(|segment| {
             let mut bytes = segment.bytes();
             matches!(bytes.next(), Some(first) if first.is_ascii_lowercase())
-                && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                && bytes
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         })
 }
 

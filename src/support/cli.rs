@@ -1061,6 +1061,31 @@ pub enum AppAction {
         #[arg(short = 'd', long = "device")]
         device: Option<String>,
     },
+    /// launch an installed bundle (`aa start -a <ability> -b <bundle>`)
+    Start {
+        /// bundle name
+        bundle: String,
+        /// ability name (default EntryAbility)
+        #[arg(short = 'a', long)]
+        ability: Option<String>,
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long = "device")]
+        device: Option<String>,
+    },
+    /// force-stop an installed bundle (`aa force-stop <bundle>`; the app-level stop)
+    ForceStop {
+        /// bundle name
+        bundle: String,
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long = "device")]
+        device: Option<String>,
+    },
 }
 
 /// `device perf`: bounded read-only performance sampling.

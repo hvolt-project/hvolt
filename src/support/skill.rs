@@ -400,6 +400,12 @@ mod payload_tests {
                 "device.list" => crate::cli::device::list_data(&sample_device_list()),
                 "device.trace.list" => crate::cli::device::trace_list_data(&sample_trace_catalog()),
                 "device.app.info" => crate::cli::device::app_info_data(&sample_app_info()),
+                "device.app.start" => {
+                    crate::cli::device::app_lifecycle_data(&sample_lifecycle_start())
+                }
+                "device.app.force-stop" => {
+                    crate::cli::device::app_lifecycle_data(&sample_lifecycle_force_stop())
+                }
                 "push" => crate::cli::deploy::push_data(
                     true,
                     Some("3DK0124929000096"),
@@ -568,6 +574,41 @@ mod payload_tests {
                 version: Some("1.0.1".to_string()),
             },
         ]
+    }
+
+    /// One successful `aa start` run.
+    fn sample_lifecycle_start() -> crate::device::app_lifecycle::LifecycleRun {
+        use crate::device::app_lifecycle::{LifecycleAction, LifecycleRun};
+        LifecycleRun {
+            action: LifecycleAction::Start,
+            bundle: "com.example.demo".to_string(),
+            ability: Some("EntryAbility".to_string()),
+            argv: vec![
+                "aa".to_string(),
+                "start".to_string(),
+                "-a".to_string(),
+                "EntryAbility".to_string(),
+                "-b".to_string(),
+                "com.example.demo".to_string(),
+            ],
+            output: "start ability successfully.".to_string(),
+        }
+    }
+
+    /// One successful `aa force-stop` run.
+    fn sample_lifecycle_force_stop() -> crate::device::app_lifecycle::LifecycleRun {
+        use crate::device::app_lifecycle::{LifecycleAction, LifecycleRun};
+        LifecycleRun {
+            action: LifecycleAction::ForceStop,
+            bundle: "com.example.demo".to_string(),
+            ability: None,
+            argv: vec![
+                "aa".to_string(),
+                "force-stop".to_string(),
+                "com.example.demo".to_string(),
+            ],
+            output: String::new(),
+        }
     }
 
     /// The real shape of `bm dump -n` on this ROM: bundle line, then applicationInfo/ability JSON.
