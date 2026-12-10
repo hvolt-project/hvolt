@@ -455,9 +455,9 @@ pub(crate) fn stage_resources(input: &ResCompileInput<'_>, stage: &Path) -> Resu
         std::fs::remove_dir_all(&app_stage)
             .map_err(|e| format!("clean {}: {e}", app_stage.display()))?;
     }
-    if has_separate_app_scope(input) {
-        split_app_resources(input.app, stage, &app_stage)?;
-    }
+    // Split even a flat tree: the app scope is numbered before the module, so the icon and
+    // its composed media must sit in `app-stage` for every layout (root-only included).
+    split_app_resources(input.app, stage, &app_stage)?;
     // A multi-module project keeps the app scope in the project tree and gives every member
     // its own `resources/` (`project/resources` + `project/entry/resources` +
     // `project/shared/resources`). The app scope is then a *separate* tree, and every package
@@ -1464,14 +1464,12 @@ fn write_index_in_tree(
     }
 
     // `resources/` is package content: rawfile and profile files plus the media the media
-    // records name. restool writes it; here it is copied from the staged tree.
+    // records name. restool writes it; here it is copied from the staged trees.
     //
-    // The app scope is package content too when it is a tree of its own: the reference ships
-    // the icon's three files in both the entry and the shared package
-    // (`.scratch/multi-module/truth/*/contents.txt`). In the flat single-module layout the
-    // project's `resources/` *is* the module tree and `app-stage` only carries what restool
-    // compiles into the index; packing it there would add media the package never had
-    // (`.scratch/multi-module/baseline/hello-world-before.txt`).
+    // The app scope is package content in every layout, not only when the project keeps a
+    // separate `AppScope/` or `app-resources/` tree: `split_app_resources` writes the icon's
+    // three files into `app-stage` for a flat root tree too, and the reference ships them in
+    // the entry package. The app scope is copied first so its media leads the module's.
     let packaged = input.out_dir.join("resources");
     // Rebuilt from the staged trees on every run: the packaged `resources/` is what the packer
     // archives, so a file an earlier build put there must not survive into this one.
@@ -1479,10 +1477,9 @@ fn write_index_in_tree(
         std::fs::remove_dir_all(&packaged)
             .map_err(|e| format!("clean {}: {e}", packaged.display()))?;
     }
-    if has_separate_app_scope(input) && stage.with_file_name("app-stage").is_dir() {
-        copy_staged_content(&stage.with_file_name("app-stage"), &packaged)?;
+    for tree in packaged_resource_trees(stage) {
+        copy_staged_content(&tree, &packaged)?;
     }
-    copy_staged_content(stage, &packaged)?;
     Ok(table)
 }
 
@@ -1527,55 +1524,19 @@ fn read_preset(out_dir: &Path) -> Result<std::collections::BTreeSet<(u32, String
     Ok(out)
 }
 
-/// Whether the project keeps an app-scope resource tree separate from every module.
+/// The resource trees a package archives, in copy order: the app scope, then the module.
 ///
-/// A multi-module layout has `<project>/resources` beside `<module>/resources` for each member
-/// (`.scratch/multi-module/project`), so the app scope is its own tree and every package ships
-/// it. A flat single-module layout keeps everything in `<project>/resources` and the module has
-/// none (`examples/hello-world`), so the project tree *is* the module tree.
-fn has_separate_app_scope(input: &ResCompileInput<'_>) -> bool {
-    // `app_resource_dir` is the app-scope tree the rest of this file stages and reads
-    // (`app-resources/` for a migrated project, `AppScope/resources` for a hvigor one). Judging it
-    // by a hard-coded `resources/` missed the migrated layout: app-stage then held the icon's
-    // three files while the package carried none of them.
-    let Some(root_res) = app_resource_dir(input.project_dir) else {
-        return false;
-    };
-    let module_res = input.module_dir.join("resources");
-    if module_res.is_dir() {
-        return module_res.canonicalize().unwrap_or(module_res)
-            != root_res.canonicalize().unwrap_or(root_res);
+/// `app-stage` is package content whenever it exists. A flat root tree has no separate
+/// app-scope *source*, but `split_app_resources` still writes the icon there, and the packer
+/// has to carry it or the HAP loses the layered icon's foreground/background.
+fn packaged_resource_trees(stage: &Path) -> Vec<PathBuf> {
+    let app_stage = stage.with_file_name("app-stage");
+    let mut trees = Vec::new();
+    if app_stage.is_dir() {
+        trees.push(app_stage);
     }
-    // The entry module keeps no tree of its own, so the root tree is the app scope only when
-    // another module declares resources of its own (`<project>/resources` beside
-    // `<shared>/resources`, which is the emustack layout). A flat single-module project keeps
-    // everything in the root and the project tree *is* the module tree
-    // (`examples/hello-world`); packing the app scope there adds media the package never had
-    // (`.scratch/multi-module/baseline/hello-world-before.txt`).
-    sibling_module_has_resources(input.project_dir, input.module_dir)
-}
-
-/// Whether any module other than the one being assembled declares its own `resources/`.
-fn sibling_module_has_resources(project_dir: &Path, module_dir: &Path) -> bool {
-    let module_canon = module_dir
-        .canonicalize()
-        .unwrap_or_else(|_| module_dir.to_path_buf());
-    let Ok(entries) = std::fs::read_dir(project_dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        if path.canonicalize().unwrap_or_else(|_| path.clone()) == module_canon {
-            continue;
-        }
-        if path.join("hvolt.toml").is_file() && path.join("resources").is_dir() {
-            return true;
-        }
-    }
-    false
+    trees.push(stage.to_path_buf());
+    trees
 }
 
 /// Copy the media and profile files of every qualified tree into the packaged `resources/`.
@@ -1769,10 +1730,27 @@ pub(crate) fn run(
 mod tests {
     use super::{
         declared_package_roots, deps_package_roots, discover_dependencies, local_module_names,
-        overlay_dir, overlay_product_resources, push_packages, write_precompiled_strings,
-        ResCompileInput,
+        overlay_dir, overlay_product_resources, packaged_resource_trees, push_packages,
+        write_precompiled_strings, ResCompileInput,
     };
     use crate::support::config::{Dependency, ModuleConfig, ModuleInfo, ResolvedProduct};
+
+    /// The app scope reaches the packer even when it is a flat tree with no separate source.
+    #[test]
+    fn app_stage_is_packaged_before_the_module_tree() {
+        let root = std::env::temp_dir().join(format!("hvolt-app-pack-{}", std::process::id()));
+        let stage = root.join("res-stage");
+        let app_stage = root.join("app-stage");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::create_dir_all(&app_stage).unwrap();
+        assert_eq!(
+            packaged_resource_trees(&stage),
+            vec![app_stage.clone(), stage.clone()]
+        );
+        std::fs::remove_dir_all(&app_stage).unwrap();
+        assert_eq!(packaged_resource_trees(&stage), vec![stage]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// A foreground/background pair in the toml becomes the layered icon the manifest names.
     #[test]

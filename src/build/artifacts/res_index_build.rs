@@ -469,6 +469,64 @@ pub(crate) fn type_named(name: &str) -> Option<ResourceType> {
 mod tests {
     use super::*;
 
+    /// The app scope is numbered first, so the layered icon lands at 0x01000003.
+    #[test]
+    fn the_app_scope_is_numbered_before_the_module() {
+        let root = std::env::temp_dir().join(format!("hvolt-res-order-{}", std::process::id()));
+        let app = root.join("app-stage");
+        let module = root.join("res-stage");
+        std::fs::create_dir_all(app.join("base/media")).unwrap();
+        std::fs::create_dir_all(app.join("base/element")).unwrap();
+        std::fs::create_dir_all(module.join("base/media")).unwrap();
+        std::fs::create_dir_all(module.join("base/element")).unwrap();
+        for name in ["background.png", "foreground.png"] {
+            std::fs::write(app.join("base/media").join(name), b"png").unwrap();
+        }
+        std::fs::write(
+            app.join("base/media/layered_image.json"),
+            br#"{"layered-image":{"background":"$media:background","foreground":"$media:foreground"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("base/element/string.json"),
+            br#"{"string":[{"name":"app_name","value":"app"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(module.join("base/media/startIcon.png"), b"png").unwrap();
+        std::fs::write(
+            module.join("base/element/string.json"),
+            br#"{"string":[{"name":"EntryAbility_label","value":"entry"}]}"#,
+        )
+        .unwrap();
+        let inputs = [
+            Input {
+                kind: GroupKind::ApplicationResource,
+                dir: &app,
+                sources: "src/resources".into(),
+            },
+            Input {
+                kind: GroupKind::ModuleResources,
+                dir: &module,
+                sources: "src/resources".into(),
+            },
+        ];
+        let index = compile(
+            "Restool 6.1.0.003",
+            1,
+            &inputs,
+            &std::collections::BTreeSet::new(),
+        )
+        .expect("compile");
+        let icon = index
+            .configs
+            .iter()
+            .flat_map(|c| c.entries.iter())
+            .find(|e| e.name == "layered_image")
+            .expect("layered_image");
+        assert_eq!(icon.id, 0x01000003);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Compare a generated index with restool's for the same compile.
     ///
     /// `HVOLT_INDEX_BUILD` names the compile's output directory (`build/hvolt-out/res`),
