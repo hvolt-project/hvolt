@@ -938,6 +938,35 @@ fn capture_error(error: crate::device::capture::CaptureError) -> Error {
 /// `hvolt device perf sample`: one bounded read-only time series + manifest.
 pub(crate) fn perf(action: crate::support::cli::PerfAction) -> Result<(), Error> {
     match action {
+        crate::support::cli::PerfAction::Hlist { json, device } => {
+            let started = std::time::Instant::now();
+            let idle = crate::device::perf_hlist::HLIST_IDLE;
+            let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+            let _ = addr;
+            let report = crate::device::perf_hlist::collect(&mut conn, idle).map_err(|error| {
+                fail_with(hlist_error(error), "device.perf.hlist", &started, json)
+            })?;
+            let envelope = Envelope::new("device.perf.hlist")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(crate::device::perf_hlist::data(&report));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!(
+                    "✓ {} ({} lines, {} categories)",
+                    report.source,
+                    report.raw_count,
+                    report.categories.len()
+                );
+                for category in &report.categories {
+                    println!("  {}: {} events", category.name, category.events.len());
+                }
+                if !report.unsupported.is_empty() {
+                    println!("  unsupported: {}", report.unsupported.join(", "));
+                }
+            }
+            Ok(())
+        }
         crate::support::cli::PerfAction::Sp {
             samples,
             metrics,
@@ -1134,6 +1163,17 @@ pub(crate) fn perf_sp_data(series: &crate::device::perf_sp::SpSeries) -> serde_j
         "manifest_sha256": series.manifest_sha256,
         "cleanup_verified": true,
     })
+}
+
+fn hlist_error(error: crate::device::perf_hlist::HlistError) -> Error {
+    use crate::device::perf_hlist::HlistError;
+    let code_name = match &error {
+        HlistError::Permission(_) => "DEVICE.PERMISSION",
+        HlistError::Transport(_) => "DEVICE.TRANSPORT",
+        HlistError::Remote(_) => "DEVICE.REMOTE",
+        HlistError::Protocol(_) => "DEVICE.PROTOCOL",
+    };
+    Error::new(code(code_name), error.to_string())
 }
 
 fn perf_sp_error(error: crate::device::perf_sp::SpError) -> Error {

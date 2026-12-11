@@ -592,6 +592,19 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     // Tested on hardware 2026-12-09: M3-PERF-SAMPLE.md.
     CommandSpec {
+        path: "device.perf.hlist",
+        about: "枚举设备 hiperf 事件类型（只读，无文件；不采集）",
+        capabilities: &["DEV-15"],
+        target_scope: TargetScope::Device,
+        data: Some("device.perf.hlist.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "perf", "hlist", "--json"],
+            why: "只跑 hiperf list；输出 hvolt.perf.hlist/v1（source/argv/raw_count/categories/truncated）；不写设备、不采集",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
         path: "device.perf.sp",
         about: "SmartPerf 最小只读切片（SP_daemon -N <n> -c，CPU；设备 data.csv 采后删除）",
         capabilities: &["DEV-30"],

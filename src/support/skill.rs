@@ -396,6 +396,7 @@ mod payload_tests {
                 "device.ui" => crate::cli::device::ui_data(&sample_ui_dump()),
                 "device.trace" => crate::cli::device::trace_data(&sample_trace_record()),
                 "device.perf" => crate::cli::device::perf_data(&sample_perf()),
+                "device.perf.hlist" => crate::device::perf_hlist::data(&sample_hlist()),
                 "device.perf.sp" => crate::cli::device::perf_sp_data(&sample_perf_sp()),
                 "device.capture" => crate::cli::device::capture_data(&sample_capture()),
                 "device.list" => crate::cli::device::list_data(&sample_device_list()),
@@ -575,6 +576,30 @@ mod payload_tests {
                 version: Some("1.0.1".to_string()),
             },
         ]
+    }
+
+    /// One `hiperf list` capture: two categories plus one unsupported notice.
+    fn sample_hlist() -> crate::device::perf_hlist::HlistReport {
+        use crate::device::perf_hlist::{HlistCategory, HlistReport};
+        let raw_text = "event not support hw-ref-cpu-cycles\n\nSupported events for hardware:\n\thw-cpu-cycles\n\thw-instructions\n\nSupported events for software:\n\tsw-cpu-clock\n";
+        HlistReport {
+            source: "hiperf".to_string(),
+            argv: vec!["hiperf".to_string(), "list".to_string()],
+            raw_count: raw_text.lines().count(),
+            categories: vec![
+                HlistCategory {
+                    name: "hardware".to_string(),
+                    events: vec!["hw-cpu-cycles".to_string(), "hw-instructions".to_string()],
+                },
+                HlistCategory {
+                    name: "software".to_string(),
+                    events: vec!["sw-cpu-clock".to_string()],
+                },
+            ],
+            unsupported: vec!["hw-ref-cpu-cycles".to_string()],
+            truncated: false,
+            raw_text: raw_text.to_string(),
+        }
     }
 
     /// One two-sample SP_daemon collection (CPU only).

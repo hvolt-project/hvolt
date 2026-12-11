@@ -1091,6 +1091,15 @@ pub enum AppAction {
 /// `device perf`: bounded read-only performance sampling.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum PerfAction {
+    /// list the device's hiperf event types (read-only, no files)
+    Hlist {
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long = "device")]
+        device: Option<String>,
+    },
     /// one minimal SmartPerf collection (SP_daemon -N <n> -c; CPU only)
     Sp {
         /// collection times, 1..=600 (no default: pass it explicitly)

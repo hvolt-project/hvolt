@@ -732,6 +732,34 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.perf.hlist.category",
+        doc: "hiperf list 的一个事件分组",
+        fields: &[
+            field("name", Ty::Str, Presence::Required, "分组名（hardware/software/...）"),
+            field("count", Ty::UInt, Presence::Required, "事件数"),
+            field("events", Ty::StrList, Presence::Required, "事件名"),
+        ],
+    },
+    Shape {
+        id: "device.perf.hlist.data",
+        doc: "`device.perf.hlist` 的结果载荷：hiperf 事件枚举（只读、无文件）",
+        fields: &[
+            field("schema", Ty::Str, Presence::Required, "hvolt.perf.hlist/v1"),
+            field("source", Ty::Str, Presence::Required, "hiperf"),
+            field("argv", Ty::StrList, Presence::Required, "设备 argv"),
+            field("raw_count", Ty::UInt, Presence::Required, "原始行数"),
+            field(
+                "categories",
+                Ty::RefList("device.perf.hlist.category"),
+                Presence::Required,
+                "分组",
+            ),
+            field("unsupported", Ty::StrList, Presence::Required, "event not support 行"),
+            field("truncated", Ty::Bool, Presence::Required, "是否截断"),
+            field("raw_text", Ty::Str, Presence::Required, "hiperf list 原文"),
+        ],
+    },
+    Shape {
         id: "device.perf.sp.core",
         doc: "SmartPerf 一个核心的样本",
         fields: &[
