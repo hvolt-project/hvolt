@@ -190,6 +190,20 @@ fn summary(report: &kit::Report) {
                 number_text(abc, "bytes"),
                 abc["parseable"].as_bool().unwrap_or(false)
             );
+            let conflicts = [
+                ("record", number_text(abc, "record_conflicts")),
+                ("class", number_text(abc, "class_conflicts")),
+                ("method", number_text(abc, "method_conflicts")),
+                ("string", number_text(abc, "string_anomalies")),
+            ];
+            let nonzero: Vec<String> = conflicts
+                .iter()
+                .filter(|(_, count)| count != "0")
+                .map(|(name, count)| format!("{name} {count}"))
+                .collect();
+            if !nonzero.is_empty() {
+                println!("conflicts: {}", nonzero.join(", "));
+            }
         }
         "package" => {
             let package = &data["package"];

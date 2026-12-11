@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::json;
 
 use super::{analyze, sha256_hex};
+use crate::aim::backend::abc::reader::AbcFile;
 use crate::aim::backend::abc::writer::{
     write_program, SkeletonClass, SkeletonField, SkeletonMethod, SkeletonProgram,
 };
@@ -265,6 +266,26 @@ fn a_zip_without_package_manifests_is_an_explicit_package_error() {
     assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.PACKAGE");
 }
 
+fn duplicate_abc() -> Vec<u8> {
+    // The writer rejects two classes with the same descriptor, so write two same-length
+    // descriptors and rename the second in place; the reader must still see the collision.
+    let mut program = SkeletonProgram::new();
+    for name in ["La/b/C;", "Lx/b/C;"] {
+        let mut class = SkeletonClass::new(name);
+        class.push_method(SkeletonMethod::new("run", 1));
+        class.push_method(SkeletonMethod::new("run", 1));
+        program.push_class(class);
+    }
+    let bytes = write_program(&program).expect("write duplicate abc");
+    let mut patched = bytes;
+    for offset in 0..=patched.len().saturating_sub(b"Lx/b/C;".len()) {
+        if &patched[offset..offset + b"Lx/b/C;".len()] == b"Lx/b/C;" {
+            patched[offset..offset + b"La/b/C;".len()].copy_from_slice(b"La/b/C;");
+        }
+    }
+    patched
+}
+
 fn tiny_abc() -> Vec<u8> {
     let mut class = SkeletonClass::new("La/b/C;");
     class.push_field(SkeletonField::new("v", 0x07, 0));
@@ -298,6 +319,50 @@ fn a_truncated_panda_abc_is_an_explicit_abc_error() {
     let path = scratch.file("short.abc", b"PANDA\0\0\0");
     let error = analyze(&path).expect_err("short abc");
     assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.ABC");
+}
+
+#[test]
+fn an_invalid_name_offset_is_a_string_anomaly() {
+    let scratch = Scratch::new("abc-string-anomaly");
+    let mut bytes = tiny_abc();
+    let parsed = AbcFile::parse(&bytes).expect("parse tiny abc");
+    let method = parsed.class_items().expect("classes")[0].methods[0].offset as usize;
+    bytes[method + 4..method + 8].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+    let path = scratch.file("bad-string.abc", &bytes);
+    let data = analyze(&path)
+        .expect("invalid name offset is reported, not fatal")
+        .data;
+    let abc = &data["abc"];
+    assert!(abc["string_anomalies"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(abc["parseable"], false);
+    assert!(!data["warnings"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .is_empty());
+    shape_check(&data);
+}
+
+#[test]
+fn duplicate_records_classes_and_methods_are_counted() {
+    let scratch = Scratch::new("abc-conflicts");
+    let path = scratch.file("duplicates.abc", &duplicate_abc());
+    let data = analyze(&path).expect("duplicate abc").data;
+    let abc = &data["abc"];
+    assert_eq!(abc["records"], 2);
+    assert_eq!(abc["classes"], 2);
+    assert_eq!(abc["record_conflicts"], 1);
+    assert_eq!(abc["record_conflict_names"], json!(["a/b/C"]));
+    assert_eq!(abc["class_conflicts"], 1);
+    assert_eq!(abc["class_conflict_names"], json!(["La/b/C;"]));
+    assert_eq!(abc["method_conflicts"], 2);
+    assert_eq!(abc["method_conflict_names"], json!(["La/b/C;::run"]));
+    assert_eq!(abc["string_anomalies"], 0);
+    assert_eq!(abc["parseable"], true);
+    assert!(!data["warnings"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .is_empty());
+    shape_check(&data);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 {
   "schema": "hvolt.registry-contract/v1",
   "command_count": 97,
-  "capability_count": 59,
+  "capability_count": 60,
   "shape_count": 83,
   "event_count": 6,
   "commands": [
@@ -114,6 +114,7 @@
         "ANA-06",
         "ANA-11",
         "ANA-12",
+        "BLD-02",
         "PKG-08"
       ]
     },
@@ -910,6 +911,12 @@
       "id": "BLD-01",
       "commands": [
         "build"
+      ]
+    },
+    {
+      "id": "BLD-02",
+      "commands": [
+        "analyze"
       ]
     },
     {

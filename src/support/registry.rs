@@ -169,7 +169,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         path: "analyze",
         about: "只读分析产物，按输入类型自动分派",
-        capabilities: &["ANA-01", "ANA-06", "ANA-11", "ANA-12", "PKG-08"],
+        capabilities: &["ANA-01", "ANA-06", "ANA-11", "ANA-12", "PKG-08", "BLD-02"],
         data: Some("analyze.data"),
         support: Support::Supported,
         examples: &[Example {
@@ -1181,6 +1181,14 @@ pub static CAPABILITIES: &[Capability] = &[
         id: "EMU-03/04",
         title: "模拟器镜像、许可、创建、启动、停止、删除与状态",
         ..UNTESTED_CAP
+    },
+    Capability {
+        id: "BLD-02",
+        title: "多输入 ABC 合并的 record/class/method/字符串冲突检测（离线切片）；合并与合并后校验未做",
+        support: Support::Untested,
+        blocked_reason: Some(
+            "冲突检测切片已实现；多输入 ABC 合并、合并后校验与确定性未做，能力仍为 Untested",
+        ),
     },
     Capability {
         id: "BLD-01",
