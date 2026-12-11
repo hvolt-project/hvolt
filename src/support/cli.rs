@@ -347,7 +347,7 @@ pub enum Command {
         #[arg(short = 'd', long = "device", value_name = "DEVICE")]
         device_flag: Option<String>,
     },
-    /// Package-side quality gate: duplicate files, oversized files, per-suffix totals
+    /// Package-side quality gate: duplicates/sizes, or C/C++ formatting with --fmt
     Check {
         /// package to inspect (default: the newest signed one in output/ or build/)
         #[arg(value_name = "PATH")]
@@ -355,6 +355,15 @@ pub enum Command {
         /// also flag files over this size (bytes, or 50K / 2M / 1G, case-insensitive)
         #[arg(long, value_parser = parse_size)]
         size_limit: Option<u64>,
+        /// check C/C++ formatting with the SDK's clang-format (read-only dry run)
+        #[arg(long)]
+        fmt: bool,
+        /// file or directory to format-check (default: [native].sources)
+        #[arg(long, value_name = "FILE|DIR", requires = "fmt")]
+        path: Option<std::path::PathBuf>,
+        /// answer with the result envelope (with --fmt)
+        #[arg(long, requires = "fmt")]
+        json: bool,
     },
     /// Run the test suites declared under [test]: assertions, UI input and monkey
     Test {

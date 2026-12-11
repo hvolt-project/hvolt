@@ -300,6 +300,18 @@ pub const CODES: &[CodeSpec] = &[
         exit: Exit::Failed,
         retryable: false,
     },
+    CodeSpec {
+        prefix: "CHECK.FMT",
+        stage: Stage::Io,
+        exit: Exit::Internal,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "CHECK.FMT.TOOL_MISSING",
+        stage: Stage::Io,
+        exit: Exit::Internal,
+        retryable: false,
+    },
     // Offline artifact analysis: an unrecognised input or a foreign schema is the caller's
     // problem (usage), while a declared payload that cannot be read or parsed is a data failure.
     CodeSpec {

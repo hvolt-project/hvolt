@@ -198,7 +198,10 @@ fn legacy(command: Command) {
         Command::Check {
             package,
             size_limit,
-        } => project::check(package, size_limit),
+            fmt,
+            path,
+            json,
+        } => project::check(package, size_limit, fmt, path, json),
         Command::Lsp { stdio, sdk } => project::lsp(stdio, sdk),
         Command::Clean => project::clean(),
         Command::Sdk { action } => sdk::sdk(action),

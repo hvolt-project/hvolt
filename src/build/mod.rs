@@ -23,5 +23,6 @@ pub(crate) mod imports;
 pub(crate) mod layout;
 pub(crate) mod lex;
 pub(crate) mod lower;
+pub(crate) mod native_fmt;
 pub(crate) mod stage;
 pub(crate) mod steps;

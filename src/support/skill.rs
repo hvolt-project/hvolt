@@ -416,6 +416,7 @@ mod payload_tests {
                 ),
                 "device.app.list" => crate::cli::device::app_list_data(&sample_app_list()),
                 "test" => crate::cli::test::sample_data(),
+                "check" => crate::cli::project::sample_fmt_data(),
                 "analyze" => crate::cli::analyze::sample_data(),
                 other => panic!("{other}: a supported command without a payload builder"),
             };

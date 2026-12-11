@@ -671,7 +671,10 @@ fn map_lib(entry: &str, module_dir: &Path) -> Result<String, String> {
     Ok(format!("-l{entry}"))
 }
 
-fn collect_sources(module_dir: &Path, entries: &[String]) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn collect_sources(
+    module_dir: &Path,
+    entries: &[String],
+) -> Result<Vec<PathBuf>, String> {
     let mut sources = Vec::new();
     for entry in entries {
         if entry.contains('*') || entry.contains('?') {

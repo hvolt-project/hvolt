@@ -1,8 +1,8 @@
 {
   "schema": "hvolt.registry-contract/v1",
   "command_count": 97,
-  "capability_count": 60,
-  "shape_count": 83,
+  "capability_count": 61,
+  "shape_count": 85,
   "event_count": 6,
   "commands": [
     {
@@ -134,13 +134,14 @@
     },
     {
       "path": "check",
-      "support": "untested",
-      "data": null,
+      "support": "supported",
+      "data": "check.fmt.data",
       "events": [],
       "capabilities": [
         "BLD-06",
         "BLD-09",
-        "BLD-12"
+        "BLD-12",
+        "NAT-03"
       ]
     },
     {
@@ -1181,6 +1182,12 @@
       ]
     },
     {
+      "id": "NAT-03",
+      "commands": [
+        "check"
+      ]
+    },
+    {
       "id": "NAT-04",
       "commands": [
         "sdk.native"
@@ -1306,6 +1313,8 @@
     "analyze.task",
     "analyze.trace",
     "capability.state.entry",
+    "check.fmt.data",
+    "check.fmt.diagnostic",
     "command.schema.entry",
     "command.state.entry",
     "device.app.ability",

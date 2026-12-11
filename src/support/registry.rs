@@ -129,8 +129,14 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "check",
-        about: "校验项目、产物或 SDK，给出通过/失败结论",
-        capabilities: &["BLD-06", "BLD-09", "BLD-12"],
+        about: "校验项目、产物或 SDK，给出通过/失败结论（--fmt 为只读 C/C++ 格式检查）",
+        capabilities: &["BLD-06", "BLD-09", "BLD-12", "NAT-03"],
+        data: Some("check.fmt.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["check", "--fmt", "--json"],
+            why: "SDK clang-format --dry-run --Werror 的只读格式诊断，结果给 data.diagnostics[]",
+        }],
         ..UNTESTED
     },
     // Tested on hardware 2026-12-09: M3-TEST-UI-READONLY.md (read-only suites) and
@@ -1310,6 +1316,14 @@ pub static CAPABILITIES: &[Capability] = &[
         id: "ANA-12",
         title: "trace/perf/diag 离线报告",
         ..UNTESTED_CAP
+    },
+    Capability {
+        id: "NAT-03",
+        title: "C/C++ 格式检查（SDK clang-format --dry-run --Werror）；静态分析与 clangd 未做",
+        support: Support::Untested,
+        blocked_reason: Some(
+            "只读格式检查切片已实现；clangd 语义、clang-tidy/静态分析与 LSP 通道未做，能力仍为 Untested",
+        ),
     },
     Capability {
         id: "PKG-01",

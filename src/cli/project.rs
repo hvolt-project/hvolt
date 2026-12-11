@@ -1,6 +1,8 @@
 // Project: init, import, doctor, clean, check, reports, parse checks, language server.
 use std::path::PathBuf;
 
+use crate::support::result::{Code, Envelope, Error};
+
 pub(crate) fn init(name: String) {
     // validate the GENERATED bundle segment against the official
     // schema semantics, not the raw name charset — and keep nested
@@ -160,7 +162,21 @@ fn json_string(text: &str) -> String {
     out
 }
 
-pub(crate) fn check(package: Option<PathBuf>, size_limit: Option<u64>) {
+pub(crate) fn check(
+    package: Option<PathBuf>,
+    size_limit: Option<u64>,
+    fmt: bool,
+    path: Option<PathBuf>,
+    json: bool,
+) {
+    if fmt {
+        if package.is_some() {
+            eprintln!("✗ check --fmt takes --path, not a package positional");
+            crate::support::cli_exit(2);
+        }
+        run_fmt(path, json);
+        return;
+    }
     // Source-level names first: the package gate only sees files, and a package can be perfectly
     // well formed while a file inside it calls a name that was never imported.
     if crate::build::stage::semantic_check::enabled() {
@@ -190,6 +206,82 @@ pub(crate) fn check(package: Option<PathBuf>, size_limit: Option<u64>) {
     ) {
         eprintln!("✗ {}", e);
         crate::support::cli_exit(1);
+    }
+}
+
+/// The skill payload sample for `check --fmt`: one diagnostic, the same shape a real run emits.
+#[cfg(test)]
+pub(crate) fn sample_fmt_data() -> serde_json::Value {
+    serde_json::json!({
+        "tool": "sdk/native/llvm/bin/clang-format",
+        "tool_version": "OHOS (dev) clang-format version 15.0.4",
+        "files": 1,
+        "sources": ["src/native/entry.cpp"],
+        "diagnostics": [{
+            "code": "CHECK.FMT",
+            "file": "src/native/entry.cpp",
+            "line": 12,
+            "column": 8,
+            "message": "code should be clang-formatted [-Wclang-format-violations]",
+        }],
+        "exit_code": 1,
+    })
+}
+
+fn run_fmt(path: Option<PathBuf>, json: bool) {
+    let started = std::time::Instant::now();
+    match crate::build::native_fmt::run(path.as_deref()) {
+        Ok(report) => {
+            if json {
+                let failed = report.exit_code != 0 || !report.diagnostics.is_empty();
+                let mut envelope = Envelope::new("check")
+                    .with_duration_ms(started.elapsed().as_millis() as u64)
+                    .with_data(report.data());
+                if failed {
+                    envelope = envelope.fail(Error::new(
+                        Code::new("CHECK.FMT").unwrap_or_else(|_| Code::internal()),
+                        format!(
+                            "clang-format reported {} diagnostic(s) (exit {})",
+                            report.diagnostics.len(),
+                            report.exit_code
+                        ),
+                    ));
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&envelope).expect("envelope serialises")
+                );
+            } else {
+                println!(
+                    "clang-format: {} ({}), {} file(s), exit {}",
+                    report.tool, report.tool_version, report.files, report.exit_code
+                );
+                for diagnostic in &report.diagnostics {
+                    println!(
+                        "{}:{}:{}: CHECK.FMT: {}",
+                        diagnostic.file, diagnostic.line, diagnostic.column, diagnostic.message
+                    );
+                }
+            }
+            if report.exit_code != 0 || !report.diagnostics.is_empty() {
+                crate::support::cli_exit(1);
+            }
+        }
+        Err(error) => {
+            if json {
+                let envelope = Envelope::new("check")
+                    .with_duration_ms(started.elapsed().as_millis() as u64)
+                    .fail(error);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&envelope).expect("envelope serialises")
+                );
+            } else {
+                let code = error.diagnostic().code().as_str();
+                eprintln!("✗ {}: {}", code, error.diagnostic().message());
+            }
+            crate::support::cli_exit(1);
+        }
     }
 }
 

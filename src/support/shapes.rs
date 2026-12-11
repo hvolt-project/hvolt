@@ -82,6 +82,34 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "check.fmt.diagnostic",
+        doc: "clang-format 的一条诊断：文件、行列、消息与错误码",
+        fields: &[
+            field("code", Ty::Str, Presence::Required, "诊断码（CHECK.FMT）"),
+            field("file", Ty::Str, Presence::Required, "源文件"),
+            field("line", Ty::UInt, Presence::Required, "行号"),
+            field("column", Ty::UInt, Presence::Required, "列号"),
+            field("message", Ty::Str, Presence::Required, "clang-format 消息"),
+        ],
+    },
+    Shape {
+        id: "check.fmt.data",
+        doc: "`check --fmt` 的只读结果：工具、版本、文件、诊断与 clang-format 退出码",
+        fields: &[
+            field("tool", Ty::Str, Presence::Required, "clang-format 路径"),
+            field("tool_version", Ty::Str, Presence::Required, "clang-format 版本"),
+            field("files", Ty::UInt, Presence::Required, "检查文件数"),
+            field("sources", Ty::StrList, Presence::Required, "检查的源文件"),
+            field(
+                "diagnostics",
+                Ty::RefList("check.fmt.diagnostic"),
+                Presence::Required,
+                "格式诊断",
+            ),
+            field("exit_code", Ty::Int, Presence::Required, "clang-format 退出码"),
+        ],
+    },
+    Shape {
         id: "analyze.input",
         doc: "被分析文件的身份：路径、字节数、摘要与识别出的格式",
         fields: &[
