@@ -396,6 +396,7 @@ mod payload_tests {
                 "device.ui" => crate::cli::device::ui_data(&sample_ui_dump()),
                 "device.trace" => crate::cli::device::trace_data(&sample_trace_record()),
                 "device.perf" => crate::cli::device::perf_data(&sample_perf()),
+                "device.perf.sp" => crate::cli::device::perf_sp_data(&sample_perf_sp()),
                 "device.capture" => crate::cli::device::capture_data(&sample_capture()),
                 "device.list" => crate::cli::device::list_data(&sample_device_list()),
                 "device.trace.list" => crate::cli::device::trace_list_data(&sample_trace_catalog()),
@@ -574,6 +575,56 @@ mod payload_tests {
                 version: Some("1.0.1".to_string()),
             },
         ]
+    }
+
+    /// One two-sample SP_daemon collection (CPU only).
+    fn sample_perf_sp() -> crate::device::perf_sp::SpSeries {
+        use crate::device::perf_sp::{SpCore, SpSample, SpSeries};
+        SpSeries {
+            path: std::path::PathBuf::from("hvolt-perf-sp-20261211T090000Z.json"),
+            bytes: 1_024,
+            sha256: DIGEST.to_string(),
+            manifest_path: std::path::PathBuf::from(
+                "hvolt-perf-sp-20261211T090000Z.json.manifest.json",
+            ),
+            manifest_sha256: DIGEST.to_string(),
+            tool_version: "Version: 1.1.0".to_string(),
+            argv: vec!["SP_daemon", "-N", "2", "-c"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            samples: vec![
+                SpSample {
+                    index: 0,
+                    ts_ms: Some(1_796_949_541_603),
+                    total_pct: Some("42.86".to_string()),
+                    cores: vec![
+                        SpCore {
+                            id: 0,
+                            freq_hz: Some(558_000),
+                            pct: Some("0.00".to_string()),
+                        },
+                        SpCore {
+                            id: 1,
+                            freq_hz: Some(1_210_000),
+                            pct: Some("50.00".to_string()),
+                        },
+                    ],
+                },
+                SpSample {
+                    index: 1,
+                    ts_ms: Some(1_796_949_542_604),
+                    total_pct: Some("40.30".to_string()),
+                    cores: vec![SpCore {
+                        id: 0,
+                        freq_hz: Some(558_000),
+                        pct: Some("10.00".to_string()),
+                    }],
+                },
+            ],
+            raw_keys: vec!["TotalcpuUsage".to_string(), "cpu0Usage".to_string()],
+            boundaries: Vec::new(),
+        }
     }
 
     /// One successful `aa start` run.

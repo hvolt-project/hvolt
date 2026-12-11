@@ -12,6 +12,7 @@ pub(crate) mod hdc_proto;
 pub(crate) mod info;
 pub(crate) mod log;
 pub(crate) mod perf;
+pub(crate) mod perf_sp;
 pub(crate) mod process;
 pub(crate) mod registry;
 pub(crate) mod shell;
@@ -40,6 +41,8 @@ mod info_sections_tests;
 mod infoproc_tests;
 #[cfg(test)]
 mod logfault_tests;
+#[cfg(test)]
+mod perf_sp_tests;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(test)]

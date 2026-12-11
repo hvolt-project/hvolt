@@ -1,8 +1,8 @@
 {
   "schema": "hvolt.registry-contract/v1",
-  "command_count": 94,
+  "command_count": 95,
   "capability_count": 58,
-  "shape_count": 70,
+  "shape_count": 73,
   "event_count": 6,
   "commands": [
     {
@@ -493,6 +493,15 @@
       "events": [],
       "capabilities": [
         "DEV-15"
+      ]
+    },
+    {
+      "path": "device.perf.sp",
+      "support": "supported",
+      "data": "device.perf.sp.data",
+      "events": [],
+      "capabilities": [
+        "DEV-30"
       ]
     },
     {
@@ -1112,6 +1121,7 @@
     {
       "id": "DEV-30",
       "commands": [
+        "device.perf.sp",
         "test"
       ]
     },
@@ -1284,6 +1294,9 @@
     "device.perf.core",
     "device.perf.data",
     "device.perf.sample",
+    "device.perf.sp.core",
+    "device.perf.sp.data",
+    "device.perf.sp.sample",
     "device.process.data",
     "device.process.entry",
     "device.shell.data",

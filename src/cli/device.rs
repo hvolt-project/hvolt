@@ -938,6 +938,48 @@ fn capture_error(error: crate::device::capture::CaptureError) -> Error {
 /// `hvolt device perf sample`: one bounded read-only time series + manifest.
 pub(crate) fn perf(action: crate::support::cli::PerfAction) -> Result<(), Error> {
     match action {
+        crate::support::cli::PerfAction::Sp {
+            samples,
+            metrics,
+            out,
+            json,
+            device,
+        } => {
+            let started = std::time::Instant::now();
+            let request =
+                crate::device::perf_sp::SpRequest::new(samples, &metrics).map_err(|error| {
+                    fail_with(perf_sp_error(error), "device.perf.sp", &started, json)
+                })?;
+            let idle = crate::device::perf_sp::SP_IDLE;
+            let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+            let _ = addr;
+            let path = out.unwrap_or_else(default_perf_sp_path);
+            let series = crate::device::perf_sp::collect(&mut conn, &request, &path, idle)
+                .map_err(|error| {
+                    fail_with(perf_sp_error(error), "device.perf.sp", &started, json)
+                })?;
+            let envelope = Envelope::new("device.perf.sp")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(perf_sp_data(&series));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!(
+                    "✓ {} ({} samples, {} bytes, sha256 {})",
+                    series.path.display(),
+                    series.samples.len(),
+                    series.bytes,
+                    &series.sha256[..16.min(series.sha256.len())]
+                );
+                println!(
+                    "  tool: {} ({})",
+                    series.tool_version,
+                    series.argv.join(" ")
+                );
+                println!("  csv cleaned: {}", crate::device::perf_sp::SP_CSV);
+            }
+            Ok(())
+        }
         crate::support::cli::PerfAction::Sample {
             duration,
             interval,
@@ -1038,6 +1080,73 @@ pub(crate) fn perf_data(series: &crate::device::perf::PerfSeries) -> serde_json:
         "permission_boundaries": series.permission_boundaries,
         "truncated": false,
     })
+}
+
+fn default_perf_sp_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(format!(
+        "hvolt-perf-sp-{}.json",
+        crate::device::diag::utc_string(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or(0)
+        )
+        .replace([':', '-'], "")
+    ))
+}
+
+pub(crate) fn perf_sp_data(series: &crate::device::perf_sp::SpSeries) -> serde_json::Value {
+    let samples: Vec<serde_json::Value> = series
+        .samples
+        .iter()
+        .map(|sample| {
+            let cores: Vec<serde_json::Value> = sample
+                .cores
+                .iter()
+                .map(|core| {
+                    serde_json::json!({
+                        "id": core.id,
+                        "freq_hz": core.freq_hz,
+                        "pct": core.pct,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "index": sample.index,
+                "ts_ms": sample.ts_ms,
+                "cpu_total_pct": sample.total_pct,
+                "cpu_cores": cores,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "tool_version": series.tool_version,
+        "argv": series.argv,
+        "samples": samples,
+        "count": series.samples.len(),
+        "raw_keys": series.raw_keys,
+        "boundaries": series.boundaries,
+        "truncated": false,
+        "path": series.path.display().to_string(),
+        "bytes": series.bytes,
+        "sha256": series.sha256,
+        "manifest_path": series.manifest_path.display().to_string(),
+        "manifest_sha256": series.manifest_sha256,
+        "cleanup_verified": true,
+    })
+}
+
+fn perf_sp_error(error: crate::device::perf_sp::SpError) -> Error {
+    use crate::device::perf_sp::SpError;
+    let code_name = match &error {
+        SpError::Permission(_) => "DEVICE.PERMISSION",
+        SpError::Transport(_) => "DEVICE.TRANSPORT",
+        SpError::Remote(_) => "DEVICE.REMOTE",
+        SpError::Usage(_) => "CLI.USAGE",
+        SpError::Protocol(_) => "DEVICE.PROTOCOL",
+        SpError::Io(_) => "IO",
+    };
+    Error::new(code(code_name), error.to_string())
 }
 
 fn perf_error(error: crate::device::perf::PerfError) -> Error {

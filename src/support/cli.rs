@@ -1091,6 +1091,24 @@ pub enum AppAction {
 /// `device perf`: bounded read-only performance sampling.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum PerfAction {
+    /// one minimal SmartPerf collection (SP_daemon -N <n> -c; CPU only)
+    Sp {
+        /// collection times, 1..=600 (no default: pass it explicitly)
+        #[arg(short = 'N', long)]
+        samples: u64,
+        /// comma separated metrics; this slice supports cpu only
+        #[arg(long, default_value = "cpu")]
+        metrics: String,
+        /// output JSON path (default: hvolt-perf-sp-<ts>.json)
+        #[arg(short, long)]
+        out: Option<std::path::PathBuf>,
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long = "device")]
+        device: Option<String>,
+    },
     Sample {
         /// sampling window in seconds (default 5, max 120)
         #[arg(short = 't', long)]

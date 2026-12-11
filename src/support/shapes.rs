@@ -634,6 +634,49 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.perf.sp.core",
+        doc: "SmartPerf 一个核心的样本",
+        fields: &[
+            field("id", Ty::UInt, Presence::Required, "核号"),
+            field("freq_hz", Ty::UInt, Presence::Nullable, "频率（Hz）"),
+            field("pct", Ty::Str, Presence::Nullable, "占用（两位小数字符串）"),
+        ],
+    },
+    Shape {
+        id: "device.perf.sp.sample",
+        doc: "SmartPerf 一个样本块",
+        fields: &[
+            field("index", Ty::UInt, Presence::Required, "样本序号"),
+            field("ts_ms", Ty::UInt, Presence::Nullable, "设备时间戳（无则为 null）"),
+            field("cpu_total_pct", Ty::Str, Presence::Nullable, "总 CPU（两位小数字符串）"),
+            field(
+                "cpu_cores",
+                Ty::RefList("device.perf.sp.core"),
+                Presence::Required,
+                "每核",
+            ),
+        ],
+    },
+    Shape {
+        id: "device.perf.sp.data",
+        doc: "`device.perf.sp` 的结果载荷：SP_daemon 最小采集与清理核验",
+        fields: &[
+            field("tool_version", Ty::Str, Presence::Required, "SP_daemon --version 原文"),
+            field("argv", Ty::StrList, Presence::Required, "设备 argv"),
+            field("samples", Ty::RefList("device.perf.sp.sample"), Presence::Required, "样本"),
+            field("count", Ty::UInt, Presence::Required, "样本数"),
+            field("raw_keys", Ty::StrList, Presence::Required, "原样保留的键"),
+            field("boundaries", Ty::StrList, Presence::Required, "边界/缺失说明"),
+            field("truncated", Ty::Bool, Presence::Required, "是否截断"),
+            field("path", Ty::Str, Presence::Required, "序列 JSON 路径"),
+            field("bytes", Ty::UInt, Presence::Required, "字节数"),
+            field("sha256", Ty::Str, Presence::Required, "摘要"),
+            field("manifest_path", Ty::Str, Presence::Required, "manifest 路径"),
+            field("manifest_sha256", Ty::Str, Presence::Required, "manifest 摘要"),
+            field("cleanup_verified", Ty::Bool, Presence::Required, "设备 data.csv 已删除并核验"),
+        ],
+    },
+    Shape {
         id: "device.perf.core",
         doc: "一个核心在一个采样间隔内的占用",
         fields: &[

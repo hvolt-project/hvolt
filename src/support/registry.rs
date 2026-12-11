@@ -592,6 +592,19 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     // Tested on hardware 2026-12-09: M3-PERF-SAMPLE.md.
     CommandSpec {
+        path: "device.perf.sp",
+        about: "SmartPerf 最小只读切片（SP_daemon -N <n> -c，CPU；设备 data.csv 采后删除）",
+        capabilities: &["DEV-30"],
+        target_scope: TargetScope::Device,
+        data: Some("device.perf.sp.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "perf", "sp", "--samples", "2", "--metrics", "cpu", "--json"],
+            why: "运行前拒绝已存在的 data.csv；只跑 SP_daemon -N 2 -c；采后无条件 rm -f data.csv 并核验不存在；输出 hvolt.perf.sp/v1",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
         path: "device.perf",
         about: "采样事件采集与统计（父路径，不可执行）",
         capabilities: &["DEV-15"],
