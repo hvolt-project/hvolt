@@ -803,6 +803,36 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "device.media.ls.entry",
+        doc: "mediatool ls -l 的一行",
+        fields: &[
+            field("name", Ty::Str, Presence::Required, "名字（可含空格）"),
+            field("is_dir", Ty::Bool, Presence::Required, "是否目录"),
+            field("size", Ty::UInt, Presence::Required, "字节数"),
+            field("mtime", Ty::Str, Presence::Required, "yyyy-mm-dd hh:mm"),
+            field("mode", Ty::Str, Presence::Required, "ls -l 权限串"),
+        ],
+    },
+    Shape {
+        id: "device.media.ls.data",
+        doc: "`device.media.ls` 的结果载荷：只读媒体目录列举",
+        fields: &[
+            field("schema", Ty::Str, Presence::Required, "hvolt.media.ls/v1"),
+            field("path", Ty::Str, Presence::Required, "列举的媒体路径"),
+            field("argv", Ty::StrList, Presence::Required, "设备 argv"),
+            field(
+                "entries",
+                Ty::RefList("device.media.ls.entry"),
+                Presence::Required,
+                "条目",
+            ),
+            field("count", Ty::UInt, Presence::Required, "条目数"),
+            field("raw_count", Ty::UInt, Presence::Required, "原始行数"),
+            field("truncated", Ty::Bool, Presence::Required, "是否截断"),
+            field("raw_text", Ty::Str, Presence::Required, "ls -l 原文"),
+        ],
+    },
+    Shape {
         id: "device.perf.core",
         doc: "一个核心在一个采样间隔内的占用",
         fields: &[

@@ -592,6 +592,19 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     // Tested on hardware 2026-12-09: M3-PERF-SAMPLE.md.
     CommandSpec {
+        path: "device.media.ls",
+        about: "只读列举系统媒体目录（mediatool ls -l，Photo 子树；不 recv/delete/query）",
+        capabilities: &["DEV-26"],
+        target_scope: TargetScope::Device,
+        data: Some("device.media.ls.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "media", "ls", "--path", "/storage/media/local/files/Photo", "--json"],
+            why: "只跑 mediatool ls -l <path>；路径限定 Photo 子树；输出 hvolt.media.ls/v1；零写盘、零 root",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
         path: "device.perf.hlist",
         about: "枚举设备 hiperf 事件类型（只读，无文件；不采集）",
         capabilities: &["DEV-15"],

@@ -806,6 +806,11 @@ pub enum DevAction {
         #[command(subcommand)]
         action: PerfAction,
     },
+    /// Read-only listing of the system media directory (mediatool ls -l)
+    Media {
+        #[command(subcommand)]
+        action: MediaAction,
+    },
     /// One reproducible read-only diagnostic archive (manifest, info, process, log, params, faults)
     Diag {
         /// Output path (default: hvolt-diag-<serial>-<utc>.tar)
@@ -1089,6 +1094,23 @@ pub enum AppAction {
 }
 
 /// `device perf`: bounded read-only performance sampling.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum MediaAction {
+    /// List one media directory (Photo subtree only; no recv/delete/query)
+    Ls {
+        /// media path (default /storage/media/local/files/Photo)
+        #[arg(long)]
+        path: Option<String>,
+        /// answer with the result envelope instead of the summary lines
+        #[arg(long)]
+        json: bool,
+        /// target device (default: configured target)
+        #[arg(short = 'd', long = "device")]
+        device: Option<String>,
+    },
+}
+
+/// : bounded read-only performance sampling.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum PerfAction {
     /// list the device's hiperf event types (read-only, no files)

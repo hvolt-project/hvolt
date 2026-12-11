@@ -77,6 +77,7 @@ pub(crate) fn device_dispatch(action: DevAction) -> Result<(), Error> {
             crate::device::registry::connect(&addr);
             Ok(())
         }
+        crate::support::cli::DevAction::Media { action } => media(action),
         crate::support::cli::DevAction::Diag {
             out,
             max_log_bytes,
@@ -1163,6 +1164,59 @@ pub(crate) fn perf_sp_data(series: &crate::device::perf_sp::SpSeries) -> serde_j
         "manifest_sha256": series.manifest_sha256,
         "cleanup_verified": true,
     })
+}
+
+pub(crate) fn media(action: crate::support::cli::MediaAction) -> Result<(), Error> {
+    match action {
+        crate::support::cli::MediaAction::Ls { path, json, device } => {
+            let started = std::time::Instant::now();
+            let idle = crate::device::media_ls::MEDIA_IDLE;
+            let path =
+                path.unwrap_or_else(|| crate::device::media_ls::MEDIA_DEFAULT_PATH.to_string());
+            let guarded = crate::device::media_ls::check_path(&path).map_err(|error| {
+                fail_with(media_error(error), "device.media.ls", &started, json)
+            })?;
+            let (addr, mut conn) = open_session(device.as_deref(), idle)?;
+            let _ = addr;
+            let listing =
+                crate::device::media_ls::collect(&mut conn, &guarded, idle).map_err(|error| {
+                    fail_with(media_error(error), "device.media.ls", &started, json)
+                })?;
+            let envelope = Envelope::new("device.media.ls")
+                .with_duration_ms(elapsed_ms(&started))
+                .with_data(crate::device::media_ls::data(&listing));
+            if json {
+                print_envelope(&envelope);
+            } else {
+                println!("✓ {} ({} entries)", listing.path, listing.entries.len());
+                for entry in listing.entries.iter().take(20) {
+                    println!(
+                        "  {} {} {} {}",
+                        if entry.is_dir { "d" } else { "-" },
+                        entry.size,
+                        entry.mtime,
+                        entry.name
+                    );
+                }
+                if listing.entries.len() > 20 {
+                    println!("  … {} more", listing.entries.len() - 20);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn media_error(error: crate::device::media_ls::MediaError) -> Error {
+    use crate::device::media_ls::MediaError;
+    let code_name = match &error {
+        MediaError::Permission(_) => "DEVICE.PERMISSION",
+        MediaError::Transport(_) => "DEVICE.TRANSPORT",
+        MediaError::Remote(_) => "DEVICE.REMOTE",
+        MediaError::Usage(_) => "CLI.USAGE",
+        MediaError::Protocol(_) => "DEVICE.PROTOCOL",
+    };
+    Error::new(code(code_name), error.to_string())
 }
 
 fn hlist_error(error: crate::device::perf_hlist::HlistError) -> Error {

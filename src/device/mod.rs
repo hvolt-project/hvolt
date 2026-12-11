@@ -11,6 +11,7 @@ pub(crate) mod file_dir;
 pub(crate) mod hdc_proto;
 pub(crate) mod info;
 pub(crate) mod log;
+pub(crate) mod media_ls;
 pub(crate) mod perf;
 pub(crate) mod perf_hlist;
 pub(crate) mod perf_sp;
@@ -42,6 +43,8 @@ mod info_sections_tests;
 mod infoproc_tests;
 #[cfg(test)]
 mod logfault_tests;
+#[cfg(test)]
+mod media_ls_tests;
 #[cfg(test)]
 mod perf_hlist_tests;
 #[cfg(test)]

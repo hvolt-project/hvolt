@@ -396,6 +396,7 @@ mod payload_tests {
                 "device.ui" => crate::cli::device::ui_data(&sample_ui_dump()),
                 "device.trace" => crate::cli::device::trace_data(&sample_trace_record()),
                 "device.perf" => crate::cli::device::perf_data(&sample_perf()),
+                "device.media.ls" => crate::device::media_ls::data(&sample_media_ls()),
                 "device.perf.hlist" => crate::device::perf_hlist::data(&sample_hlist()),
                 "device.perf.sp" => crate::cli::device::perf_sp_data(&sample_perf_sp()),
                 "device.capture" => crate::cli::device::capture_data(&sample_capture()),
@@ -576,6 +577,39 @@ mod payload_tests {
                 version: Some("1.0.1".to_string()),
             },
         ]
+    }
+
+    /// One media directory listing: one bucket dir plus one file.
+    fn sample_media_ls() -> crate::device::media_ls::MediaListing {
+        use crate::device::media_ls::{MediaEntry, MediaListing};
+        MediaListing {
+            path: "/storage/media/local/files/Photo".to_string(),
+            argv: vec![
+                "mediatool".to_string(),
+                "ls".to_string(),
+                "-l".to_string(),
+                "/storage/media/local/files/Photo".to_string(),
+            ],
+            entries: vec![
+                MediaEntry {
+                    name: "11".to_string(),
+                    mode: "drwxrwx--x".to_string(),
+                    is_dir: true,
+                    size: 3440,
+                    mtime: "2026-12-05 12:12".to_string(),
+                },
+                MediaEntry {
+                    name: "IMG_1791172001_235.jpg".to_string(),
+                    mode: "-rw-rw----".to_string(),
+                    is_dir: false,
+                    size: 1_257_183,
+                    mtime: "2026-10-05 11:45".to_string(),
+                },
+            ],
+            raw_count: 2,
+            truncated: false,
+            raw_text: String::new(),
+        }
     }
 
     /// One `hiperf list` capture: two categories plus one unsupported notice.

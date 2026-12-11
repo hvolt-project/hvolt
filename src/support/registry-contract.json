@@ -1,8 +1,8 @@
 {
   "schema": "hvolt.registry-contract/v1",
-  "command_count": 96,
+  "command_count": 97,
   "capability_count": 59,
-  "shape_count": 79,
+  "shape_count": 81,
   "event_count": 6,
   "commands": [
     {
@@ -455,6 +455,15 @@
       "path": "device.media",
       "support": "blocked",
       "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-26"
+      ]
+    },
+    {
+      "path": "device.media.ls",
+      "support": "supported",
+      "data": "device.media.ls.data",
       "events": [],
       "capabilities": [
         "DEV-26"
@@ -1106,7 +1115,8 @@
     {
       "id": "DEV-26",
       "commands": [
-        "device.media"
+        "device.media",
+        "device.media.ls"
       ]
     },
     {
@@ -1312,6 +1322,8 @@
     "device.log.data",
     "device.log.event",
     "device.log.line",
+    "device.media.ls.data",
+    "device.media.ls.entry",
     "device.perf.core",
     "device.perf.data",
     "device.perf.hlist.category",
