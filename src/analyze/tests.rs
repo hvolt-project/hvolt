@@ -308,6 +308,173 @@ fn a_non_panda_abc_is_an_explicit_abc_error() {
     assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.ABC");
 }
 
+fn put_u16(buffer: &mut [u8], at: usize, value: u16, little: bool) {
+    let bytes = if little {
+        value.to_le_bytes()
+    } else {
+        value.to_be_bytes()
+    };
+    buffer[at..at + 2].copy_from_slice(&bytes);
+}
+
+fn put_u32(buffer: &mut [u8], at: usize, value: u32, little: bool) {
+    let bytes = if little {
+        value.to_le_bytes()
+    } else {
+        value.to_be_bytes()
+    };
+    buffer[at..at + 4].copy_from_slice(&bytes);
+}
+
+fn put_u64(buffer: &mut [u8], at: usize, value: u64, little: bool) {
+    let bytes = if little {
+        value.to_le_bytes()
+    } else {
+        value.to_be_bytes()
+    };
+    buffer[at..at + 8].copy_from_slice(&bytes);
+}
+
+fn elf_header_only(class: u8, encoding: u8, machine: u16) -> Vec<u8> {
+    let little = encoding == 1;
+    let header_size = if class == 2 { 64 } else { 52 };
+    let mut buffer = vec![0u8; header_size];
+    buffer[0..4].copy_from_slice(b"\x7fELF");
+    buffer[4] = class;
+    buffer[5] = encoding;
+    buffer[6] = 1;
+    put_u16(&mut buffer, 16, 2, little); // ET_EXEC
+    put_u16(&mut buffer, 18, machine, little);
+    put_u32(&mut buffer, 20, 1, little);
+    if class == 2 {
+        put_u16(&mut buffer, 52, 64, little);
+        put_u16(&mut buffer, 58, 64, little);
+    } else {
+        put_u16(&mut buffer, 40, 52, little);
+        put_u16(&mut buffer, 46, 40, little);
+    }
+    buffer
+}
+
+fn elf64_fixture() -> Vec<u8> {
+    let little = true;
+    let shstr = b"\0.shstrtab\0.symtab\0.strtab\0.note.gnu.build-id\0";
+    let strtab = b"\0foo\0";
+    let mut symtab = vec![0u8; 48];
+    put_u32(&mut symtab, 24, 1, little); // st_name -> "foo"
+    symtab[28] = 0x12; // st_info
+    let mut note = Vec::new();
+    note.extend_from_slice(&4u32.to_le_bytes()); // namesz
+    note.extend_from_slice(&4u32.to_le_bytes()); // descsz
+    note.extend_from_slice(&3u32.to_le_bytes()); // NT_GNU_BUILD_ID
+    note.extend_from_slice(b"GNU\0");
+    note.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd]);
+    assert_eq!(note.len(), 20);
+
+    let shoff = 64usize;
+    let shentsize = 64usize;
+    let shnum = 5usize;
+    let shstr_off = shoff + shentsize * shnum;
+    let strtab_off = shstr_off + shstr.len();
+    let symtab_off = strtab_off + strtab.len();
+    let note_off = symtab_off + symtab.len();
+    let mut buffer = vec![0u8; note_off + note.len()];
+    buffer[0..4].copy_from_slice(b"\x7fELF");
+    buffer[4] = 2;
+    buffer[5] = 1;
+    buffer[6] = 1;
+    put_u16(&mut buffer, 16, 3, little); // ET_DYN
+    put_u16(&mut buffer, 18, 183, little); // AArch64
+    put_u32(&mut buffer, 20, 1, little);
+    put_u64(&mut buffer, 40, shoff as u64, little);
+    put_u16(&mut buffer, 52, 64, little);
+    put_u16(&mut buffer, 58, 64, little);
+    put_u16(&mut buffer, 60, shnum as u16, little);
+    put_u16(&mut buffer, 62, 1, little); // .shstrtab
+
+    let section = |buffer: &mut [u8],
+                   index: usize,
+                   name: u32,
+                   kind: u32,
+                   offset: usize,
+                   size: usize,
+                   link: u32,
+                   entry_size: u64| {
+        let at = shoff + index * shentsize;
+        put_u32(buffer, at, name, little);
+        put_u32(buffer, at + 4, kind, little);
+        put_u64(buffer, at + 24, offset as u64, little);
+        put_u64(buffer, at + 32, size as u64, little);
+        put_u32(buffer, at + 40, link, little);
+        put_u64(buffer, at + 56, entry_size, little);
+    };
+    section(&mut buffer, 1, 1, 3, shstr_off, shstr.len(), 0, 0);
+    section(&mut buffer, 2, 11, 2, symtab_off, symtab.len(), 3, 24);
+    section(&mut buffer, 3, 19, 3, strtab_off, strtab.len(), 0, 0);
+    section(&mut buffer, 4, 27, 7, note_off, note.len(), 0, 0);
+
+    buffer[shstr_off..shstr_off + shstr.len()].copy_from_slice(shstr);
+    buffer[strtab_off..strtab_off + strtab.len()].copy_from_slice(strtab);
+    buffer[symtab_off..symtab_off + symtab.len()].copy_from_slice(&symtab);
+    buffer[note_off..note_off + note.len()].copy_from_slice(&note);
+    buffer
+}
+
+#[test]
+fn an_elf64_is_summarised_from_header_sections_symbols_and_build_id() {
+    let scratch = Scratch::new("elf64");
+    let path = scratch.file("libfoo.so", &elf64_fixture());
+    let data = analyze(&path).expect("elf64").data;
+    assert_eq!(data["kind"], "elf");
+    assert_eq!(data["input"]["format"], "elf");
+    let elf = &data["elf"];
+    assert_eq!(elf["class"], "ELF64");
+    assert_eq!(elf["endian"], "little");
+    assert_eq!(elf["machine"], "AArch64");
+    assert_eq!(elf["machine_id"], 183);
+    assert_eq!(elf["type"], "DYN");
+    assert_eq!(elf["type_id"], 3);
+    assert_eq!(elf["section_count"], 5);
+    assert_eq!(elf["symbol_tables"], 1);
+    assert_eq!(elf["symbol_count"], 2);
+    assert_eq!(elf["symbols"], json!(["foo"]));
+    assert_eq!(elf["build_id"], "aabbccdd");
+    shape_check(&data);
+}
+
+#[test]
+fn elf32_and_big_endian_headers_are_detected() {
+    let scratch = Scratch::new("elf-variants");
+    let le32 = scratch.file("lib32.so", &elf_header_only(1, 1, 40));
+    let be64 = scratch.file("libbe.so", &elf_header_only(2, 2, 62));
+    let le = analyze(&le32).expect("elf32").data;
+    assert_eq!(le["elf"]["class"], "ELF32");
+    assert_eq!(le["elf"]["endian"], "little");
+    assert_eq!(le["elf"]["machine"], "ARM");
+    let be = analyze(&be64).expect("elf64be").data;
+    assert_eq!(be["elf"]["class"], "ELF64");
+    assert_eq!(be["elf"]["endian"], "big");
+    assert_eq!(be["elf"]["machine"], "x86_64");
+    shape_check(&le);
+    shape_check(&be);
+}
+
+#[test]
+fn a_non_elf_so_is_an_explicit_elf_error() {
+    let scratch = Scratch::new("elf-bad");
+    let path = scratch.file("broken.so", b"not an elf");
+    let error = analyze(&path).expect_err("broken so");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.ELF");
+}
+
+#[test]
+fn a_truncated_elf_is_an_explicit_elf_error() {
+    let scratch = Scratch::new("elf-short");
+    let path = scratch.file("short.so", b"\x7fELF");
+    let error = analyze(&path).expect_err("short elf");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.ELF");
+}
+
 fn shape_check(data: &serde_json::Value) {
     let shape = crate::support::shapes::shape("analyze.data").expect("analyze.data shape");
     let schema = crate::support::registry_schema::render(shape);

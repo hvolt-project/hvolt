@@ -142,6 +142,42 @@ fn summary(report: &kit::Report) {
                 }
             }
         }
+        "elf" => {
+            let elf = &data["elf"];
+            println!(
+                "elf: {} {} {} ({}) {} ({}), {} sections, {} symbols in {} tables",
+                text(elf, "class"),
+                text(elf, "endian"),
+                text(elf, "machine"),
+                number_text(elf, "machine_id"),
+                text(elf, "type"),
+                number_text(elf, "type_id"),
+                number_text(elf, "section_count"),
+                number_text(elf, "symbol_count"),
+                number_text(elf, "symbol_tables")
+            );
+            if let Some(build_id) = elf["build_id"].as_str() {
+                println!("build-id: {build_id}");
+            }
+            if let Some(sections) = elf["sections"].as_array() {
+                let listed: Vec<String> = sections
+                    .iter()
+                    .take(8)
+                    .map(|section| {
+                        format!("{}={}", text(section, "name"), number_text(section, "size"))
+                    })
+                    .collect();
+                if !listed.is_empty() {
+                    println!("sections: {}", listed.join(", "));
+                }
+            }
+            if let Some(symbols) = elf["symbols"].as_array() {
+                let listed: Vec<&str> = symbols.iter().filter_map(Value::as_str).take(8).collect();
+                if !listed.is_empty() {
+                    println!("symbols: {}", listed.join(", "));
+                }
+            }
+        }
         "abc" => {
             let abc = &data["abc"];
             println!(

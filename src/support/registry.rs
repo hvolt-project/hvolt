@@ -1292,8 +1292,11 @@ pub static CAPABILITIES: &[Capability] = &[
     },
     Capability {
         id: "ANA-11",
-        title: "ELF/DWARF 符号化与崩溃还原",
-        ..UNTESTED_CAP
+        title: "ELF 只读摘要：header、section、symbol 计数/名字与 build-id；DWARF/崩溃还原未做",
+        support: Support::Untested,
+        blocked_reason: Some(
+            "只读 ELF 摘要已实现；DWARF 行号/变量/内联解析、地址符号化与崩溃还原不在本批，能力仍为 Untested",
+        ),
     },
     Capability {
         id: "ANA-12",

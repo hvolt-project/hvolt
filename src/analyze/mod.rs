@@ -6,7 +6,8 @@
 //! - a `hvolt.perf/v1` series (JSON or CSV) or its manifest;
 //! - a device diagnostics tar (its embedded `manifest.json` plus a member summary);
 //! - a HAP/HSP/APP zip package (its central directory plus `module.json` / `pack.info`);
-//! - a PANDA `.abc` container (its record table plus header counts).
+//! - a PANDA `.abc` container (its record table plus header counts);
+//! - an ELF file (header, section names/sizes, symbol table count and names, build-id).
 //!
 //! The module answers with data and warnings only. It has no pass/fail verdict, opens no device
 //! connection, and writes nothing: every fact below is derived from the bytes handed to it.
@@ -21,6 +22,7 @@ use crate::support::result::Error;
 
 mod abc;
 mod diag;
+mod elf;
 mod package;
 mod perf;
 mod trace;
@@ -40,6 +42,7 @@ pub(crate) enum Kind {
     Diag,
     Package,
     Abc,
+    Elf,
 }
 
 impl Kind {
@@ -50,6 +53,7 @@ impl Kind {
             Kind::Diag => "diag",
             Kind::Package => "package",
             Kind::Abc => "abc",
+            Kind::Elf => "elf",
         }
     }
 }
@@ -105,6 +109,10 @@ pub(crate) fn abc_error(message: impl Into<String>) -> Error {
     Error::new(code("ANALYZE.ABC"), message.into())
 }
 
+pub(crate) fn elf_error(message: impl Into<String>) -> Error {
+    Error::new(code("ANALYZE.ELF"), message.into())
+}
+
 /// Recognise and summarise one artifact. Never touches a device or writes a file.
 pub(crate) fn analyze(path: &Path) -> Result<Report, Error> {
     let meta = std::fs::metadata(path)
@@ -149,6 +157,10 @@ pub(crate) fn analyze(path: &Path) -> Result<Report, Error> {
         return abc::analyze(path);
     }
 
+    if is_elf(path)? {
+        return elf::analyze(path);
+    }
+
     if is_zip(path)? {
         return package::analyze(path);
     }
@@ -189,6 +201,13 @@ pub(crate) fn analyze(path: &Path) -> Result<Report, Error> {
     if has_abc_extension(path) {
         return Err(abc_error(format!(
             "`{}` is named like an ABC file but does not open with PANDA magic",
+            path.display()
+        )));
+    }
+
+    if has_elf_extension(path) {
+        return Err(elf_error(format!(
+            "`{}` is named like an ELF file but does not open with ELF magic",
             path.display()
         )));
     }
@@ -282,6 +301,23 @@ fn has_abc_extension(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn is_elf(path: &Path) -> Result<bool, Error> {
+    let mut head = [0u8; 4];
+    let read = std::fs::File::open(path)
+        .and_then(|mut file| file.read(&mut head))
+        .map_err(|error| input_error(format!("cannot read `{}`: {error}", path.display())))?;
+    Ok(read == 4 && head == *b"\x7fELF")
+}
+
+fn has_elf_extension(path: &Path) -> bool {
+    path.extension()
+        .map(|extension| {
+            let extension = extension.to_string_lossy().to_ascii_lowercase();
+            extension == "so" || extension == "elf"
+        })
+        .unwrap_or(false)
+}
+
 fn is_zip(path: &Path) -> Result<bool, Error> {
     let mut head = [0u8; 4];
     let read = std::fs::File::open(path)
@@ -359,6 +395,7 @@ pub(crate) fn payload(
         "diag": diag,
         "package": null,
         "abc": null,
+        "elf": null,
         "warnings": warnings,
     })
 }

@@ -2,7 +2,7 @@
   "schema": "hvolt.registry-contract/v1",
   "command_count": 97,
   "capability_count": 59,
-  "shape_count": 81,
+  "shape_count": 83,
   "event_count": 6,
   "commands": [
     {
@@ -1287,6 +1287,8 @@
     "analyze.cpu",
     "analyze.data",
     "analyze.diag",
+    "analyze.elf",
+    "analyze.elf.section",
     "analyze.input",
     "analyze.package",
     "analyze.package.module",
