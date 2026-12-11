@@ -8,6 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::json;
 
 use super::{analyze, sha256_hex};
+use crate::aim::backend::abc::writer::{
+    write_program, SkeletonClass, SkeletonField, SkeletonMethod, SkeletonProgram,
+};
 
 const TRACE_LINES: &str = "\
           <idle>-0     [000] d..2  1234.500000: sched_switch: prev_comm=<idle> prev_pid=0
@@ -260,6 +263,49 @@ fn a_zip_without_package_manifests_is_an_explicit_package_error() {
     let path = package_fixture(&scratch, "notes.zip", &[("notes.txt", b"text")]);
     let error = analyze(&path).expect_err("not a package");
     assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.PACKAGE");
+}
+
+fn tiny_abc() -> Vec<u8> {
+    let mut class = SkeletonClass::new("La/b/C;");
+    class.push_field(SkeletonField::new("v", 0x07, 0));
+    class.push_method(SkeletonMethod::new("run", 1));
+    let mut program = SkeletonProgram::new();
+    program.push_class(class);
+    write_program(&program).expect("write abc")
+}
+
+#[test]
+fn an_abc_is_summarised_from_its_header_and_records() {
+    let scratch = Scratch::new("abc-summary");
+    let path = scratch.file("modules.abc", &tiny_abc());
+    let data = analyze(&path).expect("abc").data;
+    assert_eq!(data["kind"], "abc");
+    assert_eq!(data["input"]["format"], "abc");
+    let abc = &data["abc"];
+    assert_eq!(abc["version"], "13.0.1.0");
+    assert_eq!(abc["records"], 1);
+    assert_eq!(abc["classes"], 1);
+    assert_eq!(abc["methods"], 1);
+    assert_eq!(abc["strings"], 2);
+    assert!(abc["bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(abc["parseable"], true);
+    shape_check(&data);
+}
+
+#[test]
+fn a_truncated_panda_abc_is_an_explicit_abc_error() {
+    let scratch = Scratch::new("abc-short");
+    let path = scratch.file("short.abc", b"PANDA\0\0\0");
+    let error = analyze(&path).expect_err("short abc");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.ABC");
+}
+
+#[test]
+fn a_non_panda_abc_is_an_explicit_abc_error() {
+    let scratch = Scratch::new("abc-bad");
+    let path = scratch.file("broken.abc", b"not bytecode");
+    let error = analyze(&path).expect_err("broken abc");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.ABC");
 }
 
 fn shape_check(data: &serde_json::Value) {

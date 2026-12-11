@@ -5,7 +5,8 @@
 //! - a `hvolt.trace/v1` manifest next to its `.ftrace`, or the `.ftrace` next to its manifest;
 //! - a `hvolt.perf/v1` series (JSON or CSV) or its manifest;
 //! - a device diagnostics tar (its embedded `manifest.json` plus a member summary);
-//! - a HAP/HSP/APP zip package (its central directory plus `module.json` / `pack.info`).
+//! - a HAP/HSP/APP zip package (its central directory plus `module.json` / `pack.info`);
+//! - a PANDA `.abc` container (its record table plus header counts).
 //!
 //! The module answers with data and warnings only. It has no pass/fail verdict, opens no device
 //! connection, and writes nothing: every fact below is derived from the bytes handed to it.
@@ -18,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::support::result::Error;
 
+mod abc;
 mod diag;
 mod package;
 mod perf;
@@ -37,6 +39,7 @@ pub(crate) enum Kind {
     Perf,
     Diag,
     Package,
+    Abc,
 }
 
 impl Kind {
@@ -46,6 +49,7 @@ impl Kind {
             Kind::Perf => "perf",
             Kind::Diag => "diag",
             Kind::Package => "package",
+            Kind::Abc => "abc",
         }
     }
 }
@@ -97,6 +101,10 @@ pub(crate) fn package_error(message: impl Into<String>) -> Error {
     Error::new(code("ANALYZE.PACKAGE"), message.into())
 }
 
+pub(crate) fn abc_error(message: impl Into<String>) -> Error {
+    Error::new(code("ANALYZE.ABC"), message.into())
+}
+
 /// Recognise and summarise one artifact. Never touches a device or writes a file.
 pub(crate) fn analyze(path: &Path) -> Result<Report, Error> {
     let meta = std::fs::metadata(path)
@@ -137,6 +145,10 @@ pub(crate) fn analyze(path: &Path) -> Result<Report, Error> {
         return diag::analyze(path, input).map(Report::new);
     }
 
+    if is_abc(path)? {
+        return abc::analyze(path);
+    }
+
     if is_zip(path)? {
         return package::analyze(path);
     }
@@ -170,6 +182,13 @@ pub(crate) fn analyze(path: &Path) -> Result<Report, Error> {
     if has_package_extension(path) {
         return Err(package_error(format!(
             "`{}` is named like a package but is not a zip archive",
+            path.display()
+        )));
+    }
+
+    if has_abc_extension(path) {
+        return Err(abc_error(format!(
+            "`{}` is named like an ABC file but does not open with PANDA magic",
             path.display()
         )));
     }
@@ -249,6 +268,20 @@ fn looks_csv(path: &Path) -> Result<bool, Error> {
     Ok(head.trim_start().starts_with("t_ms,"))
 }
 
+fn is_abc(path: &Path) -> Result<bool, Error> {
+    let mut head = [0u8; 8];
+    let read = std::fs::File::open(path)
+        .and_then(|mut file| file.read(&mut head))
+        .map_err(|error| input_error(format!("cannot read `{}`: {error}", path.display())))?;
+    Ok(read == 8 && head == *b"PANDA\0\0\0")
+}
+
+fn has_abc_extension(path: &Path) -> bool {
+    path.extension()
+        .map(|extension| extension.to_string_lossy().eq_ignore_ascii_case("abc"))
+        .unwrap_or(false)
+}
+
 fn is_zip(path: &Path) -> Result<bool, Error> {
     let mut head = [0u8; 4];
     let read = std::fs::File::open(path)
@@ -325,6 +358,7 @@ pub(crate) fn payload(
         "perf": perf,
         "diag": diag,
         "package": null,
+        "abc": null,
         "warnings": warnings,
     })
 }

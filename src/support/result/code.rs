@@ -339,6 +339,12 @@ pub const CODES: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        prefix: "ANALYZE.ABC",
+        stage: Stage::Io,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    CodeSpec {
         prefix: "TEST",
         stage: Stage::Remote,
         exit: Exit::Failed,

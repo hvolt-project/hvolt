@@ -1248,8 +1248,11 @@ pub static CAPABILITIES: &[Capability] = &[
     },
     Capability {
         id: "ANA-01",
-        title: "ABC 反汇编与结构查询",
-        ..UNTESTED_CAP
+        title: "ABC 只读摘要：版本、record/class/method/字符串计数；完整反汇编与结构查询未做",
+        support: Support::Untested,
+        blocked_reason: Some(
+            "只读摘要切片已实现；完整反汇编、结构树与指令查询不在本批，能力仍为 Untested",
+        ),
     },
     Capability {
         id: "ANA-06",

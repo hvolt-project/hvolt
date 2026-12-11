@@ -142,6 +142,19 @@ fn summary(report: &kit::Report) {
                 }
             }
         }
+        "abc" => {
+            let abc = &data["abc"];
+            println!(
+                "abc: version {} records {} classes {} methods {} strings {} bytes {} parseable {}",
+                text(abc, "version"),
+                number_text(abc, "records"),
+                number_text(abc, "classes"),
+                number_text(abc, "methods"),
+                number_text(abc, "strings"),
+                number_text(abc, "bytes"),
+                abc["parseable"].as_bool().unwrap_or(false)
+            );
+        }
         "package" => {
             let package = &data["package"];
             println!(

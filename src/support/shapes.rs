@@ -92,7 +92,7 @@ pub static SHAPES: &[Shape] = &[
                 "format",
                 Ty::Str,
                 Presence::Required,
-                "识别出的格式（trace-ftrace/trace-manifest/perf-json/perf-csv/perf-manifest/diag-tar/hap-zip/hsp-zip/app-zip）",
+                "识别出的格式（trace-ftrace/trace-manifest/perf-json/perf-csv/perf-manifest/diag-tar/hap-zip/hsp-zip/app-zip/abc）",
             ),
         ],
     },
@@ -315,10 +315,28 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "analyze.abc",
+        doc: "PANDA .abc 只读摘要：版本、record/class/method/字符串计数与可解析性",
+        fields: &[
+            field("version", Ty::Str, Presence::Required, "4 字节 PANDA 版本"),
+            field("records", Ty::UInt, Presence::Required, "record 数"),
+            field("classes", Ty::UInt, Presence::Required, "class 数"),
+            field("methods", Ty::UInt, Presence::Required, "method 数"),
+            field("strings", Ty::UInt, Presence::Required, "字段/方法名字符串数"),
+            field("bytes", Ty::UInt, Presence::Required, "文件字节数"),
+            field(
+                "parseable",
+                Ty::Bool,
+                Presence::Required,
+                "class 表与名字字符串是否可解析",
+            ),
+        ],
+    },
+    Shape {
         id: "analyze.data",
         doc: "`analyze` 的结果载荷：识别出的一类产物摘要与告警（没有 pass/fail）",
         fields: &[
-            field("kind", Ty::Str, Presence::Required, "识别出的类型（trace/perf/diag/package）"),
+            field("kind", Ty::Str, Presence::Required, "识别出的类型（trace/perf/diag/package/abc）"),
             field("input", Ty::Ref("analyze.input"), Presence::Required, "输入身份"),
             field(
                 "trace",
@@ -343,6 +361,12 @@ pub static SHAPES: &[Shape] = &[
                 Ty::Ref("analyze.package"),
                 Presence::Nullable,
                 "HAP/HSP/APP 包体摘要",
+            ),
+            field(
+                "abc",
+                Ty::Ref("analyze.abc"),
+                Presence::Nullable,
+                "PANDA .abc 摘要",
             ),
             field("warnings", Ty::StrList, Presence::Required, "只读告警（不影响退出码）"),
         ],
