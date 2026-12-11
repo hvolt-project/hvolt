@@ -1,8 +1,8 @@
 {
   "schema": "hvolt.registry-contract/v1",
   "command_count": 95,
-  "capability_count": 58,
-  "shape_count": 73,
+  "capability_count": 59,
+  "shape_count": 76,
   "event_count": 6,
   "commands": [
     {
@@ -113,7 +113,8 @@
         "ANA-01",
         "ANA-06",
         "ANA-11",
-        "ANA-12"
+        "ANA-12",
+        "PKG-08"
       ]
     },
     {
@@ -1195,6 +1196,12 @@
       ]
     },
     {
+      "id": "PKG-08",
+      "commands": [
+        "analyze"
+      ]
+    },
+    {
       "id": "PKG-10",
       "commands": [
         "pack"
@@ -1260,6 +1267,9 @@
     "analyze.data",
     "analyze.diag",
     "analyze.input",
+    "analyze.package",
+    "analyze.package.module",
+    "analyze.package.pack",
     "analyze.perf",
     "analyze.range",
     "analyze.series",

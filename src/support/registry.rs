@@ -169,7 +169,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         path: "analyze",
         about: "只读分析产物，按输入类型自动分派",
-        capabilities: &["ANA-01", "ANA-06", "ANA-11", "ANA-12"],
+        capabilities: &["ANA-01", "ANA-06", "ANA-11", "ANA-12", "PKG-08"],
         data: Some("analyze.data"),
         support: Support::Supported,
         examples: &[Example {
@@ -1299,6 +1299,11 @@ pub static CAPABILITIES: &[Capability] = &[
     Capability {
         id: "PKG-07",
         title: "版本、包名、兼容级别与设备类型归一化，带差异清单",
+        ..UNTESTED_CAP
+    },
+    Capability {
+        id: "PKG-08",
+        title: "HAP/HSP/APP 包体只读内省：元数据、ABI、资源索引与内容清单",
         ..UNTESTED_CAP
     },
     Capability {

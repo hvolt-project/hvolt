@@ -4,7 +4,8 @@
 //!
 //! - a `hvolt.trace/v1` manifest next to its `.ftrace`, or the `.ftrace` next to its manifest;
 //! - a `hvolt.perf/v1` series (JSON or CSV) or its manifest;
-//! - a device diagnostics tar (its embedded `manifest.json` plus a member summary).
+//! - a device diagnostics tar (its embedded `manifest.json` plus a member summary);
+//! - a HAP/HSP/APP zip package (its central directory plus `module.json` / `pack.info`).
 //!
 //! The module answers with data and warnings only. It has no pass/fail verdict, opens no device
 //! connection, and writes nothing: every fact below is derived from the bytes handed to it.
@@ -18,6 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::support::result::Error;
 
 mod diag;
+mod package;
 mod perf;
 mod trace;
 
@@ -34,6 +36,7 @@ pub(crate) enum Kind {
     Trace,
     Perf,
     Diag,
+    Package,
 }
 
 impl Kind {
@@ -42,6 +45,7 @@ impl Kind {
             Kind::Trace => "trace",
             Kind::Perf => "perf",
             Kind::Diag => "diag",
+            Kind::Package => "package",
         }
     }
 }
@@ -89,6 +93,10 @@ fn schema_error(message: impl Into<String>) -> Error {
     Error::new(code("ANALYZE.SCHEMA"), message.into())
 }
 
+pub(crate) fn package_error(message: impl Into<String>) -> Error {
+    Error::new(code("ANALYZE.PACKAGE"), message.into())
+}
+
 /// Recognise and summarise one artifact. Never touches a device or writes a file.
 pub(crate) fn analyze(path: &Path) -> Result<Report, Error> {
     let meta = std::fs::metadata(path)
@@ -129,6 +137,10 @@ pub(crate) fn analyze(path: &Path) -> Result<Report, Error> {
         return diag::analyze(path, input).map(Report::new);
     }
 
+    if is_zip(path)? {
+        return package::analyze(path);
+    }
+
     if looks_json(path)? {
         let value = read_json(path)?;
         let schema = schema_of(&value)?;
@@ -155,9 +167,16 @@ pub(crate) fn analyze(path: &Path) -> Result<Report, Error> {
         return perf::analyze_csv(path, input).map(Report::new);
     }
 
+    if has_package_extension(path) {
+        return Err(package_error(format!(
+            "`{}` is named like a package but is not a zip archive",
+            path.display()
+        )));
+    }
+
     Err(input_error(format!(
         "`{}` is not a recognised artifact: expected a trace manifest/`.ftrace`, a perf JSON/CSV \
-         series or manifest, or a diagnostics tar",
+         series or manifest, a diagnostics tar, or a HAP/HSP/APP zip package",
         path.display()
     )))
 }
@@ -230,6 +249,28 @@ fn looks_csv(path: &Path) -> Result<bool, Error> {
     Ok(head.trim_start().starts_with("t_ms,"))
 }
 
+fn is_zip(path: &Path) -> Result<bool, Error> {
+    let mut head = [0u8; 4];
+    let read = std::fs::File::open(path)
+        .and_then(|mut file| file.read(&mut head))
+        .map_err(|error| input_error(format!("cannot read `{}`: {error}", path.display())))?;
+    Ok(read == 4
+        && (head.starts_with(b"PK\x03\x04")
+            || head.starts_with(b"PK\x05\x06")
+            || head.starts_with(b"PK\x07\x08")))
+}
+
+fn has_package_extension(path: &Path) -> bool {
+    path.extension()
+        .map(|extension| {
+            matches!(
+                extension.to_string_lossy().to_ascii_lowercase().as_str(),
+                "hap" | "hsp" | "app"
+            )
+        })
+        .unwrap_or(false)
+}
+
 fn is_tar(path: &Path) -> Result<bool, Error> {
     let mut head = [0u8; 512];
     let read = std::fs::File::open(path)
@@ -283,6 +324,7 @@ pub(crate) fn payload(
         "trace": trace,
         "perf": perf,
         "diag": diag,
+        "package": null,
         "warnings": warnings,
     })
 }

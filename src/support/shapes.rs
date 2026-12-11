@@ -92,7 +92,7 @@ pub static SHAPES: &[Shape] = &[
                 "format",
                 Ty::Str,
                 Presence::Required,
-                "识别出的格式（trace-ftrace/trace-manifest/perf-json/perf-csv/perf-manifest/diag-tar）",
+                "识别出的格式（trace-ftrace/trace-manifest/perf-json/perf-csv/perf-manifest/diag-tar/hap-zip/hsp-zip/app-zip）",
             ),
         ],
     },
@@ -247,10 +247,78 @@ pub static SHAPES: &[Shape] = &[
         ],
     },
     Shape {
+        id: "analyze.package.module",
+        doc: "包内 module.json 的元数据摘要",
+        fields: &[
+            field("bundle", Ty::Str, Presence::Nullable, "bundleName"),
+            field("version", Ty::Str, Presence::Nullable, "versionName"),
+            field("minAPIVersion", Ty::UInt, Presence::Nullable, "minAPIVersion"),
+            field(
+                "targetAPIVersion",
+                Ty::UInt,
+                Presence::Nullable,
+                "targetAPIVersion",
+            ),
+        ],
+    },
+    Shape {
+        id: "analyze.package.pack",
+        doc: "包内 pack.info 的 package/type 摘要",
+        fields: &[
+            field("package", Ty::Str, Presence::Nullable, "bundleName"),
+            field("type", Ty::Str, Presence::Nullable, "bundleType"),
+        ],
+    },
+    Shape {
+        id: "analyze.package",
+        doc: "HAP/HSP/APP 包体摘要：条目、元数据、ABI、资源索引与重复条目",
+        fields: &[
+            field("entries", Ty::UInt, Presence::Required, "zip 条目数"),
+            field("bytes", Ty::UInt, Presence::Required, "条目解压后字节合计"),
+            field(
+                "compressed_bytes",
+                Ty::UInt,
+                Presence::Required,
+                "条目压缩后字节合计",
+            ),
+            field(
+                "compression_ratio",
+                Ty::Str,
+                Presence::Required,
+                "解压/压缩比（两位小数字符串）",
+            ),
+            field(
+                "module",
+                Ty::Ref("analyze.package.module"),
+                Presence::Nullable,
+                "module.json 元数据（APP 包为 null）",
+            ),
+            field(
+                "pack",
+                Ty::Ref("analyze.package.pack"),
+                Presence::Nullable,
+                "pack.info 摘要",
+            ),
+            field("abis", Ty::StrList, Presence::Required, "libs/<abi>/ 中的 ABI 列表"),
+            field(
+                "resource_index",
+                Ty::Bool,
+                Presence::Required,
+                "resources.index 是否存在",
+            ),
+            field(
+                "duplicate_entries",
+                Ty::StrList,
+                Presence::Required,
+                "重复的 zip 条目名",
+            ),
+        ],
+    },
+    Shape {
         id: "analyze.data",
         doc: "`analyze` 的结果载荷：识别出的一类产物摘要与告警（没有 pass/fail）",
         fields: &[
-            field("kind", Ty::Str, Presence::Required, "识别出的类型（trace/perf/diag）"),
+            field("kind", Ty::Str, Presence::Required, "识别出的类型（trace/perf/diag/package）"),
             field("input", Ty::Ref("analyze.input"), Presence::Required, "输入身份"),
             field(
                 "trace",
@@ -269,6 +337,12 @@ pub static SHAPES: &[Shape] = &[
                 Ty::Ref("analyze.diag"),
                 Presence::Nullable,
                 "诊断归档摘要",
+            ),
+            field(
+                "package",
+                Ty::Ref("analyze.package"),
+                Presence::Nullable,
+                "HAP/HSP/APP 包体摘要",
             ),
             field("warnings", Ty::StrList, Presence::Required, "只读告警（不影响退出码）"),
         ],

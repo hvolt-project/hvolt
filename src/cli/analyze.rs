@@ -142,6 +142,57 @@ fn summary(report: &kit::Report) {
                 }
             }
         }
+        "package" => {
+            let package = &data["package"];
+            println!(
+                "package: {} entries, {} bytes, {} compressed (ratio {})",
+                package["entries"].as_u64().unwrap_or(0),
+                package["bytes"].as_u64().unwrap_or(0),
+                package["compressed_bytes"].as_u64().unwrap_or(0),
+                text(package, "compression_ratio")
+            );
+            if package["module"].is_object() {
+                println!(
+                    "module: bundle {} version {} minAPI {} targetAPI {}",
+                    text(&package["module"], "bundle"),
+                    text(&package["module"], "version"),
+                    number_text(&package["module"], "minAPIVersion"),
+                    number_text(&package["module"], "targetAPIVersion")
+                );
+            }
+            if package["pack"].is_object() {
+                println!(
+                    "pack: {} ({})",
+                    text(&package["pack"], "package"),
+                    text(&package["pack"], "type")
+                );
+            }
+            if let Some(abis) = package["abis"].as_array() {
+                let listed: Vec<&str> = abis.iter().filter_map(Value::as_str).collect();
+                println!(
+                    "abis: {}",
+                    if listed.is_empty() {
+                        "none".to_string()
+                    } else {
+                        listed.join(", ")
+                    }
+                );
+            }
+            println!(
+                "resources.index: {}",
+                if package["resource_index"].as_bool().unwrap_or(false) {
+                    "present"
+                } else {
+                    "absent"
+                }
+            );
+            if let Some(duplicates) = package["duplicate_entries"].as_array() {
+                let listed: Vec<&str> = duplicates.iter().filter_map(Value::as_str).collect();
+                if !listed.is_empty() {
+                    println!("duplicate entries: {}", listed.join(", "));
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -152,6 +203,14 @@ fn text(value: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string()
+}
+
+fn number_text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .map(|number| number.to_string())
+        .unwrap_or_default()
 }
 
 /// The skill payload sample: the same producer a real trace report uses, fed with synthetic

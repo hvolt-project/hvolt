@@ -1,6 +1,7 @@
 //! Synthetic artifacts only: every fixture below is bytes written by the test. No device output
 //! and no real trace is claimed by these tests.
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -122,6 +123,143 @@ fn diag_tar(scratch: &Scratch, with_manifest: bool) -> PathBuf {
     append("system.txt", b"hello device");
     builder.finish().expect("tar finish");
     path
+}
+
+fn package_fixture(scratch: &Scratch, name: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+    let path = scratch.path.join(name);
+    let file = std::fs::File::create(&path).expect("package file");
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (entry, body) in entries {
+        zip.start_file(*entry, options).expect("start entry");
+        zip.write_all(body).expect("write entry");
+    }
+    zip.finish().expect("finish package");
+    path
+}
+
+const HAP_MODULE: &[u8] = br#"{"app":{"bundleName":"com.example.demo","versionName":"1.0.0","minAPIVersion":50005017,"targetAPIVersion":60000020},"module":{"type":"entry"}}"#;
+const HSP_MODULE: &[u8] = br#"{"app":{"bundleName":"com.example.demo","versionName":"1.0.0","minAPIVersion":50005017,"targetAPIVersion":60000020},"module":{"type":"shared"}}"#;
+const PACK_INFO: &[u8] =
+    br#"{"summary":{"app":{"bundleName":"com.example.demo","bundleType":"app"}}}"#;
+
+#[test]
+fn a_hap_is_summarised_from_its_zip_structure() {
+    let scratch = Scratch::new("package-hap");
+    let path = package_fixture(
+        &scratch,
+        "entry.hap",
+        &[
+            ("module.json", HAP_MODULE),
+            ("pack.info", PACK_INFO),
+            ("resources.index", b"idx"),
+            ("libs/arm64-v8a/libentry.so", b"so"),
+            ("resources/base/media/startIcon.png", b"png"),
+        ],
+    );
+    let data = analyze(&path).expect("hap").data;
+    assert_eq!(data["kind"], "package");
+    assert_eq!(data["input"]["format"], "hap-zip");
+    let package = &data["package"];
+    assert_eq!(package["entries"], 5);
+    assert!(package["bytes"].as_u64().unwrap_or(0) > 0);
+    assert!(package["compressed_bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(package["module"]["bundle"], "com.example.demo");
+    assert_eq!(package["module"]["version"], "1.0.0");
+    assert_eq!(package["module"]["minAPIVersion"], 50005017);
+    assert_eq!(package["module"]["targetAPIVersion"], 60000020);
+    assert_eq!(package["pack"]["package"], "com.example.demo");
+    assert_eq!(package["pack"]["type"], "app");
+    assert_eq!(package["abis"], json!(["arm64-v8a"]));
+    assert_eq!(package["resource_index"], true);
+    assert_eq!(package["duplicate_entries"], json!([]));
+    shape_check(&data);
+}
+
+#[test]
+fn an_hsp_is_recognised_by_its_shared_module_type() {
+    let scratch = Scratch::new("package-hsp");
+    let path = package_fixture(
+        &scratch,
+        "shared.hsp",
+        &[
+            ("module.json", HSP_MODULE),
+            ("pack.info", PACK_INFO),
+            ("resources.index", b"idx"),
+        ],
+    );
+    let data = analyze(&path).expect("hsp").data;
+    assert_eq!(data["input"]["format"], "hsp-zip");
+    assert_eq!(data["package"]["module"]["bundle"], "com.example.demo");
+    shape_check(&data);
+}
+
+#[test]
+fn an_app_is_recognised_by_pack_info_and_embedded_packages() {
+    let scratch = Scratch::new("package-app");
+    let path = package_fixture(
+        &scratch,
+        "demo.app",
+        &[
+            ("pack.info", PACK_INFO),
+            ("entry.hap", b"hap"),
+            ("shared.hsp", b"hsp"),
+        ],
+    );
+    let data = analyze(&path).expect("app").data;
+    assert_eq!(data["kind"], "package");
+    assert_eq!(data["input"]["format"], "app-zip");
+    assert!(data["package"]["module"].is_null());
+    assert_eq!(data["package"]["pack"]["package"], "com.example.demo");
+    assert_eq!(data["package"]["pack"]["type"], "app");
+    assert_eq!(data["package"]["entries"], 3);
+    shape_check(&data);
+}
+
+#[test]
+fn duplicate_entries_are_reported() {
+    let scratch = Scratch::new("package-dup");
+    let path = package_fixture(
+        &scratch,
+        "entry.hap",
+        &[
+            ("module.json", HAP_MODULE),
+            ("pack.info", PACK_INFO),
+            ("resources.index", b"idx"),
+            ("dup-a.txt", b"one"),
+            ("dup-b.txt", b"two"),
+        ],
+    );
+    // `ZipWriter` refuses a second entry with the same name, so rename the second local and
+    // central-directory name in place; the reader must still report the duplicate.
+    let bytes = std::fs::read(&path).expect("read package");
+    let mut patched = bytes.clone();
+    for offset in 0..=patched.len().saturating_sub(b"dup-b.txt".len()) {
+        if &patched[offset..offset + b"dup-b.txt".len()] == b"dup-b.txt" {
+            patched[offset..offset + b"dup-a.txt".len()].copy_from_slice(b"dup-a.txt");
+        }
+    }
+    std::fs::write(&path, patched).expect("write patched package");
+    let data = analyze(&path).expect("dup").data;
+    assert_eq!(data["package"]["duplicate_entries"], json!(["dup-a.txt"]));
+    shape_check(&data);
+}
+
+#[test]
+fn a_non_zip_package_is_an_explicit_package_error() {
+    let scratch = Scratch::new("package-bad");
+    let path = scratch.file("broken.hap", b"not a zip");
+    let error = analyze(&path).expect_err("broken hap");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.PACKAGE");
+}
+
+#[test]
+fn a_zip_without_package_manifests_is_an_explicit_package_error() {
+    let scratch = Scratch::new("package-empty");
+    let path = package_fixture(&scratch, "notes.zip", &[("notes.txt", b"text")]);
+    let error = analyze(&path).expect_err("not a package");
+    assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.PACKAGE");
 }
 
 fn shape_check(data: &serde_json::Value) {
