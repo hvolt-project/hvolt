@@ -1,5 +1,5 @@
-// Device: wire-protocol exec, emulator, device registry, screenshot, UI dump, logs, files.
-use crate::support::cli::{DevAction, EmuAction, UiAction};
+// Device: wire-protocol exec, device registry, screenshot, UI dump, logs, files.
+use crate::support::cli::{DevAction, UiAction};
 use crate::support::result::{Envelope, Error};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,62 +10,6 @@ const SHELL_IDLE: Duration = Duration::from_secs(90);
 const FILE_PUSH_IDLE: Duration = Duration::from_secs(120);
 /// Connect budget for `device file pull` (the old top-level `file recv` used the same).
 const FILE_PULL_IDLE: Duration = Duration::from_secs(180);
-
-pub(crate) fn emulator(action: EmuAction) {
-    match action {
-        crate::support::cli::EmuAction::List { details } => {
-            emu(&crate::sdk::emulator::EmuCmd::List { details });
-        }
-        crate::support::cli::EmuAction::Start { name, no_window } => {
-            emu(&crate::sdk::emulator::EmuCmd::Start { name, no_window });
-        }
-        crate::support::cli::EmuAction::Stop { name } => {
-            emu(&crate::sdk::emulator::EmuCmd::Stop { name });
-        }
-        crate::support::cli::EmuAction::Create {
-            name,
-            r#type,
-            os_version,
-            memory,
-        } => {
-            emu(&crate::sdk::emulator::EmuCmd::Create {
-                name,
-                device_type: r#type,
-                os_version,
-                memory,
-            });
-        }
-        crate::support::cli::EmuAction::Delete { name, force } => {
-            emu(&crate::sdk::emulator::EmuCmd::Delete { name, force });
-        }
-        crate::support::cli::EmuAction::Images { action, downloaded } => {
-            if downloaded
-                && matches!(
-                    action,
-                    Some(crate::support::cli::ImagesAction::Download { .. })
-                )
-            {
-                eprintln!("note: --downloaded is a list-mode filter; ignored with `download`");
-            }
-            let cmd = match action {
-                Some(crate::support::cli::ImagesAction::Download { os_version, r#type }) => {
-                    crate::sdk::emulator::EmuCmd::ImageInstall {
-                        device_type: r#type,
-                        os_version,
-                        force: false,
-                    }
-                }
-                None => crate::sdk::emulator::EmuCmd::Images {
-                    downloaded_only: downloaded,
-                },
-            };
-            emu(&cmd);
-        }
-        crate::support::cli::EmuAction::License => {
-            emu(&crate::sdk::emulator::EmuCmd::AcceptLicense);
-        }
-    }
-}
 
 /// The device leaves answer with the contract's `Error`: the CLI boundary renders it and the
 /// embedder receives it inside the envelope, so the process status and the JSON can never
@@ -189,16 +133,6 @@ pub(crate) fn ui(action: UiAction) {
                 crate::support::cli_exit(1);
             }
         }
-    }
-}
-
-/// run an emulator action, propagating failure (the OFFICIAL CLI exits 0
-/// even when it prints "Device create fail." — swallowing that made every
-/// emulator failure look like success to scripts and CI)
-fn emu(cmd: &crate::sdk::emulator::EmuCmd) {
-    if let Err(e) = crate::sdk::emulator::run(cmd) {
-        eprintln!("✗ {e}");
-        crate::support::cli_exit(1);
     }
 }
 

@@ -256,6 +256,20 @@ pub const CODES: &[CodeSpec] = &[
         exit: Exit::Failed,
         retryable: false,
     },
+    // ELF code signing (`sign --elf`): absent or incomplete material is a configuration
+    // precondition, while a malformed or unsignable image is a signing failure.
+    CodeSpec {
+        prefix: "SIGN.MATERIAL",
+        stage: Stage::Sign,
+        exit: Exit::Precondition,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "SIGN.ELF",
+        stage: Stage::Sign,
+        exit: Exit::Failed,
+        retryable: false,
+    },
     // The test runner: a step this build refuses, a target-window mismatch, and the run's own
     // assertion failures. Longest-prefix matching keeps the two specific rows ahead of `TEST`.
     CodeSpec {

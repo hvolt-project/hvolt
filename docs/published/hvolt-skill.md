@@ -259,7 +259,6 @@ cargo test
 | `hvolt migrate [--from <dir>] [--out <dir>] [--dry-run]` | DevEco 工程 → hvolt 布局（只留 `hvolt.toml`）；同时列出表达不了的项 |
 | `hvolt build` | 编译（自建 ArkTS 链）、打包与签名（不依赖外部构建工具 / 包管理器 / JDK） |
 | `hvolt pack` | 不重编译，从 build/ 中间产物按 hvolt.toml 重组装声明的 HAP（与 build 同一 pack/sign 实现） |
-| `hvolt lsp --stdio` | 语言服务器（LSP over stdio），供编辑器/agent 集成 |
 | `hvolt skill list \| show <id>` | 列出/打印内嵌文档（hvolt-skill、clean-code、harmony-device-flow） |
 | `hvolt run` | 推送并启动当前包；配了 `[app.signing]` 时先 build + sign |
 | `hvolt clean` | 清理构建产物 |
@@ -313,7 +312,6 @@ cargo test
 | `hvolt screenshot -o x.jpeg [-d serial]` | 设备截图（设备侧输出 jpeg；`-o` 写 `.png` 也不会转码，落盘仍是 JPEG） |
 | `hvolt ui dump` | ArkUI 布局树 dump（uitest dumpLayout） |
 | `hvolt device list \| connect <host:port>` | 设备列表 / TCP 连接（tconn） |
-| `hvolt emulator list\|start\|stop\|create\|delete\|images\|license` | 模拟器与系统镜像（**二进制与镜像随 DevEco Studio 分发**，仅 Windows/macOS；Linux 无官方二进制） |
 
 ### AGC
 
@@ -329,7 +327,6 @@ cargo test
 ```rust
 pub struct SdkEnv {
     pub ohos_sdk: PathBuf,          // SDK 根目录
-    pub emulator: Option<PathBuf>,  // 模拟器
 }
 ```
 

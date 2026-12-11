@@ -382,17 +382,6 @@ pub(crate) fn parse_report(dir: Option<String>) {
     }
 }
 
-pub(crate) fn lsp(stdio: bool, sdk: Option<String>) {
-    if !stdio {
-        eprintln!("✗ hvolt lsp speaks LSP over stdio; pass --stdio");
-        crate::support::cli_exit(2);
-    }
-    if let Err(e) = crate::support::lsp::serve(sdk.as_deref()) {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(1);
-    }
-}
-
 /// Recursively copy a directory tree.
 #[allow(dead_code)] // used by the scaffold copy path only
 fn copy_dir_flat(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {

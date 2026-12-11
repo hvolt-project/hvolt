@@ -20,7 +20,7 @@ no external build tool, package manager, JDK, or device binary is invoked.
 - [Commands](#commands)
 - [Requirements](#requirements)
 - [Signing and AGC](#signing-and-agc)
-- [DevEco Studio (optional)](#deveco-studio-optional--except-two-commands)
+- [DevEco Studio (optional)](#deveco-studio-optional)
 - [Development](#development)
 - [Project status](#project-status)
 - [Contributing](#contributing)
@@ -35,25 +35,20 @@ no external build tool, package manager, JDK, or device binary is invoked.
 - **Package gate and introspection** — `hvolt check` (reads the archive itself), `hvolt hap info` (reads the package itself)
 - **Signing** — OpenHarmony localSign (public test chain) in this tree; AppGallery Connect remote signing through an optional backend that is not published here
 - **Devices** — native device protocol (USB + TCP), cross-machine install targets, hilog, screenshot, UI tree dump, file transfer both ways, uninstall
-- **Emulator** — list / start / stop / create / delete / images / license
-- **Editor support** — `hvolt lsp --stdio` serves ArkTS completion, hover, signature help,
-  definition, references, outline, rename, semantic highlighting, inlay hints and call hierarchy
-  out of the TypeScript build inside the installed SDK, rewrites ArkUI blocks so the service has
-  scope inside `build()`, and publishes diagnostics from type checking,
-  unsaved buffers included (see [lsp/DESIGN.md](lsp/DESIGN.md))
+- **Editor support sources** — the language server in [`lsp/`](lsp/DESIGN.md) implements ArkTS
+  completion, hover, signature help, definition, references, outline, rename, semantic
+  highlighting, inlay hints and call hierarchy out of the TypeScript build inside the installed
+  SDK, rewrites ArkUI blocks so the service has scope inside `build()`, and publishes diagnostics
+  from type checking, unsaved buffers included. This CLI does not ship the launcher.
 - **Few dependencies** — Rust to build; the SDK compilers (`es2abc`, `restool`) at runtime. No JDK, no external build tool, no package manager, no device binary
 
 ## Editors
 
-`hvolt lsp --stdio` is a language server; the VS Code client lives in its own repository,
+The language-server sources live in [`lsp/`](lsp/DESIGN.md); the `hvolt lsp` command and its
+Node.js launcher are no longer part of this CLI. The VS Code client lives in its own repository,
 [hvolt-project/hvolt-vscode](https://github.com/hvolt-project/hvolt-vscode).
 
-```bash
-hvolt lsp --stdio          # any LSP client can drive this
-hvolt lsp --stdio --log-file /tmp/lsp.log   # record the protocol traffic
-```
-
-What it provides: ArkTS syntax highlighting (TypeScript grammar + ArkTS rules), completion, hover,
+What the server provides: ArkTS syntax highlighting (TypeScript grammar + ArkTS rules), completion, hover,
 signature help, definition, references, outline, rename, semantic highlighting, inlay hints,
 call hierarchy, folding, workspace symbols and quick fixes from the SDK's own TypeScript build
 (ArkUI blocks are rewritten first, so `build()` has scope); diagnostics from
@@ -271,15 +266,6 @@ into the packed package.
 | `hvolt device connect <addr>` | Connect to a device over TCP |
 | `hvolt device remote <host> <serial>` | Register a device attached to another host (cross-machine install) |
 
-### Emulator
-
-| Command | Description |
-|---|---|
-| `hvolt emulator list [--details]` / `start <name>` / `stop <name>` / `delete <name>` | Manage instances |
-| `hvolt emulator create <name> --os-version <v> [--type <t>]` | Create an instance (needs a downloaded image) |
-| `hvolt emulator images [download <ver>]` | List system images, fetch one |
-| `hvolt emulator license` | Accept the HarmonyOS emulator software agreement |
-
 ### Diagnostics
 
 | Command | Description |
@@ -291,7 +277,6 @@ into the packed package.
 | Dependency | Version | Notes |
 |---|---|---|
 | Rust | 1.85+ | Build-time only (clap 4.6 MSRV) |
-| Node.js | 20+ | Only for `hvolt lsp` and the emulator wrapper |
 | HarmonyOS SDK | 26.x recommended | `hvolt sdk download <version>`; the remote list covers API 10–26, and anything below 26 is flagged as deprecated |
 
 ## Signing and AGC
@@ -323,18 +308,12 @@ a security boundary, and no one should rely on it as one.
 Whatever path you use, the terms of the Huawei developer services you authenticate against apply, and
 signing material you generate stays under `~/.hvolt/` and in your project directory.
 
-## DevEco Studio (optional — except two commands)
+## DevEco Studio (optional)
 
 hvolt downloads its own SDK, so **no DevEco Studio install is needed** for any command:
 `init`, `build`, `sign`, `push`, `run`, `check`, `hap`, `log`, `screenshot`, `ui`,
 `file`, `uninstall`, `device`, `sdk`, `config`, `doctor` or `agc`.
 From the SDK it only takes the official compilers (`es2abc`, `restool`).
-
-The one exception is the emulator:
-
-| Command | What it needs | After that |
-|---|---|---|
-| `hvolt emulator ...` | the emulator binary and system images, which ship only with DevEco Studio on Windows/macOS | install DevEco there, or use a physical device — Linux has no official emulator binary at all |
 
 ## Development
 

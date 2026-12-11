@@ -1,6 +1,5 @@
-// sdk: HarmonyOS SDK discovery/management and the emulator launcher.
+// sdk: HarmonyOS SDK discovery/management.
 
 pub(crate) mod check;
-pub(crate) mod emulator;
 pub(crate) mod manage;
 pub(crate) mod native_profile;

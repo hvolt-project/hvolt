@@ -3,7 +3,6 @@
 pub(crate) mod cli;
 pub(crate) mod config;
 pub(crate) mod http;
-pub(crate) mod lsp;
 pub(crate) mod platform;
 // Public where the siblings are crate-visible: the result contract is consumed by later batches
 // before any command emits it, and external reachability is what keeps the API free of

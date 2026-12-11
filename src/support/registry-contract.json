@@ -1,8 +1,8 @@
 {
   "schema": "hvolt.registry-contract/v1",
-  "command_count": 97,
+  "command_count": 89,
   "capability_count": 61,
-  "shape_count": 85,
+  "shape_count": 87,
   "event_count": 6,
   "commands": [
     {
@@ -116,6 +116,15 @@
         "ANA-12",
         "BLD-02",
         "PKG-08"
+      ]
+    },
+    {
+      "path": "analyze.elf-sign",
+      "support": "supported",
+      "data": "analyze.elf-sign.data",
+      "events": [],
+      "capabilities": [
+        "SIG-05"
       ]
     },
     {
@@ -634,96 +643,6 @@
       "capabilities": []
     },
     {
-      "path": "emulator.create",
-      "support": "untested",
-      "data": null,
-      "events": [],
-      "capabilities": [
-        "EMU-03/04"
-      ]
-    },
-    {
-      "path": "emulator.delete",
-      "support": "untested",
-      "data": null,
-      "events": [],
-      "capabilities": [
-        "EMU-03/04"
-      ]
-    },
-    {
-      "path": "emulator.image",
-      "support": "blocked",
-      "data": null,
-      "events": [],
-      "capabilities": [
-        "EMU-03/04"
-      ]
-    },
-    {
-      "path": "emulator.images",
-      "support": "untested",
-      "data": null,
-      "events": [],
-      "capabilities": [
-        "EMU-03/04"
-      ]
-    },
-    {
-      "path": "emulator.images.download",
-      "support": "untested",
-      "data": null,
-      "events": [],
-      "capabilities": [
-        "EMU-03/04"
-      ]
-    },
-    {
-      "path": "emulator.license",
-      "support": "untested",
-      "data": null,
-      "events": [],
-      "capabilities": [
-        "EMU-03/04"
-      ]
-    },
-    {
-      "path": "emulator.list",
-      "support": "untested",
-      "data": null,
-      "events": [],
-      "capabilities": [
-        "EMU-03/04"
-      ]
-    },
-    {
-      "path": "emulator.start",
-      "support": "untested",
-      "data": null,
-      "events": [],
-      "capabilities": [
-        "EMU-03/04"
-      ]
-    },
-    {
-      "path": "emulator.status",
-      "support": "blocked",
-      "data": null,
-      "events": [],
-      "capabilities": [
-        "EMU-03/04"
-      ]
-    },
-    {
-      "path": "emulator.stop",
-      "support": "untested",
-      "data": null,
-      "events": [],
-      "capabilities": [
-        "EMU-03/04"
-      ]
-    },
-    {
       "path": "init",
       "support": "untested",
       "data": null,
@@ -828,6 +747,15 @@
         "SIG-03",
         "SIG-04",
         "SIG-06"
+      ]
+    },
+    {
+      "path": "sign.elf",
+      "support": "supported",
+      "data": "sign.elf.data",
+      "events": [],
+      "capabilities": [
+        "SIG-05"
       ]
     },
     {
@@ -1155,21 +1083,6 @@
       ]
     },
     {
-      "id": "EMU-03/04",
-      "commands": [
-        "emulator.create",
-        "emulator.delete",
-        "emulator.image",
-        "emulator.images",
-        "emulator.images.download",
-        "emulator.license",
-        "emulator.list",
-        "emulator.start",
-        "emulator.status",
-        "emulator.stop"
-      ]
-    },
-    {
       "id": "NAT-01",
       "commands": [
         "sdk.native"
@@ -1266,6 +1179,13 @@
       ]
     },
     {
+      "id": "SIG-05",
+      "commands": [
+        "analyze.elf-sign",
+        "sign.elf"
+      ]
+    },
+    {
       "id": "SIG-06",
       "commands": [
         "sign"
@@ -1302,6 +1222,7 @@
     "analyze.data",
     "analyze.diag",
     "analyze.elf",
+    "analyze.elf-sign.data",
     "analyze.elf.section",
     "analyze.input",
     "analyze.package",
@@ -1363,6 +1284,7 @@
     "pack.data",
     "push.data",
     "push.package",
+    "sign.elf.data",
     "skill.capabilities.data",
     "skill.check.data",
     "skill.entry",

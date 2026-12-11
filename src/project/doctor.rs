@@ -4,7 +4,6 @@
 // Every ✗/⚠ carries the concrete fix command. Exit code: 1 if any ✗.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::sdk::manage as sdk;
 use crate::support::config::AppConfig;
@@ -214,29 +213,6 @@ fn check_sdk(rep: &Report) -> Option<PathBuf> {
         );
     } else {
         rep.line(true, false, "sdk", "components", &comps.join(", "), "");
-    }
-
-    // toolchains runnable on THIS platform (the cross-OS Mach-O/ELF trap)
-    let restool = oh.join("toolchains/restool");
-    if restool.exists() {
-        match Command::new(&restool).arg("--help").output() {
-            Ok(o) if o.status.success() => rep.line(
-                true,
-                false,
-                "sdk",
-                "toolchains",
-                "executables run on this platform",
-                "",
-            ),
-            _ => rep.line(
-                false,
-                false,
-                "sdk",
-                "toolchains",
-                "restool does NOT run here (wrong-platform build from an old import?)",
-                "hvolt sdk download <version>  (fetches the build for this OS)",
-            ),
-        }
     }
 
     // hms presence decides runtimeOS=HarmonyOS viability

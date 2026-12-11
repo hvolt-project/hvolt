@@ -10,7 +10,6 @@ pub struct SdkEnv {
     /// Root of the resolved HarmonyOS SDK. Everything hvolt compiles with
     /// (es2abc, restool, the ArkTS declaration files) lives under it.
     pub ohos_sdk: PathBuf,
-    pub emulator: Option<PathBuf>,
 }
 
 // ─── Global config ────────────────────────────────────────────────
@@ -294,10 +293,7 @@ pub fn set_sdk(path: &str, global: bool) {
 
 pub fn detect(sdk_path_override: &str) -> Result<SdkEnv, String> {
     let ohos_sdk = find_ohos_sdk(sdk_path_override)?;
-    Ok(SdkEnv {
-        ohos_sdk,
-        emulator: find_emulator(),
-    })
+    Ok(SdkEnv { ohos_sdk })
 }
 
 /// Root of the hvolt-managed SDK store (`~/.hvolt/sdk`), returned only when it
@@ -400,12 +396,6 @@ fn find_ohos_sdk(toml_override: &str) -> Result<PathBuf, String> {
         "HarmonyOS SDK not found. Run `hvolt sdk download <version>` or `hvolt sdk set <path>`"
             .into(),
     )
-}
-/// hvolt resolves no external toolchain from the SDK: build, sign and device access are
-/// its own implementation, and none of them needs Node.js. The emulator handle stays
-/// `None` until there is an emulator backend that is not a Node wrapper.
-fn find_emulator() -> Option<PathBuf> {
-    None
 }
 
 // ─── SDK version management ────────────────────────────────────────

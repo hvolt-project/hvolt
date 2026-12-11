@@ -1,9 +1,11 @@
-// ets_transpile: expand an ArkTS .ets source into the .ts the ark es2abc
-// consumes, without the reference's rollup+arkts-compose pipeline.
+// ets_transpile: expand an ArkTS .ets source into the staged `.ts` the in-tree
+// `program_emit` writer lowers into AIM, without the reference rollup+arkts-compose
+// pipeline.
 //
-// the reference's `CompileArkTS` first rewrites the source (recorded in its cache as
-// `<module>/src/main/ets/**/*.ts`), then es2abc compiles those. This module
-// reproduces the rewrite:
+// The reference `CompileArkTS` first rewrites the source (recorded in its cache as
+// `<module>/src/main/ets/**/*.ts`), then es2abc compiles those. The product build no longer
+// spawns es2abc (X3): `program_emit` lowers the rewritten text/AIM and `write_program`
+// writes the package `modules.abc`. This module reproduces the rewrite:
 //   - `@kit.*` imports split into per-symbol `@ohos:*` imports (module map from
 //     the SDK `kit_configs/*.json`), `type`-qualified when the symbol is only
 //     used in type positions;
@@ -58,11 +60,12 @@ pub enum Transpiled {
 }
 
 impl Transpiled {
-    /// The TypeScript `es2abc` consumes.
+    /// The TypeScript text a staged file carries when the transpile keeps it as text.
     ///
-    /// Production still compiles a `.ts`/`.js` text (`abc_compile::merge` hands es2abc one
-    /// file at a time), so the AIM currency is printed here, at the assembler boundary, and
-    /// nowhere else.
+    /// Production no longer hands a `.ts`/`.js` text to an external `es2abc`: `program_emit`
+    /// lowers every staged file into AIM and `write_program` writes each package `modules.abc`
+    /// in one pass. This printer is the only carrier for a `Transpiled::Aim` that is not
+    /// `direct`, and it prints here, at the assembler boundary, nowhere else.
     pub fn text(self) -> String {
         match self {
             Transpiled::Aim { nodes, source, .. } => {

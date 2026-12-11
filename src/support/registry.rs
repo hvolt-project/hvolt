@@ -172,6 +172,20 @@ pub static COMMANDS: &[CommandSpec] = &[
         capabilities: &["SIG-01", "SIG-02", "SIG-03", "SIG-04", "SIG-06"],
         ..UNTESTED
     },
+    // SIG-05 write half: `--elf` is a mode of the `sign` leaf, so the row is the payload
+    // producer the CLI reaches, not a second leaf.
+    CommandSpec {
+        path: "sign.elf",
+        about: "签名本地 ELF：in-process 写尾部签名块并写后自校验（不 spawn SDK）",
+        capabilities: &["SIG-05"],
+        data: Some("sign.elf.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["sign", "--elf", "libs/arm64-v8a/libentry.so", "--out", "libentry-signed.so", "--json"],
+            why: "读本地 ELF 字节，用 [app.signing] 或显式材料在进程内签名并原子落盘；缺失材料报配置错误",
+        }],
+        ..UNTESTED
+    },
     CommandSpec {
         path: "analyze",
         about: "只读分析产物，按输入类型自动分派",
@@ -181,6 +195,20 @@ pub static COMMANDS: &[CommandSpec] = &[
         examples: &[Example {
             argv: &["analyze", "t.ftrace", "--json"],
             why: "自动识别 trace manifest/.ftrace、perf JSON/CSV 与诊断 tar，结果给 data.kind 与对应摘要",
+        }],
+        ..UNTESTED
+    },
+    // SIG-05: the read-only half of ELF code signing. `--elf-sign` is a mode of the `analyze`
+    // leaf, so the row is the payload producer the CLI actually reaches, not a second leaf.
+    CommandSpec {
+        path: "analyze.elf-sign",
+        about: "只读验签 ELF 尾部签名块：signed/format/algorithm/证书数/profile",
+        capabilities: &["SIG-05"],
+        data: Some("analyze.elf-sign.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["analyze", "libs/arm64-v8a/libentry.so", "--elf-sign", "--json"],
+            why: "读文件字节后由 hapsigner 在进程内验签，结果给 data.signed 与签名块事实（不 spawn SDK）",
         }],
         ..UNTESTED
     },
@@ -772,71 +800,6 @@ pub static COMMANDS: &[CommandSpec] = &[
         blocked_reason: Some("clap has no `device admin` leaf; reboot/mode/mount/smode are not implemented and require per-operation authorization"),
         ..UNTESTED
     },
-    // emulator
-    CommandSpec {
-        path: "emulator.list",
-        about: "列出模拟器",
-        capabilities: &["EMU-03/04"],
-        ..UNTESTED
-    },
-    CommandSpec {
-        path: "emulator.status",
-        about: "模拟器状态",
-        capabilities: &["EMU-03/04"],
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `emulator status` leaf; instance state is reported by `emulator list --details`"),
-        ..UNTESTED
-    },
-    CommandSpec {
-        path: "emulator.create",
-        about: "创建模拟器",
-        capabilities: &["EMU-03/04"],
-        ..UNTESTED
-    },
-    CommandSpec {
-        path: "emulator.delete",
-        about: "删除模拟器",
-        capabilities: &["EMU-03/04"],
-        ..UNTESTED
-    },
-    CommandSpec {
-        path: "emulator.start",
-        about: "启动模拟器",
-        capabilities: &["EMU-03/04"],
-        ..UNTESTED
-    },
-    CommandSpec {
-        path: "emulator.stop",
-        about: "停止模拟器",
-        capabilities: &["EMU-03/04"],
-        ..UNTESTED
-    },
-    CommandSpec {
-        path: "emulator.image",
-        about: "模拟器镜像管理（单数父路径，不可执行）",
-        capabilities: &["EMU-03/04"],
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `emulator.image` leaf; executable leaves are `emulator.images` and `emulator.images.download`"),
-        ..UNTESTED
-    },
-    CommandSpec {
-        path: "emulator.images",
-        about: "列出模拟器系统镜像（--downloaded 只看已下载）",
-        capabilities: &["EMU-03/04"],
-        ..UNTESTED
-    },
-    CommandSpec {
-        path: "emulator.images.download",
-        about: "下载一个模拟器系统镜像",
-        capabilities: &["EMU-03/04"],
-        ..UNTESTED
-    },
-    CommandSpec {
-        path: "emulator.license",
-        about: "模拟器许可",
-        capabilities: &["EMU-03/04"],
-        ..UNTESTED
-    },
     // deps
     CommandSpec {
         path: "deps.add",
@@ -1184,11 +1147,6 @@ pub static CAPABILITIES: &[Capability] = &[
         ..UNTESTED_CAP
     },
     Capability {
-        id: "EMU-03/04",
-        title: "模拟器镜像、许可、创建、启动、停止、删除与状态",
-        ..UNTESTED_CAP
-    },
-    Capability {
         id: "BLD-02",
         title: "多输入 ABC 合并的 record/class/method/字符串冲突检测（离线切片）；合并与合并后校验未做",
         support: Support::Untested,
@@ -1269,6 +1227,12 @@ pub static CAPABILITIES: &[Capability] = &[
     Capability {
         id: "SIG-04",
         title: "应用包签名与验证",
+        ..UNTESTED_CAP
+    },
+    Capability {
+        id: "SIG-05",
+        title: "ELF 尾部签名块：in-process 写入签名与只读验签（signed/format/algorithm/证书链/profile）",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
     Capability {
@@ -1673,7 +1637,6 @@ mod u2_truth_tests {
         "agc.logout",
         "agc.profile",
         "agc.sign",
-        "emulator.status",
     ];
 
     #[test]
@@ -1719,8 +1682,6 @@ mod shape_mismatch_tests {
         ("device.fault.list", Support::Supported),
         ("device.fault.show", Support::Supported),
         ("device.fault.export", Support::Supported),
-        ("emulator.images", Support::Untested),
-        ("emulator.images.download", Support::Untested),
         ("agc.certs", Support::Blocked),
         ("agc.certs.delete", Support::Blocked),
         ("agc.device.add", Support::Blocked),
@@ -1735,7 +1696,6 @@ mod shape_mismatch_tests {
         "device.perf",
         "device.ui",
         "device.fault",
-        "emulator.image",
         "agc.cert",
         "agc.device",
         "config",
@@ -1779,7 +1739,6 @@ mod shape_mismatch_tests {
             "device.fault.list",
             "device.fault.show",
             "device.fault.export",
-            "emulator.images",
             "agc.certs",
             "agc.device.add",
         ] {

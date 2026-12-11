@@ -3,7 +3,7 @@
 //   build.rs         build chain stages: pack, native, ArkTS/ABC, resources, HAP assembly
 //   sign.rs          package signing with given materials or the localSign test chain
 //   deploy.rs        push, run, uninstall and HAP introspection after a build
-//   device.rs        hdc wire probe, emulator, registry, screenshot, UI dump, logs, files
+//   device.rs        hdc wire probe, registry, screenshot, UI dump, logs, files
 //   project.rs       init, import, doctor, clean, check, reports, parse checks, language server
 //   sdk.rs           `hvolt sdk` subcommands
 //   agc.rs           `hvolt agc` subcommands
@@ -61,7 +61,35 @@ pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
             out,
             device,
         }),
-        Command::Analyze { path, json } => analyze::run(&path, json),
+        Command::Analyze {
+            path,
+            elf_sign,
+            json,
+        } => analyze::run(&path, elf_sign, json),
+        // SIG-05 write half: `sign --elf` is a mode of the `sign` leaf, so it answers with
+        // the contract Error/Envelope instead of the legacy family exit path.
+        Command::Sign {
+            elf: Some(elf),
+            out,
+            json,
+            p12,
+            profile,
+            cert,
+            key_alias,
+            p12_password,
+            key_password,
+            ..
+        } => sign::sign_elf(
+            elf,
+            out,
+            json,
+            p12,
+            profile,
+            cert,
+            &key_alias,
+            &p12_password,
+            &key_password,
+        ),
         other => {
             legacy(other);
             Ok(())
@@ -100,6 +128,7 @@ fn legacy(command: Command) {
             p12_password,
             key_password,
             bundle,
+            ..
         } => sign::sign(
             hap,
             local,
@@ -182,7 +211,6 @@ fn legacy(command: Command) {
             device,
             device_flag,
         } => deploy::run(device, device_flag),
-        Command::Emulator { action } => device::emulator(action),
         Command::Screenshot {
             out,
             device,
@@ -202,7 +230,6 @@ fn legacy(command: Command) {
             path,
             json,
         } => project::check(package, size_limit, fmt, path, json),
-        Command::Lsp { stdio, sdk } => project::lsp(stdio, sdk),
         Command::Clean => project::clean(),
         Command::Sdk { action } => sdk::sdk(action),
         Command::Agc { action } => agc::agc(action),

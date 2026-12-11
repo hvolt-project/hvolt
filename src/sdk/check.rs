@@ -1,7 +1,6 @@
 //! `hvolt sdk check`: SDK manifest, component and tool availability diagnostics.
 //!
-//! The emulator and its system images ship with DevEco Studio, not with this SDK;
-//! this check only inspects the SDK directory. Conditional tools (BLD-13 shader,
+//! This check only inspects the SDK directory. Conditional tools (BLD-13 shader,
 //! BLD-14 SPIR-V, BLD-15 obfuscation) are reported as available/missing, but their
 //! capabilities are not claimed unless separately implemented.
 

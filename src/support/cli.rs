@@ -37,7 +37,7 @@ pub enum DepsCommand {
         hvolt screenshot <serial>                         # capture from a specific device\n\n\
 A build without [app.signing] produces an unsigned HAP; \n\
 `hvolt sign --local` signs it for development boards and emulators.\n\
-DevEco Studio is NOT required, except for `emulator` (needs its binary and images).\n\
+DevEco Studio is NOT required.\n\
 See README § DevEco Studio."
 )]
 pub struct Args {
@@ -98,6 +98,17 @@ pub enum Command {
         /// (an input ending in `-unsigned` becomes `-signed`; the extension is kept).
         #[arg(value_name = "HAP")]
         hap: Option<PathBuf>,
+        /// Sign this local ELF image in process instead of a package: the trailing
+        /// `elf sign block` is written with the materials from `[app.signing]` or the
+        /// explicit `--p12`/`--profile`/`--cert` files.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["hap", "local", "debug", "release"])]
+        elf: Option<PathBuf>,
+        /// Where `--elf` writes the signed image (default: `<name>-signed.<ext>` beside it).
+        #[arg(long, value_name = "PATH", requires = "elf")]
+        out: Option<PathBuf>,
+        /// Answer with the result envelope instead of the summary lines.
+        #[arg(long, requires = "elf")]
+        json: bool,
         /// Signing key store (p12). Giving materials switches from the localSign test
         /// chain to these files; omit them all to sign with the test chain.
         #[arg(long, value_name = "FILE")]
@@ -393,11 +404,14 @@ pub enum Command {
         device: Option<String>,
     },
 
-    /// Read one artifact (trace, perf series or diagnostics tar) and print what it contains
+    /// Read one artifact (trace, perf, diagnostics, package, ABC or ELF) and print what it contains
     Analyze {
         /// Artifact to inspect
         #[arg(value_name = "PATH")]
         path: String,
+        /// Verify the trailing ELF sign block instead of auto-detecting the artifact kind
+        #[arg(long)]
+        elf_sign: bool,
         /// Answer with the result envelope instead of the summary lines
         #[arg(long)]
         json: bool,
@@ -419,22 +433,6 @@ pub enum Command {
     ExportReport {
         /// staged tree to scan (the `HVOLT_KEEP_TS` output of a build)
         ts_root: std::path::PathBuf,
-    },
-    /// Language server for editors (LSP over stdio)
-    #[command(
-        after_help = "ArkTS semantics come from the TypeScript build inside the installed SDK\n\
-        (see lsp/DESIGN.md). Consumed by an editor extension, not by hand:\n\
-        \n\
-        \x20 VS Code (or any LSP client) spawns `hvolt lsp --stdio`.\n\
-        \x20 Requires an installed SDK (hvolt sdk download) and a Node.js runtime on PATH."
-    )]
-    Lsp {
-        /// Speak LSP on stdin/stdout (the only supported transport)
-        #[arg(long)]
-        stdio: bool,
-        /// Override the SDK the language service loads its TypeScript from
-        #[arg(long)]
-        sdk: Option<String>,
     },
     /// Clean build artifacts
     Clean,
@@ -483,16 +481,6 @@ pub enum Command {
         /// Validate this product variant (default: the config's `default_product`)
         #[arg(long, value_name = "NAME")]
         product: Option<String>,
-    },
-    /// Manage emulators
-    #[command(
-        after_help = "The emulator binary and system images ship only with DevEco Studio\n\
-        (Windows/macOS). Linux has no official emulator binary — use a physical\n\
-        device there."
-    )]
-    Emulator {
-        #[command(subcommand)]
-        action: EmuAction,
     },
     /// Manage connected devices
     Device {
@@ -689,61 +677,6 @@ pub enum DepAction {
         #[arg(long)]
         version: Option<String>,
     },
-}
-
-#[derive(Subcommand)]
-pub enum EmuAction {
-    /// List available emulator instances
-    List {
-        /// include image/abi/state details
-        #[arg(long)]
-        details: bool,
-    },
-    /// Start an emulator instance
-    Start {
-        /// emulator instance name (see `hvolt emulator list`)
-        name: String,
-        /// headless start (CI / no display)
-        #[arg(long)]
-        no_window: bool,
-    },
-    /// Stop an emulator instance
-    Stop {
-        /// emulator instance name (see `hvolt emulator list`)
-        name: String,
-    },
-    /// Create an emulator instance (needs a downloaded image)
-    Create {
-        name: String,
-        /// official device type catalogue (measured -imageList)
-        #[arg(long, default_value = "phone", value_parser = ["phone","tablet","2in1","2in1 Foldable","foldable","widefold","triplefold","tv","wearable","wearablekid"])]
-        r#type: String,
-        /// os version as listed by `emulator images` (the official CLI
-        /// REQUIRES it: "The virtual device version cannot be empty")
-        #[arg(long, required = true)]
-        os_version: Option<String>,
-        /// memory in MB
-        #[arg(long)]
-        memory: Option<u32>,
-    },
-    /// Delete an emulator instance
-    Delete {
-        /// emulator instance name (see `hvolt emulator list`)
-        name: String,
-        /// skip the "is it running?" guard
-        #[arg(long)]
-        force: bool,
-    },
-    /// System images: plain lists; `images download <ver>` fetches one
-    Images {
-        #[command(subcommand)]
-        action: Option<ImagesAction>,
-        /// only already-downloaded (list mode)
-        #[arg(long)]
-        downloaded: bool,
-    },
-    /// Accept the HarmonyOS emulator software agreement
-    License,
 }
 
 #[derive(Subcommand)]
@@ -1259,19 +1192,6 @@ mod cli_tests {
         assert_eq!(super::parse_size(" 1 G "), Ok(1024 * 1024 * 1024));
         assert!(super::parse_size("xK").is_err());
     }
-}
-
-#[derive(Subcommand)]
-pub enum ImagesAction {
-    /// Download a system image (as listed by `hvolt emulator images`)
-    Download {
-        /// osVersion string — QUOTE IT, it contains spaces/parens:
-        ///   hvolt emulator images download "HarmonyOS 6.1.1(24)"
-        os_version: String,
-        /// official device type (see `hvolt emulator images`)
-        #[arg(long, default_value = "phone", value_parser = ["phone","tablet","2in1","2in1 Foldable","foldable","widefold","triplefold","tv","wearable","wearablekid"])]
-        r#type: String,
-    },
 }
 
 #[cfg(test)]

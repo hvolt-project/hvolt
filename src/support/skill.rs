@@ -418,6 +418,8 @@ mod payload_tests {
                 "test" => crate::cli::test::sample_data(),
                 "check" => crate::cli::project::sample_fmt_data(),
                 "analyze" => crate::cli::analyze::sample_data(),
+                "analyze.elf-sign" => crate::cli::analyze::sample_elf_sign_data(),
+                "sign.elf" => crate::cli::sign::sample_sign_elf_data(),
                 other => panic!("{other}: a supported command without a payload builder"),
             };
             registry_schema::validate(&payload, &registry_schema::render(shape))
@@ -1061,7 +1063,6 @@ mod payload_tests {
             "agc.logout",
             "agc.profile",
             "agc.sign",
-            "emulator.status",
         ] {
             assert!(blocked_paths.contains(&path), "{path} must be blocked");
         }

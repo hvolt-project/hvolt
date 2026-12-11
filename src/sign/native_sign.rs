@@ -132,7 +132,7 @@ fn read_cert_chain(path: &Path) -> Result<Vec<Vec<u8>>, String> {
 ///
 /// Everything that can fail on the caller's input (missing file, wrong password,
 /// alias mismatch) fails here, before any package byte is touched.
-fn load_material(m: &LocalSign<'_>) -> Result<hapsigner::SigningMaterial, String> {
+pub(crate) fn load_material(m: &LocalSign<'_>) -> Result<hapsigner::SigningMaterial, String> {
     let store =
         fs::read(m.store_file).map_err(|e| format!("read {}: {}", m.store_file.display(), e))?;
     let algorithm = algorithm_from_flag(m.sign_alg)?;

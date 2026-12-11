@@ -5,14 +5,22 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::sign::elf_sign::inspect_elf_signature;
+use crate::sign::elf_sign::ElfSignatureInfo;
 use crate::support::result::Envelope;
 use crate::support::result::Error;
 
 #[path = "../analyze/mod.rs"]
 pub(crate) mod kit;
 
-/// Entry point for `hvolt analyze <path> [--json]`.
-pub(crate) fn run(path: &str, json: bool) -> Result<(), Error> {
+/// The version tag the `--elf-sign` payload carries in `data.schema`.
+const ELF_SIGN_SCHEMA_V1: &str = "hvolt.analyze.elf-sign/v1";
+
+/// Entry point for `hvolt analyze <path> [--elf-sign] [--json]`.
+pub(crate) fn run(path: &str, elf_sign: bool, json: bool) -> Result<(), Error> {
+    if elf_sign {
+        return elf_sign_run(path, json);
+    }
     let started = std::time::Instant::now();
     let report = match kit::analyze(Path::new(path)) {
         Ok(report) => report,
@@ -39,6 +47,110 @@ pub(crate) fn run(path: &str, json: bool) -> Result<(), Error> {
         summary(&report);
     }
     Ok(())
+}
+
+/// `hvolt analyze <file> --elf-sign`: verify the trailing ELF sign block and report it.
+///
+/// Read-only: the bytes are read once, `hapsigner` verifies them in-process, and no process is
+/// spawned (the SDK `verify-app` binary is not an oracle here). An unsigned or non-ELF input is
+/// a contract error, never a panic and never a partial payload.
+fn elf_sign_run(path: &str, json: bool) -> Result<(), Error> {
+    let started = std::time::Instant::now();
+    let data = match elf_sign_data(Path::new(path)) {
+        Ok(data) => data,
+        Err(error) => {
+            if json {
+                let envelope = Envelope::new("analyze.elf-sign")
+                    .with_duration_ms(started.elapsed().as_millis() as u64)
+                    .fail(error.clone());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&envelope).expect("envelope serialises")
+                );
+            }
+            return Err(error);
+        }
+    };
+    if json {
+        let envelope = Envelope::new("analyze.elf-sign")
+            .with_duration_ms(started.elapsed().as_millis() as u64)
+            .with_data(data);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&envelope).expect("envelope serialises")
+        );
+    } else {
+        elf_sign_summary(&data);
+    }
+    Ok(())
+}
+
+/// Read `path` once, verify its sign block, and project the facts into the payload.
+fn elf_sign_data(path: &Path) -> Result<Value, Error> {
+    let bytes = std::fs::read(path).map_err(|error| {
+        Error::new(
+            kit::code("ANALYZE.INPUT"),
+            format!("cannot read `{}`: {error}", path.display()),
+        )
+    })?;
+    let info = inspect_elf_signature(&bytes)
+        .map_err(|detail| Error::new(kit::code("ANALYZE.ELF"), detail))?;
+    let input = kit::Input {
+        path: path.to_path_buf(),
+        bytes: bytes.len() as u64,
+        sha256: kit::sha256_hex(&bytes),
+        format: "elf".to_string(),
+    };
+    Ok(elf_sign_payload(&input, &info))
+}
+
+/// One `hvolt.analyze.elf-sign/v1` payload: the input identity plus what the block proves.
+fn elf_sign_payload(input: &kit::Input, info: &ElfSignatureInfo) -> Value {
+    serde_json::json!({
+        "schema": ELF_SIGN_SCHEMA_V1,
+        "input": kit::input_value(input),
+        "signed": info.signed,
+        "format": info.format,
+        "algorithm": info.algorithm,
+        "certificate_count": info.certificate_count as u64,
+        "has_profile": info.has_profile,
+        "signing_block_version": info.signing_block_version,
+        "property_count": info.property_count as u64,
+    })
+}
+
+fn elf_sign_summary(data: &Value) {
+    let input = &data["input"];
+    println!(
+        "input: {} ({} bytes, sha256 {})",
+        text(input, "path"),
+        input["bytes"].as_u64().unwrap_or(0),
+        text(input, "sha256")
+    );
+    println!(
+        "signed: yes ({} format, {} certificate(s), profile {}, {} property block(s))",
+        text(data, "format"),
+        data["certificate_count"].as_u64().unwrap_or(0),
+        if data["has_profile"].as_bool().unwrap_or(false) {
+            "yes"
+        } else {
+            "no"
+        },
+        data["property_count"].as_u64().unwrap_or(0)
+    );
+    println!(
+        "algorithm: {}",
+        data["algorithm"]
+            .as_str()
+            .unwrap_or("not reported by the profile")
+    );
+    println!(
+        "signing block version: {}",
+        data["signing_block_version"]
+            .as_u64()
+            .map(|version| version.to_string())
+            .unwrap_or_else(|| "not reported for ELF".to_string())
+    );
 }
 
 fn summary(report: &kit::Report) {
@@ -281,4 +393,113 @@ fn number_text(value: &Value, key: &str) -> String {
 #[cfg(test)]
 pub(crate) fn sample_data() -> Value {
     kit::sample_payload()
+}
+
+/// The skill payload sample for `analyze --elf-sign`: one profile-signed ELF, reported through
+/// the same projection a real invocation uses.
+#[cfg(test)]
+pub(crate) fn sample_elf_sign_data() -> Value {
+    let input = kit::Input {
+        path: std::path::PathBuf::from("libs/arm64-v8a/libentry.so"),
+        bytes: 4_821_333,
+        sha256: "9f2c6a19b3e4d7c08152a6b4c3d0e1f2a3b4c5d6e7f809a1b2c3d4e5f6a7b8c9".to_string(),
+        format: "elf".to_string(),
+    };
+    elf_sign_payload(
+        &input,
+        &ElfSignatureInfo {
+            signed: true,
+            format: "Elf".to_string(),
+            algorithm: Some("SHA256withECDSA".to_string()),
+            certificate_count: 1,
+            has_profile: true,
+            signing_block_version: None,
+            property_count: 0,
+        },
+    )
+}
+
+#[cfg(test)]
+mod elf_sign_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// ELF magic followed by bytes that are not a sign head: the verifier refuses it as unsigned.
+    const UNSIGNED_ELF: &[u8] =
+        b"\x7fELF\x02\x01\x01\0hvolt cli elf fixture padded to thirty-two bytes";
+
+    struct Scratch {
+        path: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let base = std::env::var_os("CARGO_TARGET_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("target"));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            let path = base
+                .join("cli-analyze-tests")
+                .join(format!("{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("scratch directory");
+            Self { path }
+        }
+
+        fn file(&self, name: &str, body: &[u8]) -> PathBuf {
+            let path = self.path.join(name);
+            std::fs::write(&path, body).expect("fixture");
+            path
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn the_payload_satisfies_its_registered_shape() {
+        let data = sample_elf_sign_data();
+        assert_eq!(data["schema"], ELF_SIGN_SCHEMA_V1);
+        assert_eq!(data["signed"], true);
+        assert_eq!(data["format"], "Elf");
+        assert_eq!(data["certificate_count"], 1);
+        assert_eq!(data["has_profile"], true);
+        assert!(data["signing_block_version"].is_null());
+        let shape = crate::support::shapes::shape("analyze.elf-sign.data").expect("shape row");
+        let schema = crate::support::registry_schema::render(shape);
+        crate::support::registry_schema::validate(&data, &schema)
+            .unwrap_or_else(|problems| panic!("payload violates its shape: {problems:?}"));
+    }
+
+    #[test]
+    fn an_unsigned_elf_is_a_contract_error() {
+        let scratch = Scratch::new("unsigned");
+        let path = scratch.file("unsigned.elf", UNSIGNED_ELF);
+        let error = elf_sign_data(&path).expect_err("unsigned ELF must fail");
+        assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.ELF");
+        assert!(error.to_string().contains("not signed"), "{error}");
+        assert_eq!(error.exit_code(), 5);
+    }
+
+    #[test]
+    fn a_non_elf_file_is_a_contract_error() {
+        let scratch = Scratch::new("non-elf");
+        let path = scratch.file("pkg.hap", b"PK\x03\x04not-an-elf");
+        let error = elf_sign_data(&path).expect_err("non-ELF must fail");
+        assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.ELF");
+        assert!(error.to_string().contains("not an ELF image"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_file_is_an_input_error() {
+        let scratch = Scratch::new("missing");
+        let error = elf_sign_data(&scratch.path.join("absent.so")).expect_err("missing file");
+        assert_eq!(error.diagnostic().code().as_str(), "ANALYZE.INPUT");
+        assert_eq!(error.exit_code(), 2);
+    }
 }

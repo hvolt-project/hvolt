@@ -1,6 +1,10 @@
-// abc_compile: drive the arkts es2abc merge from hvolt, standalone.
+// abc_compile: the reference shape of the arkts es2abc merge, standalone.
 //
-// Pipeline (mirrors `gen_merged_abc.js` in the SDK ets-loader, verified against
+// The product build no longer spawns es2abc (X3): `program_emit` lowers each staged file into
+// AIM and `write_program` writes one `modules.abc` per package in one pass. What remains here
+// is the reference pipeline plus the tables and unit-tested helpers it and the build share.
+//
+// Reference pipeline (mirrors `gen_merged_abc.js` in the SDK ets-loader, verified against
 // asr-ondevice's reference cache):
 //   1. a pre-pass (rollup+arkts-compose, not this module) expands each .ets into
 //      a .ts with OHM-URL imports — e.g. `@kit.AbilityKit` becomes
@@ -16,7 +20,6 @@
 // whose record set is identical (byte diff is only internal literal ids).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The SDK's fixed module remap for the es2abc merge. Sampled from the reference's
 /// `npmEntries.txt` on asr-ondevice; these map the legacy `@system.*`/`@ohos.*`
@@ -114,13 +117,6 @@ pub fn set_merge_switches(switches: MergeSwitches) {
     let _ = MERGE_SWITCHES.set(switches);
 }
 
-/// The published switches, or the reference's default project (`patch = false`,
-/// `enableMap = false`, no cache manifest).
-#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
-fn merge_switches() -> MergeSwitches {
-    MERGE_SWITCHES.get().cloned().unwrap_or_default()
-}
-
 /// One fileInfo line, split out for the tests.
 #[allow(dead_code)] // 单测的形状，构建走 `write_files_info`
 pub fn files_info_line(
@@ -177,7 +173,7 @@ pub fn files_info_line_v(
 
 /// A proto-shard row has five columns: `tmp;recordName;(commonjs|esm);sourceFile;packageName`
 /// (`gen_module_abc.js::js2abcByWorkers`).
-#[allow(dead_code)] // 单测的形状，构建走 `merge()`
+#[allow(dead_code)] // 单测的形状；merge 随 X3 退休
 pub const PROTO_SHARD_COLUMNS: usize = 5;
 
 /// `_pre_define.FILESINFO`: the stem of a shard's file name.
@@ -188,7 +184,7 @@ const PROTO_SHARD_STEM: &str = "filesInfo";
 /// Fewer modules than workers puts every module in its own shard; otherwise the modules are
 /// dealt round-robin (`t[e % workerNumber].push(e)`), so shard sizes differ by at most one and
 /// the earlier shards carry the extra row.
-#[allow(dead_code)] // 见 [`proto_pass`]：hvolt 的 merge 不需要中间产物
+#[allow(dead_code)] // 单测的形状；proto pass 随 X3 退休，merge 不需要中间产物
 pub fn proto_shards(count: usize, workers: usize) -> Vec<Vec<usize>> {
     let workers = workers.max(1);
     if count < workers {
@@ -205,7 +201,7 @@ pub fn proto_shards(count: usize, workers: usize) -> Vec<Vec<usize>> {
 ///
 /// Five columns, rows joined by a single newline and **no** trailing newline
 /// (`e < t.length - 1 && (o += "\n")`).
-#[allow(dead_code)] // 见 [`proto_pass`]
+#[allow(dead_code)] // 单测的形状；proto pass 随 X3 退休
 pub fn render_proto_shard(
     records: &[crate::build::stage::gen_abc_plugin::ModuleInfo],
     indices: &[usize],
@@ -230,14 +226,14 @@ pub fn render_proto_shard(
 
 /// The worker's shard file name: `filesInfo_<n>.txt`, counted from 1
 /// (`FILESINFO + "_" + (worker + 1) + EXTNAME_TXT`).
-#[allow(dead_code)] // 见 [`proto_pass`]
+#[allow(dead_code)] // 单测的形状；proto pass 随 X3 退休
 pub fn proto_shard_name(worker: usize) -> String {
     format!("{PROTO_SHARD_STEM}_{}.txt", worker + 1)
 }
 
 /// A shard's argv tail: `--input-file "<cachePath>/filesInfo_<n>.txt" --output-proto
 /// --merge-abc` (`js2abcByWorkers`).
-#[allow(dead_code)] // 见 [`proto_pass`]
+#[allow(dead_code)] // 单测的形状；proto pass 随 X3 退休
 pub fn proto_args(shard: &Path) -> Vec<String> {
     vec![
         "--input-file".to_string(),
@@ -245,60 +241,6 @@ pub fn proto_args(shard: &Path) -> Vec<String> {
         "--output-proto".to_string(),
         "--merge-abc".to_string(),
     ]
-}
-
-/// Write one worker's shard table under `cache_path` (`process.env.cachePath`), returning the
-/// path the worker would pass to `--input-file`.
-#[allow(dead_code)] // 见 [`proto_pass`]
-pub fn write_proto_shard(
-    cache_path: &Path,
-    worker: usize,
-    records: &[crate::build::stage::gen_abc_plugin::ModuleInfo],
-    indices: &[usize],
-) -> Result<PathBuf, String> {
-    let path = cache_path.join(proto_shard_name(worker));
-    std::fs::write(&path, render_proto_shard(records, indices))
-        .map_err(|e| format!("write {}: {e}", path.display()))?;
-    Ok(path)
-}
-
-/// Run the proto pass: one `es2abc <base args> --input-file <shard> --output-proto --merge-abc`
-/// per shard, which leaves `<tmp>.proto.bin` beside every compiled file.
-///
-/// **Not reachable from a hvolt build.** The reference needs this intermediate because its
-/// module mode splits the work across worker processes and reuses the `.proto.bin` files on an
-/// incremental rebuild (`gen_module_abc.js`, driven by `manage_workers.js`). hvolt hands the
-/// whole `filesInfo.txt` to a single `es2abc --merge-abc` invocation, which performs the same
-/// proto pass in-process, and it stages a fresh `ts_root` per build, so there is no cache to
-/// reuse. The shapes above keep the pass expressible (and unit-tested) for a caller that wants
-/// the intermediate; `merge()` does not call it.
-#[allow(dead_code)]
-pub fn proto_pass(
-    es2abc: &Path,
-    cache_path: &Path,
-    base_args: &[String],
-    records: &[crate::build::stage::gen_abc_plugin::ModuleInfo],
-    workers: usize,
-) -> Result<Vec<PathBuf>, String> {
-    let mut shards = Vec::new();
-    for (worker, indices) in proto_shards(records.len(), workers).iter().enumerate() {
-        let shard = write_proto_shard(cache_path, worker, records, indices)?;
-        let output = Command::new(es2abc)
-            .args(base_args)
-            .args(proto_args(&shard))
-            .output()
-            .map_err(|e| format!("run es2abc on {}: {e}", shard.display()))?;
-        if !output.status.success() {
-            return Err(format!(
-                "es2abc proto shard {} failed: {}{}",
-                worker + 1,
-                String::from_utf8_lossy(&output.stdout).trim_end(),
-                String::from_utf8_lossy(&output.stderr).trim_end()
-            ));
-        }
-        shards.push(shard);
-    }
-    Ok(shards)
 }
 
 /// The source-root segment the device prepends when it addresses a module-internal
@@ -703,160 +645,6 @@ pub fn render_abc_cache(
     let proto = change_file_extension(npm_entries, PROTO_BIN_EXTENSION);
     text.push_str(&format!("{};{}\n", npm_entries.display(), proto.display()));
     text
-}
-
-/// The reference's failure marker: `gen_merged_abc.js`'s catch sets
-/// `process.env.abcCompileSuccess = "false"`, because hvigor reads that flag instead of the
-/// exit code.
-///
-/// hvolt reports the failure through `Err`; the flag is set as well, so a caller that drives
-/// hvolt from a build script can tell an es2abc failure from a hvolt refusal. The merge runs on
-/// the calling thread, so nothing forks while the flag is written.
-#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
-fn mark_compile_failure() {
-    std::env::set_var(ABC_COMPILE_SUCCESS_ENV, "false");
-}
-
-/// Run the es2abc merge. Returns the output path on success.
-/// filesInfo/npmEntries land in the system temp dir, not next to the output —
-/// the package layout must not contain them.
-#[allow(dead_code)] // X3 退休外部 es2abc merge，调用点已删；参考实现保留，X5 删除集合
-pub fn merge(input: &MergeInput<'_>) -> Result<PathBuf, String> {
-    let work = std::env::temp_dir().join("hvolt-abc");
-    std::fs::create_dir_all(&work).map_err(|e| format!("mkdir {}: {e}", work.display()))?;
-    let files_info = work.join("filesInfo.txt");
-    write_files_info(
-        input.ts_root,
-        &files_info,
-        input.entry_module,
-        input.version,
-        input.entry_record,
-        input.npm,
-        input.shared,
-        input.staged_modules,
-        input.package_modules,
-    )?;
-    // A byte-code HAR contributes its own abc as a merge input, with the record its package
-    // entry is addressed by.
-    if !input.abc_inputs.is_empty() {
-        let mut extra = String::new();
-        for (path, package) in input.abc_inputs.iter().zip(
-            input
-                .npm
-                .iter()
-                .filter(|p| p.kind == crate::build::deps::npm::Kind::ByteCode),
-        ) {
-            // A prebuilt abc is not a source row: the reference writes
-            // `<abc>;;;;<package>;` (`generateCompileFilesInfo`), not a seven-column source
-            // line. The package name is the `byteCodeHarInfo` key.
-            extra.push_str(&crate::build::stage::gen_abc_plugin::render_abc_input_line(
-                path,
-                &package.alias,
-            ));
-        }
-        let mut text = std::fs::read_to_string(&files_info).map_err(|e| e.to_string())?;
-        text.push_str(&extra);
-        std::fs::write(&files_info, text).map_err(|e| format!("write filesInfo: {e}"))?;
-    }
-    let npm_entries = work.join("npmEntries.txt");
-    std::fs::write(&npm_entries, NPM_ENTRIES).map_err(|e| format!("write npmEntries: {e}"))?;
-
-    let mut cmd = Command::new(input.es2abc);
-    cmd.arg("--merge-abc")
-        .arg(format!("@{}", files_info.display()))
-        .arg("--npm-module-entry-list")
-        .arg(&npm_entries)
-        .arg("--output")
-        .arg(input.out_abc)
-        .arg("--file-threads")
-        .arg(input.file_threads.to_string())
-        // The remaining flags mirror the reference's fast-build module mode
-        // (`module_mode.js generateEs2AbcCmd`). Measured against asr-ondevice
-        // on 2026-11-03: `--target-api-version 26 --enable-release-column
-        // --enable-callable-name` reproduces the reference's modules.abc with a
-        // byte-identical size and a semantically identical program (dump
-        // differs only in internal literal ids); adding
-        // `--opt-try-catch-func=false` on top breaks that match.
-        .arg("--target-api-version")
-        .arg(input.target_api_version.to_string())
-        .arg("--enable-release-column")
-        .arg("--enable-callable-name");
-    // `gen_merged_abc.js`: a patch run names the previous symbol table and asks for a patch,
-    // `enableMap` asks for a dump, and otherwise the run reuses the proto cache.
-    let switches = merge_switches();
-    if let Some(table) = &switches.patch_symbol_table {
-        cmd.arg("--input-symbol-table").arg(table);
-        cmd.arg("--generate-patch");
-    }
-    match &switches.dump_symbol_table {
-        Some(table) => {
-            cmd.arg("--dump-symbol-table").arg(table);
-        }
-        None => {
-            if let Some(cache) = &switches.cache_file {
-                cmd.arg("--cache-file").arg(format!("@{}", cache.display()));
-            }
-        }
-    }
-    if input.debug {
-        cmd.arg("--debug-info");
-    }
-    if !input.abc_inputs.is_empty() {
-        // Without this the compiler refuses a prebuilt abc as an input.
-        cmd.arg("--enable-abc-input");
-    }
-    if let Some(ctx) = input.compile_context_info {
-        cmd.arg("--compile-context-info").arg(ctx);
-    }
-    #[cfg(feature = "ohos")]
-    {
-        // Device-side: there is no process to spawn, the compiler is a shared library
-        // loaded into this process (libes2abc.so, resolved via HVOLT_ES2ABC_LIB).
-        //
-        // The argv mirrors the SDK's ets-loader, which drives the commercial es2abc.
-        // The open-source library behind libes2abc.so has a smaller option set, so ask
-        // it which names it knows and omit the rest rather than fail the whole merge.
-        let supported = crate::build::compile::es2abc_inproc::supported_flags()?;
-        let mut args: Vec<String> = Vec::new();
-        let mut dropped: Vec<String> = Vec::new();
-        for a in cmd.get_args().map(|a| a.to_string_lossy().into_owned()) {
-            if a.starts_with("--") {
-                let name = a.split('=').next().unwrap_or(&a).to_string();
-                if !supported.contains(&name) {
-                    dropped.push(name);
-                    continue;
-                }
-            }
-            args.push(a);
-        }
-        if !dropped.is_empty() {
-            eprintln!(
-                "hvolt: es2abc here does not take {} — omitted from the merge",
-                dropped.join(", ")
-            );
-        }
-        let (code, out) = crate::build::compile::es2abc_inproc::run(&args)?;
-        if code != 0 {
-            mark_compile_failure();
-            return Err(format!("es2abc merge failed: {}", out.trim_end()));
-        }
-        return Ok(input.out_abc.to_path_buf());
-    }
-    #[cfg(not(feature = "ohos"))]
-    {
-        let output = cmd.output().map_err(|e| format!("run es2abc: {e}"))?;
-        if !output.status.success() {
-            mark_compile_failure();
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            return Err(format!(
-                "es2abc merge failed: {}{}",
-                stdout.trim_end(),
-                stderr.trim_end()
-            ));
-        }
-        Ok(input.out_abc.to_path_buf())
-    }
 }
 
 #[cfg(test)]
