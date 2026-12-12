@@ -50,7 +50,7 @@ pub(crate) fn sweep_part_files(root: &Path) -> usize {
     removed
 }
 
-use crate::device::file::{self, FileError, PushOptions, TransferReport};
+use crate::device::file::{self, FileError, PullOptions, PushOptions, TransferReport};
 use crate::device::hdc_proto::HdcConn;
 use crate::device::shell::{self, ShellEnd};
 
@@ -352,6 +352,29 @@ fn apply_remote_meta(
     Ok(())
 }
 
+/// The device's stat of one file, or `None` when it does not exist (or its parent cannot be
+/// listed). Used by single-file `--newer` sync; a missing entry means "nothing to compare".
+pub(crate) fn remote_stat(
+    conn: &mut HdcConn,
+    remote: &str,
+    idle: Duration,
+) -> Result<Option<DirEntry>, FileError> {
+    file::validate_remote_path(remote)?;
+    let (parent, name) = match remote.rsplit_once('/') {
+        Some(("", name)) => ("/", name),
+        Some((parent, name)) => (parent, name),
+        None => (".", remote),
+    };
+    if name.is_empty() || name == "." || name == ".." {
+        return Ok(None);
+    }
+    match remote_entries(conn, parent, idle) {
+        Ok(entries) => Ok(entries.into_iter().find(|entry| entry.relative == name)),
+        Err(FileError::Device(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Upload one directory tree. Each file is streamed, hashed and committed on its own; a file
 /// that fails is recorded and the rest continue.
 pub(crate) fn push_dir(
@@ -466,6 +489,27 @@ pub(crate) fn pull_dir(
     local_root: &Path,
     newer_only: bool,
     idle: Duration,
+    progress: impl FnMut(&str, u64, u64),
+) -> Result<DirReport, FileError> {
+    pull_dir_with(
+        conn,
+        remote_root,
+        local_root,
+        newer_only,
+        idle,
+        &PullOptions::default(),
+        progress,
+    )
+}
+
+/// `pull_dir` with the documented single-file switches carried into every file pull.
+pub(crate) fn pull_dir_with(
+    conn: &mut HdcConn,
+    remote_root: &str,
+    local_root: &Path,
+    newer_only: bool,
+    idle: Duration,
+    options: &PullOptions<'_>,
     mut progress: impl FnMut(&str, u64, u64),
 ) -> Result<DirReport, FileError> {
     let entries = remote_entries(conn, remote_root, idle)?;
@@ -497,7 +541,7 @@ pub(crate) fn pull_dir(
         }
         let remote = join_remote(remote_root, &entry.relative);
         let mut report = |bytes: u64, total: u64| progress(&entry.relative, bytes, total);
-        match file::pull(conn, &remote, &local, &mut report) {
+        match file::pull_with(conn, &remote, &local, options, &mut report) {
             Ok(TransferReport { bytes, sha256, .. }) => {
                 apply_local_meta(&local, entry.mode, entry.mtime);
                 manifest.record(DirFileReport {

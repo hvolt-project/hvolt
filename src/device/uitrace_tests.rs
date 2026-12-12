@@ -11,7 +11,7 @@ use super::hdc_proto::{
     CMD_UNITY_EXECUTE, FILE_PACKAGE_HEAD,
 };
 use super::trace::{self, TraceError, TraceRequest};
-use super::ui::{self, UiError};
+use super::ui::{self, UiError, UiTarget};
 
 const IDLE: Duration = Duration::from_secs(5);
 const MSG_FAIL: u8 = 0;
@@ -379,6 +379,7 @@ fn trace_options_are_passed_through_in_hitrace_order() {
         overwrite: true,
         record: true,
         start_bgsrv: true,
+        ..TraceOptions::default()
     };
     let request = TraceRequest::new_with_options(Some("sched,freq"), Some(1), Some(512), options)
         .expect("request");
@@ -499,4 +500,168 @@ fn trace_list_asks_for_the_catalogue_and_the_level_in_two_readonly_calls() {
     assert_eq!(catalog.categories.len(), 2);
     assert_eq!(catalog.categories[1].tag, "sched");
     assert_eq!(catalog.level.as_deref(), Some("Info"));
+}
+
+#[test]
+fn compress_and_the_bgsrv_transitions_are_passed_through() {
+    use super::trace::TraceOptions;
+    let compress = TraceOptions {
+        compress: true,
+        ..TraceOptions::default()
+    };
+    let request =
+        TraceRequest::new_with_options(Some("sched"), Some(1), Some(512), compress).expect("req");
+    let argv = request.argv("/x");
+    assert!(argv.contains(&"-z".to_string()), "{argv:?}");
+    // `-z` sits with the other switches, before the output path and the categories.
+    let z = argv.iter().position(|arg| arg == "-z").expect("-z");
+    let o = argv.iter().position(|arg| arg == "-o").expect("-o");
+    assert!(z < o, "{argv:?}");
+
+    for (options, flag) in [
+        (
+            TraceOptions {
+                dump_bgsrv: true,
+                ..TraceOptions::default()
+            },
+            "--dump_bgsrv",
+        ),
+        (
+            TraceOptions {
+                stop_bgsrv: true,
+                ..TraceOptions::default()
+            },
+            "--stop_bgsrv",
+        ),
+    ] {
+        let request = TraceRequest::new_with_options(Some("sched"), Some(1), Some(512), options)
+            .expect("req");
+        assert!(
+            request.argv("/x").contains(&flag.to_string()),
+            "{flag} missing"
+        );
+    }
+    // Two service transitions at once are refused before any device call.
+    let error = TraceRequest::new_with_options(
+        Some("sched"),
+        Some(1),
+        Some(512),
+        TraceOptions {
+            start_bgsrv: true,
+            stop_bgsrv: true,
+            ..TraceOptions::default()
+        },
+    );
+    assert!(matches!(error, Err(TraceError::Usage(_))), "{error:?}");
+}
+
+#[test]
+fn trace_level_is_refused_with_the_system_parameter_reason() {
+    // hitrace's own help says `--trace_level` sets `persist.hitrace.level.threshold`: a system
+    // parameter, not a capture option. hvolt refuses it explicitly instead of forwarding it.
+    let error = TraceRequest::new_with_options(
+        Some("sched"),
+        Some(1),
+        Some(512),
+        super::trace::TraceOptions {
+            trace_level: Some("Info".to_string()),
+            ..super::trace::TraceOptions::default()
+        },
+    )
+    .expect_err("refused");
+    match error {
+        TraceError::Refused(text) => {
+            assert!(text.contains("persist.hitrace.level.threshold"), "{text}");
+            assert!(
+                text.contains("--get_level"),
+                "the read-only alternative is named: {text}"
+            );
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // The documented level names are validated before the refusal message.
+    let invalid = TraceRequest::new_with_options(
+        Some("sched"),
+        Some(1),
+        Some(512),
+        super::trace::TraceOptions {
+            trace_level: Some("verbose".to_string()),
+            ..super::trace::TraceOptions::default()
+        },
+    );
+    match invalid {
+        Err(TraceError::Usage(text)) => assert!(text.contains("--trace-level"), "{text}"),
+        other => panic!("expected usage, got {other:?}"),
+    }
+}
+
+#[test]
+fn ui_dump_targets_the_window_it_is_given() {
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        assert!(
+            command.contains("'-w'") && command.contains("'1219'"),
+            "the window id never reached uitest: {command}"
+        );
+        shell_reply(
+            io,
+            channel,
+            &command,
+            b"DumpLayout saved to:/data/local/tmp/hvolt-ui-123.json",
+            0,
+        );
+        serve_pull(io, LAYOUT.as_bytes(), false);
+        let (cleanup, command) = shell_call(io);
+        shell_reply(io, cleanup, &command, b"", 0);
+    });
+    let mut conn = daemon.connect();
+    let scratch = Scratch::new("ui-window");
+    let out = scratch.file("layout.json");
+    let target = UiTarget {
+        bundle: None,
+        window: Some("1219".to_string()),
+    };
+    let dump = ui::dump_targeted(
+        &mut conn,
+        "/data/local/tmp/hvolt-ui-123.json",
+        &out,
+        IDLE,
+        &target,
+    )
+    .expect("dump");
+    assert_eq!(dump.summary.node_count, 4);
+}
+
+#[test]
+fn a_dump_target_names_one_window_or_the_focus() {
+    let focused = UiTarget::default();
+    assert!(focused.is_focused());
+    assert!(focused.argv().expect("argv").is_empty());
+    let by_window = UiTarget {
+        bundle: None,
+        window: Some("1219".to_string()),
+    };
+    assert_eq!(
+        by_window.argv().expect("argv"),
+        vec!["-w".to_string(), "1219".to_string()]
+    );
+    let by_bundle = UiTarget {
+        bundle: Some("com.example.native_demo".to_string()),
+        window: None,
+    };
+    assert!(!by_bundle.is_focused());
+    assert_eq!(
+        by_bundle.argv().expect("argv"),
+        vec!["-b".to_string(), "com.example.native_demo".to_string()]
+    );
+    let both = UiTarget {
+        bundle: Some("com.example.native_demo".to_string()),
+        window: Some("1219".to_string()),
+    };
+    assert!(both.argv().is_err(), "one dump reads one window");
+    let empty = UiTarget {
+        bundle: Some(String::new()),
+        window: None,
+    };
+    assert!(empty.argv().is_err());
 }

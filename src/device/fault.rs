@@ -157,11 +157,72 @@ pub(crate) struct ExportReport {
     pub record: FaultRecord,
 }
 
+/// How the answering API was chosen, with the evidence a report can quote.
+///
+/// The modern slot (`hidumper -e --list`, API 22+) is the official path and is asked first. The
+/// choice is driven by the device's *exit status*, not by matching a table header: exit 0 from
+/// the documented slot is the answer (an empty table means "no records", not "no such option"),
+/// and the legacy Faultlogger SA is only tried when the device answers the documented
+/// "no such option" text. Any other refusal is reported as it is instead of being guessed into
+/// the other backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BackendChoice {
+    pub backend: Backend,
+    /// The argv whose answer decided the choice.
+    pub probe_argv: Vec<String>,
+    /// Whether that argv exited 0.
+    pub exit_ok: bool,
+    /// The device's own answer, bounded (the evidence behind the choice).
+    pub excerpt: String,
+}
+
+impl BackendChoice {
+    /// One line a support report can quote next to `backend`.
+    pub(crate) fn reason(&self) -> &'static str {
+        match self.backend {
+            Backend::HidumperE => {
+                "hidumper -e --list exited 0: the official record API (API 22+) answered"
+            }
+            Backend::FaultLoggerSa => {
+                "hidumper -e is not an option on this build (documented \"no such option\" \
+                 answer); the Faultlogger system ability 1201 answered"
+            }
+        }
+    }
+}
+
 /// Ask the device which API it has, once per command.
 pub(crate) fn probe(conn: &mut HdcConn, idle: Duration) -> Result<Backend, FaultError> {
-    let modern = run_text(conn, &argv(&["hidumper", "-e", "--list", "-n", "1"]), idle)?;
-    if modern.contains("record_id") {
-        return Ok(Backend::HidumperE);
+    Ok(probe_with_evidence(conn, idle)?.backend)
+}
+
+/// The full decision: backend plus the argv/exit/excerpt that justified it.
+pub(crate) fn probe_with_evidence(
+    conn: &mut HdcConn,
+    idle: Duration,
+) -> Result<BackendChoice, FaultError> {
+    let probe_argv = argv(&["hidumper", "-e", "--list", "-n", "1"]);
+    let (modern_end, modern) = run_status(conn, &probe_argv, idle)?;
+    let modern_ok = matches!(modern_end, ShellEnd::Exited(0));
+    let choice = |backend: Backend| BackendChoice {
+        backend,
+        probe_argv: probe_argv.clone(),
+        exit_ok: modern_ok,
+        excerpt: crate::device::devtools::preview(modern.as_bytes()),
+    };
+    if modern_ok {
+        return Ok(choice(Backend::HidumperE));
+    }
+    if !is_missing_option(&modern) {
+        // A non-zero answer that is not the documented "no such option" text is a real verdict
+        // (permission, an expired record, an unknown command) — report it, do not switch APIs.
+        if let Some(error) = text_failure(&modern) {
+            return Err(error);
+        }
+        return Err(FaultError::Remote(format!(
+            "hidumper -e --list ended {modern_end:?}: {}",
+            crate::device::devtools::preview(modern.as_bytes())
+        )));
     }
     let legacy = run_text(
         conn,
@@ -169,17 +230,36 @@ pub(crate) fn probe(conn: &mut HdcConn, idle: Duration) -> Result<Backend, Fault
         idle,
     )?;
     if legacy.contains("Fault log list:") || legacy.contains("No fault log exist.") {
-        return Ok(Backend::FaultLoggerSa);
+        let mut choice = choice(Backend::FaultLoggerSa);
+        choice.excerpt = crate::device::devtools::preview(legacy.as_bytes());
+        return Ok(choice);
     }
-    if let Some(error) = text_failure(&legacy).or_else(|| text_failure(&modern)) {
+    if let Some(error) = text_failure(&legacy) {
         if matches!(error, FaultError::Permission(_)) {
             return Err(error);
         }
     }
     Err(FaultError::Unsupported(format!(
-        "no fault-log API answered (hidumper -e --list, then Faultlogger -l); device said: {}",
+        "no fault-log API answered (hidumper -e --list, then Faultlogger -l); the legacy list said: {}",
         crate::device::devtools::preview(legacy.as_bytes())
     )))
+}
+
+/// The documented answers that mean "this build has no such hidumper option".
+pub(crate) fn is_missing_option(text: &str) -> bool {
+    [
+        "Unknown command.",
+        "Unknown option",
+        "unknown option",
+        "Unrecognized option",
+        "unrecognized option",
+        "Invalid option",
+        "invalid option",
+        "option is not supported",
+        "not support the option",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
 }
 
 /// Enumerate records. The modern API filters on the device; the legacy one filters here.
@@ -543,10 +623,20 @@ fn from_file_error(error: FileError) -> FaultError {
 /// Run one device command and return its text; a non-zero status is not a failure by itself
 /// (the dump tools answer "not permitted" on stdout), so only channel trouble is mapped here.
 fn run_text(conn: &mut HdcConn, argv: &[String], idle: Duration) -> Result<String, FaultError> {
+    Ok(run_status(conn, argv, idle)?.1)
+}
+
+/// Run one device command and keep both the exit status and the text: the backend choice is made
+/// on the status, not on a header match.
+fn run_status(
+    conn: &mut HdcConn,
+    argv: &[String],
+    idle: Duration,
+) -> Result<(ShellEnd, String), FaultError> {
     let stop = std::sync::atomic::AtomicBool::new(false);
     let run = shell::run_argv(conn, argv, idle, &stop).map_err(FaultError::from)?;
     match run.end {
-        ShellEnd::Exited(_) => Ok(String::from_utf8_lossy(&run.output).into_owned()),
+        ShellEnd::Exited(_) => Ok((run.end, String::from_utf8_lossy(&run.output).into_owned())),
         end => Err(FaultError::Transport(format!(
             "device command ended without an exit status ({end:?}): {}",
             crate::device::devtools::preview(&run.output)

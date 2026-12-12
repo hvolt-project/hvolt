@@ -18,17 +18,20 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
 use super::shell::{self, ShellEnd};
 
 use super::hdc_proto::{
-    new_channel_id, put_str, put_uint, HdcConn, PayloadProtect, RecvError, CMD_FILE_BEGIN,
-    CMD_FILE_CHECK, CMD_FILE_DATA, CMD_FILE_FINISH, CMD_FILE_INIT, CMD_KERNEL_CHANNEL_CLOSE,
-    CMD_KERNEL_ECHO, CMD_KERNEL_WAKEUP_SLAVETASK, FILE_CHUNK, FILE_PACKAGE_HEAD, V_CODE,
+    new_channel_id, put_str, put_uint, HdcConn, PayloadProtect, RecvError, CMD_DIR_MODE,
+    CMD_FILE_BEGIN, CMD_FILE_CHECK, CMD_FILE_DATA, CMD_FILE_FINISH, CMD_FILE_INIT, CMD_FILE_MODE,
+    CMD_KERNEL_CHANNEL_CLOSE, CMD_KERNEL_ECHO, CMD_KERNEL_WAKEUP_SLAVETASK, FILE_CHUNK,
+    FILE_PACKAGE_HEAD, V_CODE,
 };
 
 /// Silence allowed while waiting for the device to open the transfer.
@@ -51,11 +54,59 @@ pub(crate) struct TransferReport {
     pub device_message: Option<String>,
 }
 
-/// Push options that change the wire request.
+/// Push options that change the wire request (`-b/-a/-z/-m/-cwd`).
 #[derive(Debug, Default)]
 pub(crate) struct PushOptions<'a> {
     /// Debug-app sandbox name (`-b`); the daemon reads it from `TransferConfig.reserve1`.
     pub bundle: Option<&'a str>,
+    /// `-a`: carry the local atime/mtime in the config (`holdTimestamp`).
+    pub hold_timestamp: bool,
+    /// `-z`: compress each data frame with LZ4 (`compressType = COMPRESS_LZ4`).
+    pub compress: bool,
+    /// `-m`: send the local `FileMode` before the `TransferConfig` (`CMD_FILE_MODE`).
+    pub mode_sync: bool,
+    /// `-cwd`: the client working directory (`TransferConfig.clientCwd`).
+    pub client_cwd: Option<&'a str>,
+    /// Ask the device for the written size after the task ends and fail on a short file. The
+    /// daemon's own completion verdict is not enough: measured on the PLR-AL00 / Ver 3.2.0
+    /// daemon, a push occasionally loses the last data frame and still answers success.
+    pub verify_size: bool,
+}
+
+/// Pull options that change the wire request (`-a/-z/-m/-cwd`); the device is the master and
+/// parses the same switches from the `file recv` command line.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct PullOptions<'a> {
+    /// `-a`: the daemon fills atime/mtime (`holdTimestamp`) and the local file gets them.
+    pub hold_timestamp: bool,
+    /// `-z`: the daemon compresses the data frames with LZ4.
+    pub compress: bool,
+    /// `-m`: the daemon sends a `FileMode` before the config and the local file gets it.
+    pub mode_sync: bool,
+    /// `-cwd`: the client working directory (`clientCwd`).
+    pub client_cwd: Option<&'a str>,
+}
+
+/// One read `TransferConfig` (`hdc:src/common/transfer.h:24-52`): the fields the transfer
+/// reports are the ones the host acts on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TransferConfig {
+    pub file_size: u64,
+    pub atime: u64,
+    pub mtime: u64,
+    pub update_if_new: bool,
+    pub compress_type: u8,
+    pub hold_timestamp: bool,
+}
+
+/// One `FileMode` (`transfer.h`): the `-m` metadata of a file or directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FileMode {
+    pub perm: u64,
+    pub uid: u64,
+    pub gid: u64,
+    pub context: String,
+    pub full_name: String,
 }
 
 #[derive(Debug)]
@@ -142,22 +193,110 @@ fn validate_remote(remote: &str) -> Result<(), FileError> {
     Ok(())
 }
 
-fn transfer_config(size: u64, remote: &str, name: &str, options: &PushOptions<'_>) -> Vec<u8> {
+/// A `SystemTime` as the nanoseconds-since-epoch the config carries (`HDC_TIME_CONVERT_BASE`).
+fn nanos_of(time: std::io::Result<SystemTime>) -> u64 {
+    time.ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|delta| delta.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+fn transfer_config(
+    size: u64,
+    remote: &str,
+    name: &str,
+    options: &PushOptions<'_>,
+    metadata: &std::fs::Metadata,
+) -> Vec<u8> {
     let mut config = Vec::new();
     put_uint(&mut config, 1, size); // fileSize
-    put_uint(&mut config, 2, 0); // atime (ns)
-    put_uint(&mut config, 3, 0); // mtime (ns)
+    let (atime, mtime) = if options.hold_timestamp {
+        (nanos_of(metadata.accessed()), nanos_of(metadata.modified()))
+    } else {
+        (0, 0)
+    };
+    put_uint(&mut config, 2, atime); // atime (ns)
+    put_uint(&mut config, 3, mtime); // mtime (ns)
     put_str(&mut config, 4, ""); // options
     put_str(&mut config, 5, remote); // path on the device
     put_str(&mut config, 6, name); // optionalName
     put_uint(&mut config, 7, 0); // updateIfNew
-    put_uint(&mut config, 8, 0); // compressType: none
-    put_uint(&mut config, 9, 0); // holdTimestamp
+    put_uint(&mut config, 8, if options.compress { 1 } else { 0 }); // compressType: LZ4/none
+    put_uint(&mut config, 9, u64::from(options.hold_timestamp)); // holdTimestamp
     put_str(&mut config, 10, ""); // functionName
-    put_str(&mut config, 11, ""); // clientCwd
+    put_str(&mut config, 11, options.client_cwd.unwrap_or("")); // clientCwd
     put_str(&mut config, 12, options.bundle.unwrap_or("")); // reserve1: sandbox bundle
     put_str(&mut config, 13, ""); // reserve2
     config
+}
+
+/// The local file's `FileMode`, as `hdc` sends it for `-m` (`fstat` -> `st_mode/uid/gid`).
+fn local_file_mode(name: &str, metadata: &std::fs::Metadata) -> FileMode {
+    FileMode {
+        perm: u64::from(metadata.mode()),
+        uid: u64::from(metadata.uid()),
+        gid: u64::from(metadata.gid()),
+        context: String::new(),
+        full_name: name.to_string(),
+    }
+}
+
+/// `FileMode` protobuf wire (`serial_struct.h`): perm/uid/gid varints, context/fullName strings.
+pub(crate) fn serialize_file_mode(mode: &FileMode) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_uint(&mut out, 1, mode.perm);
+    put_uint(&mut out, 2, mode.uid);
+    put_uint(&mut out, 3, mode.gid);
+    put_str(&mut out, 4, &mode.context);
+    put_str(&mut out, 5, &mode.full_name);
+    out
+}
+
+/// Parse a `FileMode` payload; unknown fields are skipped, wire types are checked.
+pub(crate) fn parse_file_mode(payload: &[u8]) -> Result<FileMode, FileError> {
+    let mut mode = FileMode::default();
+    let mut pos = 0usize;
+    while pos < payload.len() {
+        let Some((key, next)) = header_varint(payload, pos) else {
+            break;
+        };
+        pos = next;
+        let (field, wire) = (key >> 3, key & 7);
+        match wire {
+            0 => {
+                let Some((value, next)) = header_varint(payload, pos) else {
+                    break;
+                };
+                pos = next;
+                match field {
+                    1 => mode.perm = value,
+                    2 => mode.uid = value,
+                    3 => mode.gid = value,
+                    _ => {}
+                }
+            }
+            2 => {
+                let Some((length, next)) = header_varint(payload, pos) else {
+                    break;
+                };
+                pos = next;
+                let end = pos.saturating_add(length as usize);
+                if end > payload.len() {
+                    return Err(FileError::Protocol(
+                        "file mode field runs past the payload".to_string(),
+                    ));
+                }
+                if field == 4 {
+                    mode.context = String::from_utf8_lossy(&payload[pos..end]).into_owned();
+                } else if field == 5 {
+                    mode.full_name = String::from_utf8_lossy(&payload[pos..end]).into_owned();
+                }
+                pos = end;
+            }
+            _ => break,
+        }
+    }
+    Ok(mode)
 }
 
 /// Text of a `CMD_KERNEL_ECHO` frame when it carries a failure (level byte `MSG_FAIL`).
@@ -275,13 +414,26 @@ fn await_finish(conn: &mut HdcConn, channel: u32) -> Result<Option<String>, File
     }
 }
 
-/// Wait for `CMD_FILE_CHECK` and return the announced file size.
-fn await_check(conn: &mut HdcConn, channel: u32) -> Result<u64, FileError> {
+/// Wait for the daemon's `CMD_FILE_CHECK` (the master configured the transfer) and return the
+/// `TransferConfig` plus, for `-m`, the `FileMode` frame that precedes it. The slave answers a
+/// mode frame with an empty `CMD_FILE_MODE` (`file.cpp:FileModeSync`).
+fn await_config(
+    conn: &mut HdcConn,
+    channel: u32,
+) -> Result<(TransferConfig, Option<FileMode>), FileError> {
     let mut message = None;
+    let mut file_mode: Option<FileMode> = None;
     loop {
         let (flag, payload) = recv_ours(conn, channel, OPEN_IDLE)?;
         match flag {
-            CMD_FILE_CHECK => return parse_config_size(&payload),
+            CMD_FILE_CHECK => return Ok((parse_config(&payload)?, file_mode)),
+            CMD_FILE_MODE | CMD_DIR_MODE => {
+                if flag == CMD_FILE_MODE {
+                    file_mode = Some(parse_file_mode(&payload)?);
+                }
+                conn.send_packet(frame(channel, CMD_FILE_MODE), &[])
+                    .map_err(FileError::Transport)?;
+            }
             CMD_KERNEL_ECHO => {
                 if let Some(text) = device_failure(&payload) {
                     return Err(FileError::Device(text));
@@ -293,6 +445,31 @@ fn await_check(conn: &mut HdcConn, channel: u32) -> Result<u64, FileError> {
             CMD_KERNEL_CHANNEL_CLOSE => {
                 return Err(FileError::Device(message.unwrap_or_else(|| {
                     "device closed the transfer before announcing its size".to_string()
+                })))
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Wait for the daemon's answer to our `-m` mode frame (an empty `CMD_FILE_MODE`).
+fn await_mode_ack(conn: &mut HdcConn, channel: u32) -> Result<(), FileError> {
+    let mut message = None;
+    loop {
+        let (flag, payload) = recv_ours(conn, channel, OPEN_IDLE)?;
+        match flag {
+            CMD_FILE_MODE => return Ok(()),
+            CMD_KERNEL_ECHO => {
+                if let Some(text) = device_failure(&payload) {
+                    return Err(FileError::Device(text));
+                }
+                if let Some(text) = device_info(&payload) {
+                    message = Some(text);
+                }
+            }
+            CMD_KERNEL_CHANNEL_CLOSE => {
+                return Err(FileError::Device(message.unwrap_or_else(|| {
+                    "device closed the transfer before acknowledging -m".to_string()
                 })))
             }
             _ => {}
@@ -318,27 +495,59 @@ fn header_varint(buf: &[u8], mut pos: usize) -> Option<(u64, usize)> {
     }
 }
 
-fn parse_config_size(payload: &[u8]) -> Result<u64, FileError> {
-    let mut pos = 0;
-    let mut size = None;
+/// Parse a `TransferConfig` payload (`transfer.h:24-52`): the host needs the size, the `-a`
+/// timestamps and the compression flag; every other field is skipped by wire type.
+pub(crate) fn parse_config(payload: &[u8]) -> Result<TransferConfig, FileError> {
+    let mut config = TransferConfig::default();
+    let mut has_size = false;
+    let mut pos = 0usize;
     while pos < payload.len() {
         let Some((key, next)) = header_varint(payload, pos) else {
             break;
         };
-        let (field, wire) = (key >> 3, key & 7);
-        if wire != 0 || field == 0 {
-            break;
-        }
-        let Some((value, next)) = header_varint(payload, next) else {
-            break;
-        };
         pos = next;
-        if field == 1 {
-            size = Some(value);
-            break;
+        let (field, wire) = (key >> 3, key & 7);
+        match wire {
+            0 => {
+                let Some((value, next)) = header_varint(payload, pos) else {
+                    break;
+                };
+                pos = next;
+                match field {
+                    1 => {
+                        config.file_size = value;
+                        has_size = true;
+                    }
+                    2 => config.atime = value,
+                    3 => config.mtime = value,
+                    7 => config.update_if_new = value != 0,
+                    8 => config.compress_type = value as u8,
+                    9 => config.hold_timestamp = value != 0,
+                    _ => {}
+                }
+            }
+            2 => {
+                let Some((length, next)) = header_varint(payload, pos) else {
+                    break;
+                };
+                pos = next;
+                let end = pos.saturating_add(length as usize);
+                if end > payload.len() {
+                    return Err(FileError::Protocol(
+                        "transfer config field runs past the payload".to_string(),
+                    ));
+                }
+                pos = end;
+            }
+            _ => break,
         }
     }
-    size.ok_or_else(|| FileError::Protocol("transfer config carries no file size".to_string()))
+    if !has_size {
+        return Err(FileError::Protocol(
+            "transfer config carries no file size".to_string(),
+        ));
+    }
+    Ok(config)
 }
 
 fn read_chunk(file: &mut File, buf: &mut [u8]) -> Result<usize, FileError> {
@@ -388,6 +597,42 @@ pub(crate) fn ensure_regular_file(path: &Path) -> Result<(), FileError> {
     )))
 }
 
+/// The device's size for one path (`stat -c %s`), used to verify a push really landed.
+pub(crate) fn device_file_size(
+    conn: &mut HdcConn,
+    remote: &str,
+    idle_secs: u64,
+) -> Result<u64, FileError> {
+    validate_remote_path(remote)?;
+    let argv = vec![
+        "stat".to_string(),
+        "-c".to_string(),
+        "%s".to_string(),
+        remote.to_string(),
+    ];
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let run =
+        shell::run_argv(conn, &argv, Duration::from_secs(idle_secs), &stop).map_err(|error| {
+            match error {
+                shell::ShellError::Transport(text) => FileError::Transport(text),
+                other => FileError::Protocol(other.to_string()),
+            }
+        })?;
+    let text = String::from_utf8_lossy(&run.output).trim().to_string();
+    match run.end {
+        ShellEnd::Exited(0) => text.parse::<u64>().map_err(|_| {
+            FileError::Protocol(format!("stat on {remote} printed {text:?}, not a size"))
+        }),
+        ShellEnd::Exited(_) => Err(FileError::Device(format!(
+            "cannot stat {remote}: {}",
+            crate::device::devtools::preview(text.as_bytes())
+        ))),
+        end => Err(FileError::Transport(format!(
+            "stat {remote} ended without an exit status ({end:?})"
+        ))),
+    }
+}
+
 /// The device's own type name for one path (`stat -c %F`), used to refuse non-files before a pull.
 pub(crate) fn remote_kind(
     conn: &mut HdcConn,
@@ -423,6 +668,7 @@ pub(crate) fn remote_kind(
 ///
 /// A device symlink must not become a local regular file (or directory); a FIFO must not be
 /// opened. The preflight costs one `stat` and happens before the file channel is opened.
+#[allow(dead_code)] // kept for callers that pull without the documented switches
 pub(crate) fn pull_checked(
     conn: &mut HdcConn,
     remote: &str,
@@ -436,7 +682,25 @@ pub(crate) fn pull_checked(
             "device entry is a {kind} at {remote}: only regular files are transferred \\             (symlinks are not followed)"
         )));
     }
-    pull(conn, remote, local, progress)
+    pull_with(conn, remote, local, &PullOptions::default(), progress)
+}
+
+/// `pull_checked` with the documented `-a/-z/-m/-cwd` switches.
+pub(crate) fn pull_checked_with(
+    conn: &mut HdcConn,
+    remote: &str,
+    local: &Path,
+    idle: Duration,
+    options: &PullOptions<'_>,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<TransferReport, FileError> {
+    let kind = remote_kind(conn, remote, idle)?;
+    if !matches!(kind.as_str(), "regular file" | "regular empty file") {
+        return Err(FileError::Unsupported(format!(
+            "device entry is a {kind} at {remote}: only regular files are transferred (symlinks are not followed)"
+        )));
+    }
+    pull_with(conn, remote, local, options, progress)
 }
 
 pub(crate) fn push(
@@ -467,9 +731,17 @@ pub(crate) fn push(
         .unwrap_or("file");
 
     let channel = new_channel_id();
-    let config = transfer_config(size, remote, name, options);
+    let config = transfer_config(size, remote, name, options, &metadata);
     conn.send_packet(frame(channel, CMD_KERNEL_WAKEUP_SLAVETASK), &[])
         .map_err(FileError::Transport)?;
+    if options.mode_sync {
+        // `-m`: the mode frame precedes the config; the slave answers it, then the config
+        // follows (`file.cpp:CheckMaster` and `FileModeSync`).
+        let mode = local_file_mode(name, &metadata);
+        conn.send_packet(frame(channel, CMD_FILE_MODE), &serialize_file_mode(&mode))
+            .map_err(FileError::Transport)?;
+        await_mode_ack(conn, channel)?;
+    }
     conn.send_packet(frame(channel, CMD_FILE_CHECK), &config)
         .map_err(FileError::Transport)?;
     await_begin(conn, channel)?;
@@ -483,13 +755,24 @@ pub(crate) fn push(
             break;
         }
         hasher.update(&buffer[..filled]);
-        let mut payload = Vec::with_capacity(FILE_PACKAGE_HEAD + filled);
+        // `-z`: LZ4 each chunk; an incompressible chunk falls back to COMPRESS_NONE exactly as
+        // the reference encoder does (`transfer.cpp:SendIOPayload`).
+        let compressed = if options.compress {
+            crate::device::lz4::compress_block(&buffer[..filled])
+        } else {
+            None
+        };
+        let (compress_type, body): (u64, &[u8]) = match compressed.as_deref() {
+            Some(bytes) => (1, bytes),
+            None => (0, &buffer[..filled]),
+        };
+        let mut payload = Vec::with_capacity(FILE_PACKAGE_HEAD + body.len());
         put_uint(&mut payload, 1, sent);
-        put_uint(&mut payload, 2, 0); // compressType: none
-        put_uint(&mut payload, 3, filled as u64); // compressSize
+        put_uint(&mut payload, 2, compress_type);
+        put_uint(&mut payload, 3, body.len() as u64); // compressSize
         put_uint(&mut payload, 4, filled as u64); // uncompressSize
         payload.resize(FILE_PACKAGE_HEAD, 0);
-        payload.extend_from_slice(&buffer[..filled]);
+        payload.extend_from_slice(body);
         conn.send_packet(frame(channel, CMD_FILE_DATA), &payload)
             .map_err(FileError::Transport)?;
         sent += filled as u64;
@@ -499,6 +782,15 @@ pub(crate) fn push(
         .map_err(FileError::Transport)?;
     let device_message = await_finish(conn, channel)?;
     close_channel(conn, channel);
+    if options.verify_size {
+        let written = device_file_size(conn, remote, 10)?;
+        if written != sent {
+            return Err(FileError::SizeMismatch {
+                expected: sent,
+                actual: written,
+            });
+        }
+    }
     Ok(TransferReport {
         bytes: sent,
         sha256: hex(&hasher.finalize()),
@@ -533,6 +825,43 @@ impl PartFile {
             file: Some(file),
             committed: false,
         })
+    }
+
+    /// The open descriptor, for the `-m`/`-a` metadata calls.
+    fn fd(&self) -> Option<i32> {
+        self.file.as_ref().map(|file| file.as_raw_fd())
+    }
+
+    /// Apply the `-m` mode and the `-a` timestamp to the staged file, before it is renamed.
+    /// `chown`/`chmod` failures are best effort (the daemon ignores them the same way:
+    /// `transfer.cpp:577-591`); the bytes are already committed and the CLI reports the mode
+    /// only when the device applies it.
+    #[allow(unsafe_code)] // documented site: fchmod/fchown/futimens on the staged fd
+    fn apply_meta(&mut self, mode: Option<&FileMode>, config: &TransferConfig) {
+        let Some(fd) = self.fd() else {
+            return;
+        };
+        if let Some(mode) = mode {
+            unsafe {
+                libc::fchmod(fd, (mode.perm & 0o7777) as libc::mode_t);
+                libc::fchown(fd, mode.uid as libc::uid_t, mode.gid as libc::gid_t);
+            }
+        }
+        if config.hold_timestamp && config.mtime != 0 {
+            let times = [
+                libc::timespec {
+                    tv_sec: (config.atime / 1_000_000_000) as libc::time_t,
+                    tv_nsec: (config.atime % 1_000_000_000) as libc::c_long,
+                },
+                libc::timespec {
+                    tv_sec: (config.mtime / 1_000_000_000) as libc::time_t,
+                    tv_nsec: (config.mtime % 1_000_000_000) as libc::c_long,
+                },
+            ];
+            unsafe {
+                libc::futimens(fd, times.as_ptr());
+            }
+        }
     }
 
     fn write_all(&mut self, data: &[u8]) -> Result<(), FileError> {
@@ -592,7 +921,7 @@ fn sync_dir(dir: &Path) {
     }
 }
 
-fn parse_data(payload: &[u8]) -> Result<(u64, &[u8]), FileError> {
+fn parse_data(payload: &[u8]) -> Result<(u64, Vec<u8>), FileError> {
     if payload.len() < FILE_PACKAGE_HEAD {
         return Err(FileError::Protocol(format!(
             "data frame is {} bytes, shorter than its {FILE_PACKAGE_HEAD}-byte header",
@@ -627,16 +956,6 @@ fn parse_data(payload: &[u8]) -> Result<(u64, &[u8]), FileError> {
             _ => {}
         }
     }
-    if compress != 0 {
-        return Err(FileError::Unsupported(format!(
-            "compressed transfer (compressType {compress}) is not supported"
-        )));
-    }
-    if compress_size != uncompress_size {
-        return Err(FileError::Protocol(format!(
-            "compressed and uncompressed sizes disagree: {compress_size} != {uncompress_size}"
-        )));
-    }
     let end = FILE_PACKAGE_HEAD + compress_size as usize;
     if payload.len() < end {
         return Err(FileError::Protocol(format!(
@@ -644,7 +963,31 @@ fn parse_data(payload: &[u8]) -> Result<(u64, &[u8]), FileError> {
             payload.len() - FILE_PACKAGE_HEAD
         )));
     }
-    Ok((index, &payload[FILE_PACKAGE_HEAD..end]))
+    let body = &payload[FILE_PACKAGE_HEAD..end];
+    match compress {
+        0 => {
+            if compress_size != uncompress_size {
+                return Err(FileError::Protocol(format!(
+                    "compressed and uncompressed sizes disagree: {compress_size} != {uncompress_size}"
+                )));
+            }
+            Ok((index, body.to_vec()))
+        }
+        1 => {
+            // `COMPRESS_LZ4` (`transfer.h`): the daemon compressed this frame with `-z`.
+            if uncompress_size as usize > 64 * 1024 * 1024 {
+                return Err(FileError::Protocol(format!(
+                    "data frame declares an implausible {uncompress_size} uncompressed bytes"
+                )));
+            }
+            let clear = crate::device::lz4::decompress_block(body, uncompress_size as usize)
+                .map_err(|error| FileError::Protocol(format!("lz4: {error}")))?;
+            Ok((index, clear))
+        }
+        other => Err(FileError::Unsupported(format!(
+            "compressed transfer (compressType {other}) is not supported"
+        ))),
+    }
 }
 
 /// Pull one device file into `local`, replacing it only after the whole transfer verified.
@@ -654,7 +997,59 @@ pub(crate) fn pull(
     local: &Path,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<TransferReport, FileError> {
+    pull_with(conn, remote, local, &PullOptions::default(), progress)
+}
+
+/// The `file recv` command line the daemon's master parses: switches first, the two path
+/// arguments last (`file.cpp:ParseMasterParameters` / `ValidateAndSetPaths`).
+fn pull_command(remote: &str, options: &PullOptions<'_>) -> Vec<u8> {
+    let mut parts: Vec<String> = vec!["file".to_string(), "recv".to_string()];
+    if options.hold_timestamp {
+        parts.push("-a".to_string());
+    }
+    if options.compress {
+        parts.push("-z".to_string());
+    }
+    if options.mode_sync {
+        parts.push("-m".to_string());
+    }
+    if let Some(cwd) = options.client_cwd {
+        if cwd.chars().any(char::is_whitespace) {
+            parts.push("\"-cwd\"".to_string());
+        } else {
+            parts.push("-cwd".to_string());
+        }
+        parts.push(if cwd.chars().any(char::is_whitespace) {
+            format!("\"{cwd}\"")
+        } else {
+            cwd.to_string()
+        });
+    }
+    parts.push(format!("\"{remote}\""));
+    parts.push(format!("\"{remote}\""));
+    let mut cmdline = parts.join(" ").into_bytes();
+    cmdline.push(0);
+    cmdline
+}
+
+/// Pull with the documented switches (`-a/-z/-m/-cwd`). The daemon is the master here, so the
+/// switches travel in the `CMD_FILE_INIT` command line and its `TransferConfig`/`FileMode`
+/// frames carry the metadata back.
+pub(crate) fn pull_with(
+    conn: &mut HdcConn,
+    remote: &str,
+    local: &Path,
+    options: &PullOptions<'_>,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<TransferReport, FileError> {
     validate_remote(remote)?;
+    if let Some(cwd) = options.client_cwd {
+        if cwd.contains('"') || cwd.contains('\0') {
+            return Err(FileError::InvalidArgument(
+                "--cwd contains a double quote or NUL".to_string(),
+            ));
+        }
+    }
     let name = local
         .file_name()
         .ok_or_else(|| FileError::InvalidArgument(format!("no file name: {}", local.display())))?;
@@ -666,11 +1061,11 @@ pub(crate) fn pull(
     let channel = new_channel_id();
     // The daemon takes the second-to-last argument as the path to open; both positions name the
     // same device path so the command line is unambiguous. Its parser understands double quotes.
-    let mut cmdline = format!("file recv \"{remote}\" \"{remote}\"").into_bytes();
-    cmdline.push(0);
+    let cmdline = pull_command(remote, options);
     conn.send_packet(frame(channel, CMD_FILE_INIT), &cmdline)
         .map_err(FileError::Transport)?;
-    let size = await_check(conn, channel)?;
+    let (config, file_mode) = await_config(conn, channel)?;
+    let size = config.file_size;
 
     let mut part = PartFile::create(parent, name)?;
     // Feature flags: no huge buffer, no compression, no sandbox capability.
@@ -691,8 +1086,8 @@ pub(crate) fn pull(
                         actual: index,
                     });
                 }
-                part.write_all(data)?;
-                hasher.update(data);
+                part.write_all(&data)?;
+                hasher.update(&data);
                 received += data.len() as u64;
                 progress(received, size);
             }
@@ -723,6 +1118,9 @@ pub(crate) fn pull(
             actual: received,
         });
     }
+    // `-m` mode and `-a` timestamps are applied while the staged file is still open, before the
+    // rename that makes it the destination.
+    part.apply_meta(file_mode.as_ref(), &config);
     // The host is the slave here: once every byte is in, its IO is what a `FINISH(1)` marker
     // reports, and the device (master) answers with `FINISH(0)` before closing the task.
     conn.send_packet(frame(channel, CMD_FILE_FINISH), &[1])

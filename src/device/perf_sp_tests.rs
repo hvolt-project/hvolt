@@ -136,7 +136,7 @@ fn collect_parses_two_samples_and_verifies_the_csv_is_gone() {
     let mut conn = daemon.connect();
     let scratch = Scratch::new("sp-ok");
     let out = scratch.file("sp.json");
-    let request = SpRequest::new(2, "cpu").expect("request");
+    let request = SpRequest::new(2, "cpu", None).expect("request");
     let series = perf_sp::collect(&mut conn, &request, &out, IDLE).expect("collect");
     assert_eq!(series.samples.len(), 2);
     assert_eq!(series.samples[0].total_pct.as_deref(), Some("42.86"));
@@ -177,7 +177,7 @@ fn an_existing_csv_is_refused_before_any_collection() {
     let mut conn = daemon.connect();
     let scratch = Scratch::new("sp-exists");
     let out = scratch.file("sp.json");
-    let request = SpRequest::new(2, "cpu").expect("request");
+    let request = SpRequest::new(2, "cpu", None).expect("request");
     match perf_sp::collect(&mut conn, &request, &out, IDLE) {
         Err(SpError::Usage(text)) => assert!(text.contains("already exists"), "{text}"),
         other => panic!("expected a usage error, got {other:?}"),
@@ -214,7 +214,7 @@ fn a_truncated_run_is_a_protocol_error_and_still_cleans_up() {
     let mut conn = daemon.connect();
     let scratch = Scratch::new("sp-truncated");
     let out = scratch.file("sp.json");
-    let request = SpRequest::new(2, "cpu").expect("request");
+    let request = SpRequest::new(2, "cpu", None).expect("request");
     match perf_sp::collect(&mut conn, &request, &out, IDLE) {
         Err(SpError::Protocol(text)) => assert!(text.contains("command exec finished!"), "{text}"),
         other => panic!("expected a protocol error, got {other:?}"),
@@ -248,7 +248,7 @@ fn a_failed_cleanup_verification_stops_with_the_raw_text() {
     let mut conn = daemon.connect();
     let scratch = Scratch::new("sp-cleanup");
     let out = scratch.file("sp.json");
-    let request = SpRequest::new(2, "cpu").expect("request");
+    let request = SpRequest::new(2, "cpu", None).expect("request");
     match perf_sp::collect(&mut conn, &request, &out, IDLE) {
         Err(SpError::Protocol(text)) => assert!(text.contains("still exists"), "{text}"),
         other => panic!("expected a cleanup error, got {other:?}"),
@@ -257,12 +257,110 @@ fn a_failed_cleanup_verification_stops_with_the_raw_text() {
 }
 
 #[test]
-fn mem_is_refused_and_bounds_are_enforced_before_the_device() {
-    assert!(matches!(SpRequest::new(2, "mem"), Err(SpError::Usage(_))));
-    assert!(matches!(SpRequest::new(0, "cpu"), Err(SpError::Usage(_))));
-    assert!(matches!(SpRequest::new(601, "cpu"), Err(SpError::Usage(_))));
-    assert!(matches!(SpRequest::new(2, ""), Err(SpError::Usage(_))));
-    assert!(matches!(SpRequest::new(2, "gpu"), Err(SpError::Usage(_))));
-    let ok = SpRequest::new(2, "cpu").expect("valid");
+fn metrics_and_bounds_are_enforced_before_the_device() {
+    // The flags the guide documents for per-second sampling are accepted…
+    for metric in ["cpu", "mem", "temp", "gpu", "ddr", "net"] {
+        assert!(SpRequest::new(2, metric, None).is_ok(), "{metric}");
+    }
+    // …and the ones outside this slice are named, not guessed.
+    assert!(matches!(
+        SpRequest::new(2, "fps", None),
+        Err(SpError::Usage(_))
+    ));
+    assert!(matches!(
+        SpRequest::new(2, "threads", None),
+        Err(SpError::Usage(_))
+    ));
+    assert!(matches!(
+        SpRequest::new(0, "cpu", None),
+        Err(SpError::Usage(_))
+    ));
+    assert!(matches!(
+        SpRequest::new(601, "cpu", None),
+        Err(SpError::Usage(_))
+    ));
+    assert!(matches!(
+        SpRequest::new(2, "", None),
+        Err(SpError::Usage(_))
+    ));
+    let ok = SpRequest::new(2, "cpu", None).expect("valid");
     assert_eq!(ok.argv(), vec!["SP_daemon", "-N", "2", "-c"]);
+    assert_eq!(ok.metric_names(), vec!["cpu"]);
+}
+
+#[test]
+fn mem_and_bundle_add_the_documented_argv() {
+    // `SP_daemon -N 2 -PKG ohos.samples.ecg -r` (smartperf-guidelines.md §Basic Collection).
+    let request = SpRequest::new(2, "mem", Some("ohos.samples.ecg")).expect("mem");
+    assert_eq!(
+        request.argv(),
+        vec!["SP_daemon", "-N", "2", "-PKG", "ohos.samples.ecg", "-r"]
+    );
+    assert_eq!(request.metric_names(), vec!["mem"]);
+    // Combined metrics keep the caller's order and are deduplicated.
+    let combined = SpRequest::new(1, "cpu,mem,cpu,net", None).expect("combined");
+    assert_eq!(combined.metric_names(), vec!["cpu", "mem", "net"]);
+    assert_eq!(
+        combined.argv(),
+        vec!["SP_daemon", "-N", "1", "-c", "-r", "-net"]
+    );
+    // A bundle name is validated, not spliced into the argv unchecked.
+    assert!(matches!(
+        SpRequest::new(1, "cpu", Some("bad name;rm")),
+        Err(SpError::Usage(_))
+    ));
+}
+
+#[test]
+fn a_mem_only_sample_parses_its_timestamp_blocks() {
+    // The documented `SP_daemon -N 2 -r` frame (smartperf-guidelines.md §Basic Collection).
+    let text = "order:0 timestamp=1705041562521
+order:1 memAvailable=7339224
+order:2 memFree=7164708
+order:3 memTotal=11641840
+
+order:0 timestamp=1705041563527
+order:1 memAvailable=7339136
+order:2 memFree=7164684
+order:3 memTotal=11641840
+
+command exec finished!
+";
+    let parsed = perf_sp::parse(text).expect("parse");
+    assert_eq!(parsed.samples.len(), 2);
+    assert_eq!(parsed.samples[0].ts_ms, Some(1_705_041_562_521));
+    assert_eq!(
+        parsed.values[0].get("memAvailable").map(String::as_str),
+        Some("7339224")
+    );
+    assert!(
+        parsed.samples[0].total_pct.is_none(),
+        "no cpu fields in a mem run"
+    );
+    assert!(parsed.values[1].contains_key("memTotal"));
+}
+
+#[test]
+fn a_combined_cpu_and_mem_block_stays_one_sample() {
+    // A trailing `timestamp` (this device's order) closes a sample instead of opening a new one.
+    let text = "order:0 TotalcpuUsage=42.857143
+order:1 cpu0Frequency=558000
+order:2 cpu0Usage=0.000000
+order:3 memAvailable=7339224
+order:4 timestamp=1796949541603
+
+order:0 TotalcpuUsage=40.299750
+order:1 cpu0Frequency=558000
+order:2 cpu0Usage=10.000000
+order:3 memAvailable=7339136
+order:4 timestamp=1796949542604
+command exec finished!
+";
+    let parsed = perf_sp::parse(text).expect("parse");
+    assert_eq!(parsed.samples.len(), 2);
+    assert_eq!(parsed.samples[0].total_pct.as_deref(), Some("42.86"));
+    assert_eq!(
+        parsed.values[0].get("memAvailable").map(String::as_str),
+        Some("7339224")
+    );
 }

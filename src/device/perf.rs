@@ -229,13 +229,13 @@ pub(crate) fn run(
             "bytes": body.len(),
             "sha256": sha256,
         },
+        "truncated": false,
+        "truncation_reason": null,
         "csv": csv_path.map(|path| serde_json::json!({
             "path": path.display().to_string(),
             "bytes": std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
             "sha256": csv_sha256,
         })),
-        "truncated": false,
-        "truncation_reason": null,
         "boundaries": {
             "max_duration_s": PERF_MAX_DURATION_S,
             "min_interval_ms": PERF_MIN_INTERVAL_MS,

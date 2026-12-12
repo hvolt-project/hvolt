@@ -71,6 +71,12 @@ pub(crate) const CMD_KERNEL_ECHO_RAW: u16 = 10;
 /// the daemon's statistic table maps it to `FILE_RECV_COUNT`, and its handler
 /// opens the named path as the transfer source.
 pub const CMD_FILE_INIT: u16 = 3000;
+/// `CMD_FILE_MODE` — the `-m` mode-sync handshake: a serialized `FileMode` before the
+/// `TransferConfig` (`define_enum.h: 3006`, `hdc:src/common/file.cpp` `CheckMaster`).
+pub const CMD_FILE_MODE: u16 = 3006;
+/// `CMD_DIR_MODE` — a directory's `FileMode` during a `-m` directory transfer
+/// (`define_enum.h: 3007`); the single-file path only sees it if a peer sends one.
+pub const CMD_DIR_MODE: u16 = 3007;
 /// `CMD_FILE_CHECK` — announce a *push* with its `TransferConfig` (`define_enum.h: 3001`; the
 /// daemon maps it to `FILE_SEND_COUNT` and answers with `CMD_FILE_BEGIN`).
 pub const CMD_FILE_CHECK: u16 = 3001;
@@ -89,6 +95,12 @@ pub const HEARTBEAT_FLAG: u16 = 5000;
 pub const CMD_APP_BEGIN: u16 = 3502;
 /// `CMD_APP_DATA` — the package bytes.
 pub const CMD_APP_DATA: u16 = 3503;
+/// `CMD_APP_FINISH` — the installer's verdict (`daemon_app.cpp:AsyncInstallFinish`).
+///
+/// Test-only: the loopback daemon sends it, while the client reads the verdict frame whatever
+/// its command flag is, so the constant has no production reader.
+#[cfg(test)]
+pub const CMD_APP_FINISH: u16 = 3504;
 /// Bytes reserved in front of the file body for the serialised `TransferPayload`
 /// (`transfer.h: payloadPrefixReserve = 64`; the daemon parses the first 64 bytes and rejects a
 /// header that does not fit, `transfer.cpp`).
@@ -536,9 +548,60 @@ pub fn open_session(
     identity: &HostIdentity,
     timeout: Duration,
 ) -> Result<HdcConn, String> {
+    Ok(open_session_report(addr, version, Some(identity), timeout)?.0)
+}
+
+/// Open a session and keep the daemon's last handshake reply (its version, auth state).
+///
+/// `identity` is optional so callers that only need the opening capability exchange
+/// (`checkserver`, `device list` discovery) can stop there; a daemon that then demands a key
+/// fails with a named error instead of signing with an empty identity.
+pub fn open_session_report(
+    addr: &str,
+    version: &str,
+    identity: Option<&HostIdentity>,
+    timeout: Duration,
+) -> Result<(HdcConn, SessionHandShake), String> {
     let mut conn = HdcConn::connect_device(addr, timeout)?;
-    handshake(&mut conn, addr, version, identity)?;
-    Ok(conn)
+    let reply = handshake(&mut conn, addr, version, identity)?;
+    Ok((conn, reply))
+}
+
+/// What a daemon answered to the opening capability frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerProbe {
+    /// Protocol version the daemon echoed (empty on old builds).
+    pub version: String,
+    /// `AuthType` the daemon is in: `AUTH_PUBLICKEY` (3) wants our key, `AUTH_OK` (4) trusts us.
+    pub auth_type: u32,
+    /// The banner, always `OHOS HDC` for a real daemon.
+    pub banner: String,
+    /// The connect key the daemon echoed.
+    pub connect_key: String,
+}
+
+/// Check that an hdc daemon answers at `addr` without authenticating.
+///
+/// One opening frame, one reply: the `checkserver` and discovery probe. A TCP port that
+/// answers with anything other than the hdc banner is rejected, so a random service is never
+/// reported as a device.
+pub fn probe_server(addr: &str, version: &str, timeout: Duration) -> Result<ServerProbe, String> {
+    let mut conn = HdcConn::connect_device(addr, timeout)?;
+    let session_id: u32 = rand::random::<u32>() & 0x7fff_ffff;
+    conn.set_session_id(session_id);
+    let reply = opening_frame(&mut conn, addr, version, session_id)?;
+    if reply.banner != HANDSHAKE_MESSAGE {
+        return Err(format!(
+            "{addr} answered {:?}, not the hdc banner {HANDSHAKE_MESSAGE:?}",
+            reply.banner
+        ));
+    }
+    Ok(ServerProbe {
+        version: reply.version,
+        auth_type: reply.auth_type,
+        banner: reply.banner,
+        connect_key: reply.connect_key,
+    })
 }
 
 /// Run a command and hand its output over as it arrives.
@@ -560,7 +623,7 @@ where
     F: FnMut(&str),
 {
     let mut conn = HdcConn::connect_device(addr, Duration::from_secs(10))?;
-    handshake(&mut conn, addr, version, identity)?;
+    handshake(&mut conn, addr, version, Some(identity))?;
     let channel = new_channel_id();
     let protect = PayloadProtect {
         channel_id: channel,
@@ -603,9 +666,38 @@ pub fn install(
     package: &std::path::Path,
     timeout: Duration,
 ) -> Result<String, String> {
-    let data = std::fs::read(package).map_err(|e| format!("read {}: {e}", package.display()))?;
+    install_with_options(addr, version, identity, package, "", timeout)
+}
+
+/// [`install`] with the option string `hdc install` would forward.
+///
+/// `hdc install -r -u 100 x.hap` sets `TransferConfig.options = "-r -u 100"` on the host
+/// (`src/host/host_app.cpp:BeginInstall` keeps every token that starts with `-`), and the daemon
+/// expands that string to `bm install -r -u 100 -p <staging>`
+/// (`src/daemon/daemon_app.cpp:PackageShell`). The field is part of a device-side command line:
+/// callers pass tokens they built themselves (switches and a numeric user id), never user text.
+pub fn install_with_options(
+    addr: &str,
+    version: &str,
+    identity: &HostIdentity,
+    package: &std::path::Path,
+    options: &str,
+    timeout: Duration,
+) -> Result<String, String> {
     let mut conn = HdcConn::connect_device(addr, timeout)?;
-    handshake(&mut conn, addr, version, identity)?;
+    handshake(&mut conn, addr, version, Some(identity))?;
+    install_on(&mut conn, package, options, timeout)
+}
+
+/// The transfer itself on an already authenticated connection: what
+/// [`install_with_options`] runs after the handshake, and the test seam for the loopback daemon.
+pub(crate) fn install_on(
+    conn: &mut HdcConn,
+    package: &std::path::Path,
+    options: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    let data = std::fs::read(package).map_err(|e| format!("read {}: {e}", package.display()))?;
     let channel = new_channel_id();
     let frame = |cmd: u16| PayloadProtect {
         channel_id: channel,
@@ -636,7 +728,7 @@ pub fn install(
     put_uint(&mut config, 1, data.len() as u64);
     put_uint(&mut config, 2, 0);
     put_uint(&mut config, 3, 0);
-    put_str(&mut config, 4, "");
+    put_str(&mut config, 4, options);
     put_str(&mut config, 5, "");
     put_str(&mut config, 6, &staging);
     put_uint(&mut config, 7, 0);
@@ -746,19 +838,49 @@ pub fn install(
     Ok(text)
 }
 
+/// Send only the opening capability frame; the daemon answers with its auth state.
+///
+/// This buf is mandatory: `HdcDaemon::GetServerCapability` only selects RSA_3072_SHA512 when
+/// it can parse a TLV map carrying `authtype=1`; with an empty buf it logs "maybe old version
+/// client", verifies against the legacy RSA_ENCRYPT scheme, and our SHA-512 signature fails
+/// (`HandDaemonAuthSignature auth failed`).
+fn opening_frame(
+    conn: &mut HdcConn,
+    addr: &str,
+    version: &str,
+    session_id: u32,
+) -> Result<SessionHandShake, String> {
+    let message = SessionHandShake {
+        banner: HANDSHAKE_MESSAGE.to_string(),
+        auth_type: AUTH_NONE,
+        session_id,
+        connect_key: addr.to_string(),
+        buf: opening_buf(version),
+        version: version.to_string(),
+    };
+    exchange(conn, &message)
+}
+
 /// The three-step auth exchange on an already-open connection.
 fn handshake(
     conn: &mut HdcConn,
     addr: &str,
     version: &str,
-    identity: &HostIdentity,
-) -> Result<(), String> {
+    identity: Option<&HostIdentity>,
+) -> Result<SessionHandShake, String> {
     // A fresh id every connection: the daemon keeps per-session auth state, and reusing an id
     // that already authenticated makes it answer `... is already, ... refused!`.
     let session_id: u32 = rand::random::<u32>() & 0x7fff_ffff;
     conn.set_session_id(session_id);
-    let hostname = host_name();
 
+    // Step 1: capabilities. The daemon answers with the auth state it wants.
+    let mut reply = opening_frame(conn, addr, version, session_id)?;
+    if opening_reply_outcome(&reply)? {
+        return Ok(reply);
+    }
+    let identity = identity
+        .ok_or_else(|| format!("{addr} requires authentication, but no host identity was given"))?;
+    let hostname = host_name();
     let step = |buf: String, auth_type: u32| SessionHandShake {
         banner: HANDSHAKE_MESSAGE.to_string(),
         auth_type,
@@ -767,17 +889,6 @@ fn handshake(
         buf,
         version: version.to_string(),
     };
-
-    // Step 1: capabilities. The daemon answers with the auth state it wants.
-    // This buf is mandatory: `HdcDaemon::GetServerCapability` only selects
-    // RSA_3072_SHA512 when it can parse a TLV map carrying `authtype=1`;
-    // with an empty buf it logs "maybe old version client", verifies against
-    // the legacy RSA_ENCRYPT scheme, and our SHA-512 signature fails
-    // (`HandDaemonAuthSignature auth failed`).
-    let mut reply = exchange(conn, &step(opening_buf(version), AUTH_NONE))?;
-    if opening_reply_outcome(&reply)? {
-        return Ok(());
-    }
 
     // Step 2: the public key. The daemon answers with a 20-byte challenge token.
     reply = exchange(
@@ -788,7 +899,7 @@ fn handshake(
     // skips the challenge: the daemon log shows `RsaSignVerify: sign verify success`
     // followed by `auth success`, so treating that as a failure drops a working session.
     if reply.auth_type == AUTH_OK {
-        return Ok(());
+        return Ok(reply);
     }
     if reply.auth_type != AUTH_SIGNATURE {
         return Err(format!(
@@ -814,7 +925,7 @@ fn handshake(
         ));
     }
 
-    Ok(())
+    Ok(reply)
 }
 
 fn exchange(conn: &mut HdcConn, message: &SessionHandShake) -> Result<SessionHandShake, String> {

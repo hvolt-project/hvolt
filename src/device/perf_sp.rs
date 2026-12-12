@@ -1,4 +1,10 @@
-//! `device perf sp`: one minimal SmartPerf collection (`SP_daemon -N <n> -c`), CPU only.
+//! `device perf sp`: one bounded SmartPerf collection (`SP_daemon -N <n> [metrics…]`).
+//!
+//! The metrics this slice exposes are the flags the upstream guide documents for per-second
+//! sampling with no extra precondition: `-c` (CPU), `-r` (memory), `-t` (temperature), `-g`
+//! (GPU), `-d` (DDR) and `-net` (traffic), with an optional `-PKG <bundle>` for the per-process
+//! readings. `-f` (FPS) needs the target on screen, `-fds` needs root, `-threads`/`-ci` and the
+//! daemon/socket modes (`-start`, `-server`, `-OUT`, `-snapshot`) are outside this slice.
 //!
 //! Device file lifecycle (user-authorized): before the run the tool refuses if
 //! `/data/local/tmp/data.csv` already exists; after the run it always removes that file and
@@ -25,13 +31,55 @@ pub(crate) const SP_CSV: &str = "/data/local/tmp/data.csv";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpMetric {
+    /// `-c`: CPU frequency and usage (system, plus the target when a bundle is given).
     Cpu,
+    /// `-r`: memory (system totals; process PSS fields when a bundle is given).
+    Mem,
+    /// `-t`: GPU and SoC temperature.
+    Temp,
+    /// `-g`: GPU frequency and load (not every device exposes it).
+    Gpu,
+    /// `-d`: DDR information.
+    Ddr,
+    /// `-net`: uplink/downlink traffic.
+    Net,
 }
 
 impl SpMetric {
     pub(crate) fn flag(self) -> &'static str {
         match self {
             SpMetric::Cpu => "-c",
+            SpMetric::Mem => "-r",
+            SpMetric::Temp => "-t",
+            SpMetric::Gpu => "-g",
+            SpMetric::Ddr => "-d",
+            SpMetric::Net => "-net",
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            SpMetric::Cpu => "cpu",
+            SpMetric::Mem => "mem",
+            SpMetric::Temp => "temp",
+            SpMetric::Gpu => "gpu",
+            SpMetric::Ddr => "ddr",
+            SpMetric::Net => "net",
+        }
+    }
+
+    /// The metric names this slice accepts (the flags `SP_daemon` documents for per-second
+    /// sampling; `-f/-fps` needs the target on screen, `-fds` needs root, `-threads`/`-ci` are
+    /// not part of this slice).
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "cpu" => Some(SpMetric::Cpu),
+            "mem" => Some(SpMetric::Mem),
+            "temp" => Some(SpMetric::Temp),
+            "gpu" => Some(SpMetric::Gpu),
+            "ddr" => Some(SpMetric::Ddr),
+            "net" => Some(SpMetric::Net),
+            _ => None,
         }
     }
 }
@@ -40,51 +88,76 @@ impl SpMetric {
 pub(crate) struct SpRequest {
     pub samples: u64,
     pub metrics: Vec<SpMetric>,
+    /// `-PKG`: one bundle; without it the device reports system-wide values only.
+    pub bundle: Option<String>,
 }
 
 impl SpRequest {
-    pub(crate) fn new(samples: u64, metrics: &str) -> Result<Self, SpError> {
+    pub(crate) fn new(samples: u64, metrics: &str, bundle: Option<&str>) -> Result<Self, SpError> {
         if !(1..=SP_MAX_SAMPLES).contains(&samples) {
             return Err(SpError::Usage(format!(
                 "samples must be 1..={SP_MAX_SAMPLES}, got {samples}"
             )));
         }
-        let mut parsed = Vec::new();
+        let mut parsed: Vec<SpMetric> = Vec::new();
         for name in metrics.split(',') {
-            match name.trim() {
-                "cpu" => parsed.push(SpMetric::Cpu),
-                "mem" => {
-                    return Err(SpError::Usage(
-                        "mem is not enabled: SP_daemon -r broke the transport on this device \
-                         (TransportBroken), so this slice only collects CPU"
-                            .to_string(),
-                    ))
-                }
-                other => {
-                    return Err(SpError::Usage(format!(
-                        "unknown metric {other:?}: this slice supports cpu"
-                    )))
-                }
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let Some(metric) = SpMetric::parse(name) else {
+                return Err(SpError::Usage(format!(
+                    "unknown metric {name:?}: this slice supports cpu, mem, temp, gpu, ddr, net"
+                )));
+            };
+            if !parsed.contains(&metric) {
+                parsed.push(metric);
             }
         }
         if parsed.is_empty() {
             return Err(SpError::Usage("no metric given".to_string()));
         }
+        let bundle = bundle
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                if name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                {
+                    Ok(name.to_string())
+                } else {
+                    Err(SpError::Usage(format!(
+                        "invalid bundle name {name:?}: letters, digits, `.`, `_` and `-` only"
+                    )))
+                }
+            })
+            .transpose()?;
         Ok(Self {
             samples,
             metrics: parsed,
+            bundle,
         })
     }
 
-    /// The exact device argv: `SP_daemon -N <n> -c`.
+    /// The exact device argv: `SP_daemon -N <n> [-PKG <bundle>] <metric flags…>`.
     pub(crate) fn argv(&self) -> Vec<String> {
         let mut argv = vec![
             "SP_daemon".to_string(),
             "-N".to_string(),
             self.samples.to_string(),
         ];
+        if let Some(bundle) = &self.bundle {
+            argv.push("-PKG".to_string());
+            argv.push(bundle.clone());
+        }
         argv.extend(self.metrics.iter().map(|metric| metric.flag().to_string()));
         argv
+    }
+
+    /// The metric names, as the manifest and the series record them.
+    pub(crate) fn metric_names(&self) -> Vec<&'static str> {
+        self.metrics.iter().map(|metric| metric.as_str()).collect()
     }
 }
 
@@ -259,6 +332,7 @@ pub(crate) fn collect(
         samples,
         raw_keys,
         boundaries,
+        values,
     } = parse(&output)?;
     if samples.len() as u64 != request.samples {
         return Err(SpError::Protocol(format!(
@@ -273,6 +347,7 @@ pub(crate) fn collect(
         &version,
         request,
         &samples,
+        &values,
         &raw_keys,
         &boundaries,
     );
@@ -286,7 +361,11 @@ pub(crate) fn collect(
         "command": ["device", "perf", "sp"],
         "device_argv": request.argv(),
         "tool": {"name": "SP_daemon", "version": version},
-        "request": {"samples": request.samples, "metrics": ["cpu"]},
+        "request": {
+            "samples": request.samples,
+            "metrics": request.metric_names(),
+            "bundle": request.bundle,
+        },
         "series": {"path": json_path.display().to_string(), "bytes": body.len(), "sha256": sha256},
         "cleanup": {"path": SP_CSV, "verified_absent": true},
         "truncated": false,
@@ -315,12 +394,14 @@ pub(crate) fn series_json(
     version: &str,
     request: &SpRequest,
     samples: &[SpSample],
+    values: &[std::collections::BTreeMap<String, String>],
     raw_keys: &[String],
     boundaries: &[String],
 ) -> serde_json::Value {
     let rows: Vec<serde_json::Value> = samples
         .iter()
-        .map(|sample| {
+        .zip(values.iter())
+        .map(|(sample, values)| {
             let cores: Vec<serde_json::Value> = sample
                 .cores
                 .iter()
@@ -336,13 +417,23 @@ pub(crate) fn series_json(
                 "index": sample.index,
                 "ts_ms": sample.ts_ms,
                 "cpu": {"total_pct": sample.total_pct, "cores": cores},
+                "mem": metric_fields(values, MEM_KEYS),
+                "temp": metric_fields(values, TEMP_KEYS),
+                "gpu": metric_fields(values, GPU_KEYS),
+                "ddr": metric_fields(values, DDR_KEYS),
+                "net": metric_fields(values, NET_KEYS),
+                "values": values,
             })
         })
         .collect();
     serde_json::json!({
         "schema": "hvolt.perf.sp/v1",
         "tool": {"name": "SP_daemon", "version": version, "argv": argv},
-        "request": {"samples": request.samples, "metrics": ["cpu"]},
+        "request": {
+            "samples": request.samples,
+            "metrics": request.metric_names(),
+            "bundle": request.bundle,
+        },
         "samples": rows,
         "raw_keys": raw_keys,
         "boundaries": boundaries,
@@ -350,18 +441,68 @@ pub(crate) fn series_json(
     })
 }
 
+/// The documented key names per metric (`smartperf-guidelines.md` §Basic Collection output).
+pub(crate) const MEM_KEYS: &[&str] = &[
+    "memTotal",
+    "memFree",
+    "memAvailable",
+    "pss",
+    "childPss",
+    "arktsHeapPss",
+    "childArktsHeapPss",
+    "gpuPss",
+    "graphicPss",
+    "nativeHeapPss",
+    "heapAlloc",
+    "heapFree",
+    "heapSize",
+    "privateClean",
+    "privateDirty",
+    "sharedClean",
+    "sharedDirty",
+    "swap",
+    "swapPss",
+];
+pub(crate) const TEMP_KEYS: &[&str] = &["gpu-thermal", "soc-thermal", "batteryTemperature"];
+pub(crate) const GPU_KEYS: &[&str] = &["gpuFrequency", "gpuLoad", "gpuFreq", "gpuUsage"];
+pub(crate) const DDR_KEYS: &[&str] = &["ddrFrequency", "ddrUsage", "ddrFreq"];
+pub(crate) const NET_KEYS: &[&str] = &["netUp", "netDown", "networkUp", "networkDown"];
+
+/// The sample's values for one metric's documented keys, as strings (`NA` stays visible as `NA`,
+/// exactly like the device printed it; the series never turns a missing reading into a zero).
+fn metric_fields(
+    values: &std::collections::BTreeMap<String, String>,
+    keys: &[&str],
+) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    for key in keys {
+        if let Some(value) = values.get(*key) {
+            out.insert((*key).to_string(), serde_json::Value::String(value.clone()));
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
 /// One parsed capture: samples plus the raw key list and boundary notes.
 pub(crate) struct ParsedSp {
     pub samples: Vec<SpSample>,
     pub raw_keys: Vec<String>,
     pub boundaries: Vec<String>,
+    /// Every `key=value` of each block, in sample order. The series file records these per metric;
+    /// the envelope keeps the frozen `device.perf.sp.data` shape.
+    pub values: Vec<std::collections::BTreeMap<String, String>>,
 }
 
-/// Parse `order:<n> <key>=<value>` blocks; a block starts when `TotalcpuUsage` appears again.
+/// Parse `order:<n> <key>=<value>` lines into sample blocks.
+///
+/// A block starts at `timestamp`, the first key every modern `SP_daemon` sample carries; older
+/// ROMs that print no timestamp are split on a repeated `TotalcpuUsage` instead (the rule this
+/// slice shipped with). Keys the slice does not model stay in `SpSample::values`.
 pub(crate) fn parse(output: &str) -> Result<ParsedSp, SpError> {
     let mut blocks: Vec<Vec<(String, String)>> = Vec::new();
     let mut current: Vec<(String, String)> = Vec::new();
     let mut keys: Vec<String> = Vec::new();
+    let mut boundaries: Vec<String> = Vec::new();
     for line in output.lines() {
         let line = line.trim();
         if line.is_empty() || line == "command exec finished!" {
@@ -379,7 +520,12 @@ pub(crate) fn parse(output: &str) -> Result<ParsedSp, SpError> {
         if !keys.iter().any(|known| known == key) {
             keys.push(key.to_string());
         }
-        if key == "TotalcpuUsage" && !current.is_empty() {
+        // A block-leading key that the current block already carries opens the next sample. This
+        // holds whether the ROM prints `timestamp` first or last, and whether CPU keys come with
+        // it (a legacy block with no timestamp is split on its second `TotalcpuUsage`).
+        let starts_block = (key == "timestamp" || key == "TotalcpuUsage")
+            && current.iter().any(|(known, _)| known == key);
+        if starts_block {
             blocks.push(std::mem::take(&mut current));
         }
         current.push((key.to_string(), value.to_string()));
@@ -388,12 +534,14 @@ pub(crate) fn parse(output: &str) -> Result<ParsedSp, SpError> {
         blocks.push(current);
     }
     let mut samples = Vec::new();
-    let mut boundaries = Vec::new();
+    let mut block_values: Vec<std::collections::BTreeMap<String, String>> = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
         let mut total = None;
         let mut ts_ms = None;
         let mut cores: std::collections::BTreeMap<u64, SpCore> = Default::default();
+        let mut values: std::collections::BTreeMap<String, String> = Default::default();
         for (key, value) in block {
+            values.insert(key.clone(), value.clone());
             if key == "TotalcpuUsage" {
                 total = value.parse::<f64>().ok().map(|value| format!("{value:.2}"));
             } else if key == "timestamp" {
@@ -432,11 +580,13 @@ pub(crate) fn parse(output: &str) -> Result<ParsedSp, SpError> {
             total_pct: total,
             cores: cores.into_values().collect(),
         });
+        block_values.push(values);
     }
     Ok(ParsedSp {
         samples,
         raw_keys: keys,
         boundaries,
+        values: block_values,
     })
 }
 

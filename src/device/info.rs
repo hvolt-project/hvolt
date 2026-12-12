@@ -70,14 +70,17 @@ pub(crate) enum InfoError {
     Transport(String),
     Remote(String),
     Permission(String),
+    /// hvolt's own argument problem (e.g. a pid with no per-process view, an empty `-s` name).
+    Usage(String),
 }
 
 impl std::fmt::Display for InfoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            InfoError::Transport(text) | InfoError::Remote(text) | InfoError::Permission(text) => {
-                f.write_str(text)
-            }
+            InfoError::Transport(text)
+            | InfoError::Remote(text)
+            | InfoError::Permission(text)
+            | InfoError::Usage(text) => f.write_str(text),
         }
     }
 }
@@ -146,8 +149,9 @@ fn groups() -> Vec<Group> {
     ]
 }
 
-/// Which `hidumper` views the caller asked for. Every one is a read-only dump.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Which `hidumper` views the caller asked for. Every one is a read-only dump except `zip`,
+/// which is the device's own documented export command and writes under `/data/log/hidumper`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SectionSet {
     pub services: bool,
     pub cpu: bool,
@@ -155,37 +159,229 @@ pub(crate) struct SectionSet {
     pub network: bool,
     pub storage: bool,
     pub ipc: bool,
+    /// `--cpufreq`: the actual frequency of each core, in kHz.
+    pub cpufreq: bool,
+    /// `-s <SA>`: one named system ability (the device's own `hidumper -s` slot).
+    pub sa: Option<String>,
+    /// `--mem-smaps <pid>`: one process's memory map, debug-version applications only.
+    pub mem_smaps_pid: Option<u32>,
+    /// `--zip`: ask the device to export the requested views into `/data/log/hidumper`.
+    pub zip: bool,
+    /// pid targeting for `--cpuusage/--mem/--net/--storage/--ipc` (`hidumper <view> <pid>`).
+    pub pid: Option<u32>,
+    /// `-lc`: list the system-information clusters (read-only).
+    pub list_clusters: bool,
+    /// `-c`: dump every system-information cluster.
+    pub all_clusters: bool,
+    /// `-c [labels…]`: dump only the named clusters (`hidumper -c base system`).
+    pub cluster_labels: Vec<String>,
+    /// `--prune`: the simplified memory dump (`hidumper --mem [pid] --prune`).
+    pub prune: bool,
+    /// `--mem-jsheap <pid>`: trigger GC / dump the JS heap of a debuggable application.
+    pub mem_jsheap_pid: Option<u32>,
+}
+
+/// One `hidumper` invocation: the section name, the source string, and the exact argv.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SectionRequest {
+    pub name: &'static str,
+    pub source: String,
+    pub argv: Vec<String>,
 }
 
 impl SectionSet {
     pub(crate) fn any(&self) -> bool {
-        self.services || self.cpu || self.memory || self.network || self.storage || self.ipc
+        self.services
+            || self.cpu
+            || self.memory
+            || self.network
+            || self.storage
+            || self.ipc
+            || self.cpufreq
+            || self.sa.is_some()
+            || self.mem_smaps_pid.is_some()
+            || self.zip
+            || self.list_clusters
+            || self.all_clusters
+            || !self.cluster_labels.is_empty()
+            || self.mem_jsheap_pid.is_some()
     }
 
-    /// The requested sections in a fixed order, with the exact device argv.
-    pub(crate) fn requested(&self) -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
-        let mut rows = Vec::new();
+    /// Validate the combinations the device documents before any hidumper call is made.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if let Some(sa) = &self.sa {
+            if sa.trim().is_empty() {
+                return Err(
+                    "-s needs a system ability name (`hidumper -ls` lists them)".to_string()
+                );
+            }
+        }
+        if self.mem_smaps_pid == Some(0) {
+            return Err("--mem-smaps needs a process id (it is a per-process view)".to_string());
+        }
+        if self.list_clusters && (self.all_clusters || !self.cluster_labels.is_empty()) {
+            return Err("-lc lists the clusters and -c dumps them; ask one of the two".to_string());
+        }
+        if self.all_clusters && !self.cluster_labels.is_empty() {
+            return Err(
+                "--clusters dumps every cluster; --cluster names specific ones; ask one"
+                    .to_string(),
+            );
+        }
+        if self.prune && !self.memory {
+            return Err("--prune simplifies --memory; ask --memory too".to_string());
+        }
+        if self.mem_jsheap_pid == Some(0) {
+            return Err("--mem-jsheap needs a process id (it is a per-process view)".to_string());
+        }
+        if self.pid == Some(0) {
+            return Err("--pid must be a process id greater than 0".to_string());
+        }
+        if self.pid.is_some()
+            && !(self.cpu || self.memory || self.network || self.storage || self.ipc)
+        {
+            return Err(
+                "--pid targets --cpu/--memory/--network/--storage/--ipc; ask one of them too"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The requested sections in a fixed order, with the exact device argv. `--zip` is appended
+    /// to each view (the device's own combination); with no view it becomes `hidumper --zip`.
+    pub(crate) fn requested(&self) -> Vec<SectionRequest> {
+        let mut rows: Vec<SectionRequest> = Vec::new();
+        let pid_arg = self.pid.map(|pid| pid.to_string());
+        let mut push = |name: &'static str, flag: &str, pid: bool, extra: &[String]| {
+            let mut argv = vec!["hidumper".to_string(), flag.to_string()];
+            if pid {
+                if let Some(pid) = &pid_arg {
+                    argv.push(pid.clone());
+                }
+            }
+            argv.extend(extra.iter().cloned());
+            if self.zip {
+                argv.push("--zip".to_string());
+            }
+            let mut source = format!("hidumper {flag}");
+            if pid {
+                if let Some(pid) = &pid_arg {
+                    source.push(' ');
+                    source.push_str(pid);
+                }
+            }
+            for arg in extra {
+                source.push(' ');
+                source.push_str(arg);
+            }
+            if self.zip {
+                source.push_str(" --zip");
+            }
+            rows.push(SectionRequest { name, source, argv });
+        };
         if self.services {
-            rows.push(("services", "hidumper -ls", vec!["hidumper", "-ls"]));
+            push("services", "-ls", false, &[]);
+        }
+        if self.list_clusters {
+            push("list-clusters", "-lc", false, &[]);
+        }
+        if self.all_clusters {
+            push("clusters", "-c", false, &[]);
+        }
+        if !self.cluster_labels.is_empty() {
+            push("clusters", "-c", false, &self.cluster_labels);
         }
         if self.cpu {
-            rows.push(("cpu", "hidumper --cpuusage", vec!["hidumper", "--cpuusage"]));
+            push("cpu", "--cpuusage", true, &[]);
         }
         if self.memory {
-            rows.push(("memory", "hidumper --mem", vec!["hidumper", "--mem"]));
+            let extra: Vec<String> = if self.prune {
+                vec!["--prune".to_string()]
+            } else {
+                Vec::new()
+            };
+            push("memory", "--mem", true, &extra);
         }
         if self.network {
-            rows.push(("network", "hidumper --net", vec!["hidumper", "--net"]));
+            push("network", "--net", true, &[]);
         }
         if self.storage {
-            rows.push((
-                "storage",
-                "hidumper --storage",
-                vec!["hidumper", "--storage"],
-            ));
+            push("storage", "--storage", true, &[]);
         }
         if self.ipc {
-            rows.push(("ipc", "hidumper --ipc", vec!["hidumper", "--ipc"]));
+            let mut ipc_extra: Vec<String> = Vec::new();
+            match &pid_arg {
+                Some(pid) => ipc_extra.push(pid.clone()),
+                None => ipc_extra.push("-a".to_string()),
+            }
+            ipc_extra.push("--stat".to_string());
+            push("ipc", "--ipc", false, &ipc_extra);
+        }
+        if self.cpufreq {
+            push("cpufreq", "--cpufreq", false, &[]);
+        }
+        if let Some(sa) = &self.sa {
+            let mut argv = vec![
+                "hidumper".to_string(),
+                "-s".to_string(),
+                sa.trim().to_string(),
+            ];
+            if self.zip {
+                argv.push("--zip".to_string());
+            }
+            rows.push(SectionRequest {
+                name: "sa",
+                source: format!(
+                    "hidumper -s {}{}",
+                    sa.trim(),
+                    if self.zip { " --zip" } else { "" }
+                ),
+                argv,
+            });
+        }
+        if let Some(pid) = self.mem_jsheap_pid {
+            let mut argv = vec![
+                "hidumper".to_string(),
+                "--mem-jsheap".to_string(),
+                pid.to_string(),
+            ];
+            if self.zip {
+                argv.push("--zip".to_string());
+            }
+            rows.push(SectionRequest {
+                name: "mem-jsheap",
+                source: format!(
+                    "hidumper --mem-jsheap {pid}{}",
+                    if self.zip { " --zip" } else { "" }
+                ),
+                argv,
+            });
+        }
+        if let Some(pid) = self.mem_smaps_pid {
+            let mut argv = vec![
+                "hidumper".to_string(),
+                "--mem-smaps".to_string(),
+                pid.to_string(),
+            ];
+            if self.zip {
+                argv.push("--zip".to_string());
+            }
+            rows.push(SectionRequest {
+                name: "mem-smaps",
+                source: format!(
+                    "hidumper --mem-smaps {pid}{}",
+                    if self.zip { " --zip" } else { "" }
+                ),
+                argv,
+            });
+        }
+        if self.zip && rows.is_empty() {
+            rows.push(SectionRequest {
+                name: "zip",
+                source: "hidumper --zip".to_string(),
+                argv: vec!["hidumper".to_string(), "--zip".to_string()],
+            });
         }
         rows
     }
@@ -208,12 +404,13 @@ pub(crate) struct InfoSection {
 /// the whole `device info`; a dead connection still fails the command.
 pub(crate) fn collect_sections(
     conn: &mut HdcConn,
-    set: SectionSet,
+    set: &SectionSet,
     idle: Duration,
 ) -> Result<Vec<InfoSection>, InfoError> {
+    set.validate().map_err(InfoError::Usage)?;
     let mut sections = Vec::new();
-    for (name, source, argv) in set.requested() {
-        let owned: Vec<String> = argv.iter().map(|arg| arg.to_string()).collect();
+    for request in set.requested() {
+        let owned = request.argv;
         let stop = std::sync::atomic::AtomicBool::new(false);
         let run = match shell::run_argv(conn, &owned, idle, &stop) {
             Ok(run) => run,
@@ -240,9 +437,27 @@ pub(crate) fn collect_sections(
             ),
             end => (true, Some(format!("no exit status ({end:?})"))),
         };
+        // `--mem-jsheap` triggers GC and writes a heap snapshot on the device; say so on the
+        // section instead of letting a local reader believe it was a pure read.
+        let warning = if set.mem_jsheap_pid.is_some() && request.name == "mem-jsheap" && !missing {
+            Some(
+                "device-side action: --mem-jsheap may trigger GC and writes a heap snapshot under /data/log"
+                    .to_string(),
+            )
+        } else if set.zip && !missing {
+            let path = zip_result_path(&text);
+            Some(match path {
+                Some(path) => {
+                    format!("device wrote the exported trace under /data/log/hidumper: {path}")
+                }
+                None => "device wrote the exported trace under /data/log/hidumper".to_string(),
+            })
+        } else {
+            warning
+        };
         sections.push(InfoSection {
-            name: name.to_string(),
-            source: source.to_string(),
+            name: request.name.to_string(),
+            source: request.source,
             argv: owned,
             bytes: text.len() as u64,
             raw: text,
@@ -251,6 +466,285 @@ pub(crate) fn collect_sections(
         });
     }
     Ok(sections)
+}
+
+/// `hidumper --zip` answers `100%,[-],The result is:/data/log/hidumper/<ts>.zip`.
+pub(crate) fn zip_result_path(text: &str) -> Option<String> {
+    text.split("The result is:")
+        .nth(1)
+        .map(|rest| rest.trim().to_string())
+        .filter(|path| !path.is_empty())
+}
+
+/// Fold the machine-readable readings out of the requested `hidumper` sections into the report's
+/// `fields`, each naming the command that produced it. A section that a ROM formats differently
+/// simply yields no field: the raw text stays in the section, nothing is invented.
+pub(crate) fn apply_semantics(report: &mut InfoReport, sections: &[InfoSection]) {
+    for section in sections {
+        if section.missing {
+            continue;
+        }
+        match section.name.as_str() {
+            "services" => {
+                if let Some(count) = parse_sa_count(&section.raw) {
+                    push_field(report, "sa_count", &count.to_string(), &section.source);
+                }
+            }
+            "cpu" => apply_cpu_usage(report, section),
+            "memory" => apply_memory_view(report, section),
+            "cpufreq" => apply_cpufreq(report, section),
+            "mem-smaps" => apply_mem_smaps(report, section),
+            "zip" => {
+                if let Some(path) = zip_result_path(&section.raw) {
+                    push_field(report, "zip_path", &path, &section.source);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `hidumper -ls`: count the service names under the `System ability list:` header.
+pub(crate) fn parse_sa_count(text: &str) -> Option<usize> {
+    let mut lines = text.lines();
+    lines.find(|line| line.contains("System ability list"))?;
+    let count = lines
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.split_whitespace().count())
+        .sum();
+    (count > 0).then_some(count)
+}
+
+fn apply_cpu_usage(report: &mut InfoReport, section: &InfoSection) {
+    for line in section.raw.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Load average:") {
+            let loads: Vec<&str> = rest
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .split('/')
+                .map(str::trim)
+                .collect();
+            for (key, value) in ["load1", "load5", "load15"].iter().zip(loads) {
+                if value.parse::<f64>().is_ok() {
+                    push_field(report, key, value, &section.source);
+                }
+            }
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("Total:") else {
+            continue;
+        };
+        for part in rest.split(';') {
+            // The first number follows the `Total:` label itself; the rest are `name: value`.
+            let (name, value) = match part.split_once(':') {
+                Some(pair) => pair,
+                None => ("Total", part),
+            };
+            let key = match name.trim() {
+                "Total" => "cpu_total_pct",
+                "User Space" => "cpu_user_pct",
+                "Kernel Space" => "cpu_kernel_pct",
+                "iowait" => "cpu_iowait_pct",
+                "irq" => "cpu_irq_pct",
+                "idle" => "cpu_idle_pct",
+                _ => continue,
+            };
+            let value = value.trim().trim_end_matches('%').trim();
+            if value.parse::<f64>().is_ok() {
+                push_field(report, key, value, &section.source);
+            }
+        }
+    }
+}
+
+fn apply_memory_view(report: &mut InfoReport, section: &InfoSection) {
+    for line in section.raw.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Total RAM:") {
+            if let Some(kb) = first_number_before_kb(rest) {
+                push_field(report, "mem_ram_total_kb", &kb.to_string(), &section.source);
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("Free RAM:") {
+            if let Some(kb) = first_number_before_kb(rest) {
+                push_field(report, "mem_ram_free_kb", &kb.to_string(), &section.source);
+            }
+            if let Some(inner) = rest.split('(').nth(1) {
+                if let Some(cached) = inner
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<u64>().ok())
+                {
+                    push_field(
+                        report,
+                        "mem_ram_cached_kb",
+                        &cached.to_string(),
+                        &section.source,
+                    );
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("Used RAM:") {
+            if let Some(kb) = first_number_before_kb(rest) {
+                push_field(report, "mem_ram_used_kb", &kb.to_string(), &section.source);
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("Lost RAM:") {
+            if let Some(kb) = first_number_before_kb(rest) {
+                push_field(report, "mem_ram_lost_kb", &kb.to_string(), &section.source);
+            }
+            continue;
+        }
+        // `hidumper --mem <pid>` prints one `Total <Pss> <SharedClean> …` row: the first number
+        // after the row label is the process's total PSS in kB.
+        if line.starts_with("Total ") && !line.contains("Pss") {
+            let mut parts = line.split_whitespace();
+            let _ = parts.next();
+            if let Some(pss) = parts.next().and_then(|value| value.parse::<u64>().ok()) {
+                push_field(report, "mem_proc_pss_kb", &pss.to_string(), &section.source);
+            }
+        }
+    }
+}
+
+/// The first number in a value string, before its `kB` unit.
+fn first_number_before_kb(text: &str) -> Option<u64> {
+    text.split_whitespace()
+        .next()
+        .and_then(|value| value.parse::<u64>().ok())
+}
+
+pub(crate) struct CoreFreq {
+    pub core: u64,
+    pub cur_khz: Option<u64>,
+    pub max_khz: Option<u64>,
+}
+
+/// `hidumper --cpufreq`: `cmd is: cat /sys/.../cpuN/cpufreq/cpuinfo_<cur|max>_freq` followed by
+/// the value on its own line. Core ids and both readings are kept; anything else is ignored.
+pub(crate) fn parse_cpufreq(text: &str) -> Vec<CoreFreq> {
+    let mut cores: std::collections::BTreeMap<u64, CoreFreq> = Default::default();
+    let mut pending: Option<(u64, bool)> = None; // (core, is_cur)
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("cmd is:") {
+            pending = parse_cpufreq_path(rest.trim());
+            continue;
+        }
+        if let (Some((core, is_cur)), true) = (pending, !line.is_empty()) {
+            if let Ok(khz) = line.parse::<u64>() {
+                let row = cores.entry(core).or_insert(CoreFreq {
+                    core,
+                    cur_khz: None,
+                    max_khz: None,
+                });
+                if is_cur {
+                    row.cur_khz = Some(khz);
+                } else {
+                    row.max_khz = Some(khz);
+                }
+                pending = None;
+            }
+        }
+    }
+    cores.into_values().collect()
+}
+
+fn parse_cpufreq_path(path: &str) -> Option<(u64, bool)> {
+    // `/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_cur_freq`: the id is the `cpu<N>` component
+    // (the earlier `system/cpu` component has no digits and must not be read as core 0).
+    let core = path.split('/').find_map(|component| {
+        let rest = component.strip_prefix("cpu")?;
+        if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        rest.parse::<u64>().ok()
+    })?;
+    let is_cur = path.ends_with("cpuinfo_cur_freq");
+    let is_max = path.ends_with("cpuinfo_max_freq");
+    (is_cur || is_max).then_some((core, is_cur))
+}
+
+fn apply_cpufreq(report: &mut InfoReport, section: &InfoSection) {
+    let cores = parse_cpufreq(&section.raw);
+    if cores.is_empty() {
+        return;
+    }
+    push_field(
+        report,
+        "cpufreq_cores",
+        &cores.len().to_string(),
+        &section.source,
+    );
+    for core in cores.iter().take(128) {
+        if let Some(cur) = core.cur_khz {
+            push_field(
+                report,
+                &format!("cpufreq_core{}_cur_khz", core.core),
+                &cur.to_string(),
+                &section.source,
+            );
+        }
+        if let Some(max) = core.max_khz {
+            push_field(
+                report,
+                &format!("cpufreq_core{}_max_khz", core.core),
+                &max.to_string(),
+                &section.source,
+            );
+        }
+    }
+}
+
+fn apply_mem_smaps(report: &mut InfoReport, section: &InfoSection) {
+    let (rows, rss, pss) = parse_mem_smaps(&section.raw);
+    if rows == 0 {
+        return;
+    }
+    push_field(report, "mem_smaps_rows", &rows.to_string(), &section.source);
+    push_field(
+        report,
+        "mem_smaps_rss_kb",
+        &rss.to_string(),
+        &section.source,
+    );
+    push_field(
+        report,
+        "mem_smaps_pss_kb",
+        &pss.to_string(),
+        &section.source,
+    );
+}
+
+/// `hidumper --mem-smaps <pid>` rows are `Size Rss Pss …` per memory segment; the aggregate is
+/// the row count plus the Rss/Pss totals. Header prose and the trailing notes are skipped.
+pub(crate) fn parse_mem_smaps(text: &str) -> (usize, u64, u64) {
+    let mut rows = 0usize;
+    let mut rss = 0u64;
+    let mut pss = 0u64;
+    for line in text.lines() {
+        let line = line.trim();
+        let mut parts = line.split_whitespace();
+        let Some(size) = parts.next() else { continue };
+        if size.parse::<u64>().is_err() {
+            continue;
+        }
+        let Some(row_rss) = parts.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(row_pss) = parts.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        rows += 1;
+        rss = rss.saturating_add(row_rss);
+        pss = pss.saturating_add(row_pss);
+    }
+    (rows, rss, pss)
 }
 
 /// Read the device's identity and basic resources.

@@ -32,9 +32,11 @@ pub(crate) enum TraceFormat {
     Raw,
 }
 
-/// The read-only hitrace switches this CLI passes through. `--trace_level` is deliberately absent:
-/// it writes the system parameter `persist.hitrace.level.threshold` (root/system property change),
-/// so it is not implemented.
+/// The hitrace switches this CLI passes through. `--trace_level` is deliberately absent from the
+/// argv: it writes the system parameter `persist.hitrace.level.threshold` (a system property that
+/// needs system permission), so a request for it is refused with that reason instead of being
+/// forwarded. `--dump_bgsrv`/`--stop_bgsrv` change the snapshot service state and are explicit
+/// opt-in flags, like `--start_bgsrv`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TraceOptions {
     pub format: Option<TraceFormat>,
@@ -44,6 +46,12 @@ pub(crate) struct TraceOptions {
     pub overwrite: bool,
     pub record: bool,
     pub start_bgsrv: bool,
+    pub dump_bgsrv: bool,
+    pub stop_bgsrv: bool,
+    /// `-z`: compress the captured trace (hitrace writes the compressed file itself).
+    pub compress: bool,
+    /// `--trace_level`: refused at validation, never forwarded (see the type doc).
+    pub trace_level: Option<String>,
 }
 
 impl TraceOptions {
@@ -75,6 +83,15 @@ impl TraceOptions {
         }
         if self.start_bgsrv {
             argv.push("--start_bgsrv".to_string());
+        }
+        if self.dump_bgsrv {
+            argv.push("--dump_bgsrv".to_string());
+        }
+        if self.stop_bgsrv {
+            argv.push("--stop_bgsrv".to_string());
+        }
+        if self.compress {
+            argv.push("-z".to_string());
         }
         argv
     }
@@ -150,6 +167,44 @@ impl TraceRequest {
                 )));
             }
         }
+        // `--trace_level` writes the system parameter `persist.hitrace.level.threshold`: it is a
+        // documented device setting, not a capture option, and it needs system permission. Refuse
+        // it explicitly (the caller gets the reason and the read-only alternative) instead of
+        // forwarding it and letting a privileged device decide.
+        if let Some(level) = &options.trace_level {
+            const LEVELS: &[&str] = &[
+                "D",
+                "Debug",
+                "I",
+                "Info",
+                "C",
+                "Critical",
+                "M",
+                "Commercial",
+            ];
+            if !LEVELS.contains(&level.as_str()) {
+                return Err(TraceError::Usage(format!(
+                    "--trace-level must be one of D/Debug, I/Info, C/Critical, M/Commercial, got {level:?}"
+                )));
+            }
+            return Err(TraceError::Refused(format!(
+                "refused: `hitrace --trace_level {level}` writes the system parameter \
+                 persist.hitrace.level.threshold, which needs system permission; hvolt does not \
+                 change device tracing policy. The current threshold is readable with \
+                 `hvolt device trace list` (hitrace --get_level)"
+            )));
+        }
+        let bgsrv = [options.start_bgsrv, options.dump_bgsrv, options.stop_bgsrv]
+            .iter()
+            .filter(|flag| **flag)
+            .count();
+        if bgsrv > 1 {
+            return Err(TraceError::Usage(
+                "--start-bgsrv, --dump-bgsrv and --stop-bgsrv are different service transitions; \
+                 pass one"
+                    .to_string(),
+            ));
+        }
         for (name, value) in [
             ("file_size", options.file_size_kb),
             ("total_size", options.total_size_kb),
@@ -210,6 +265,9 @@ pub(crate) enum TraceError {
     Permission(String),
     Protocol(String),
     Io(String),
+    /// A documented device setting hvolt refuses to change (e.g. `--trace_level` writes a system
+    /// parameter): the caller gets the reason and the read-only alternative.
+    Refused(String),
 }
 
 impl std::fmt::Display for TraceError {
@@ -220,7 +278,8 @@ impl std::fmt::Display for TraceError {
             | TraceError::Remote(text)
             | TraceError::Permission(text)
             | TraceError::Protocol(text)
-            | TraceError::Io(text) => f.write_str(text),
+            | TraceError::Io(text)
+            | TraceError::Refused(text) => f.write_str(text),
         }
     }
 }
@@ -395,6 +454,16 @@ pub(crate) fn record(
             crate::device::trace::TraceFormat::Raw => "raw",
         }),
         "trace_clock": request.options.trace_clock,
+        "compressed": request.options.compress,
+        "bgsrv": if request.options.start_bgsrv {
+            Some("start")
+        } else if request.options.dump_bgsrv {
+            Some("dump")
+        } else if request.options.stop_bgsrv {
+            Some("stop")
+        } else {
+            None
+        },
         "duration_s": request.seconds,
         "buffer_kb": request.buffer_kb,
         "bytes": report.bytes,

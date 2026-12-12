@@ -87,6 +87,11 @@ impl FakeDaemon {
         }
     }
 
+    /// The address the script listens on, for probes that open their own socket.
+    pub(crate) fn addr(&self) -> &str {
+        &self.addr
+    }
+
     /// The client end, connected to this daemon.
     pub(crate) fn connect(&self) -> HdcConn {
         let stream = TcpStream::connect(&self.addr).expect("test client: connect");

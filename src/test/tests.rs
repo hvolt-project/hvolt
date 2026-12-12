@@ -431,7 +431,11 @@ impl Fake {
         ShellRun {
             end: ShellEnd::Exited(code),
             output: output.as_bytes().to_vec(),
+            stderr: Vec::new(),
             trailing_after_exit: false,
+            split: false,
+            sandbox: None,
+            sandbox_failed: false,
         }
     }
 }

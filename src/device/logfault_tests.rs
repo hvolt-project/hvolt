@@ -15,7 +15,7 @@ use super::hdc_proto::{
     CMD_FILE_INIT, CMD_KERNEL_CHANNEL_CLOSE, CMD_KERNEL_ECHO, CMD_KERNEL_ECHO_RAW,
     CMD_UNITY_EXECUTE, FILE_PACKAGE_HEAD,
 };
-use super::log::{self, LogFilter};
+use super::log::{self, LogError, LogFilter};
 
 const IDLE: Duration = Duration::from_secs(5);
 /// The device-failure flag byte in an `ECHO` payload.
@@ -234,6 +234,44 @@ fn log_keyword_and_tail_filter_locally() {
 }
 
 #[test]
+fn log_regex_filters_locally_because_the_device_cannot_combine_it_with_the_tail() {
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        assert!(
+            !command.contains("'-e'"),
+            "hilog -z N -e <expr> prints nothing on this ROM, so --regex stays local: {command}"
+        );
+        shell_reply(io, channel, &command, LOG_TEXT, 0);
+    });
+    let mut conn = daemon.connect();
+    let filter = LogFilter {
+        regex: Some("hello".to_string()),
+        ..LogFilter::default()
+    };
+    let run = log::run(&mut conn, &filter, IDLE).expect("log run");
+    assert_eq!(run.entries.len(), 1);
+    assert!(run.entries[0].raw.contains("hello from app"));
+    assert_eq!(
+        run.raw, LOG_TEXT,
+        "the raw stream is untouched by the filter"
+    );
+
+    // A malformed expression is a usage error before any device work.
+    let filter = LogFilter {
+        regex: Some("(unclosed".to_string()),
+        ..LogFilter::default()
+    };
+    let daemon = FakeDaemon::start(|io| io.close());
+    let mut conn = daemon.connect();
+    match log::run(&mut conn, &filter, IDLE) {
+        Err(crate::device::log::LogError::Usage(text)) => {
+            assert!(text.contains("not a valid regular expression"), "{text}")
+        }
+        other => panic!("expected a usage error, got {other:?}"),
+    }
+}
+
+#[test]
 fn a_broken_channel_keeps_the_partial_run() {
     let daemon = FakeDaemon::start(|io| {
         let (channel, _command) = shell_call(io);
@@ -261,10 +299,42 @@ fn crash_is_a_dump_and_a_follower_has_no_dash_x() {
         crash: true,
         ..LogFilter::default()
     };
+    // The device cannot be trusted with `-e` (measured: `-x -e` truncates), so crash mode is a
+    // bounded E-level dump and the FAULT marker is matched on this side.
     assert_eq!(
         log::hilog_argv(&filter, None),
-        vec!["hilog", "-x", "-L", "E", "-e", "FAULT"]
+        vec!["hilog", "-z", "200", "-L", "E"]
     );
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        assert!(!command.contains("'-e'"), "{command}");
+        assert!(command.contains("'-L' 'E'"), "{command}");
+        shell_reply(
+            io,
+            channel,
+            &command,
+            b"10-10 09:17:51.607  1754 62558 E C04200/demo/FAULT: crash reason\n\
+              10-10 09:17:51.700  1754 62558 E C04200/demo/WebLog: ordinary error\n",
+            0,
+        );
+    });
+    let mut conn = daemon.connect();
+    let run = log::run(
+        &mut conn,
+        &LogFilter {
+            crash: true,
+            tail: Some(200),
+            ..LogFilter::default()
+        },
+        IDLE,
+    )
+    .expect("crash dump");
+    assert_eq!(
+        run.entries.len(),
+        1,
+        "only the FAULT line is a crash record"
+    );
+    assert!(run.entries[0].raw.contains("crash reason"));
     let filter = LogFilter {
         levels: vec!['E'],
         ..LogFilter::default()
@@ -530,16 +600,15 @@ fn fault_export_falls_back_to_the_dump_text_when_the_pull_is_refused() {
 #[test]
 fn fault_permission_is_its_own_verdict() {
     let daemon = FakeDaemon::start(|io| {
-        for _ in 0..2 {
-            let (channel, command) = shell_call(io);
-            shell_reply(
-                io,
-                channel,
-                &command,
-                b"dump operation is not permitted.\n",
-                1,
-            );
-        }
+        // One call: a permission refusal is a verdict, not evidence that the legacy API exists.
+        let (channel, command) = shell_call(io);
+        shell_reply(
+            io,
+            channel,
+            &command,
+            b"dump operation is not permitted.\n",
+            1,
+        );
     });
     let mut conn = daemon.connect();
     match fault::probe(&mut conn, IDLE) {
@@ -604,4 +673,725 @@ fn part_file_naming_is_hidden_and_per_process() {
     let name = part_name(Path::new("/x/y/crash.log"));
     assert!(name.starts_with(".crash.log."), "{name}");
     assert!(name.ends_with(".part"), "{name}");
+}
+
+// ── DEV-06/12: the documented hilog switch surface ───────────────────────────────────────────
+
+use super::log::{FlushControl, LogExtra, LogMode, StreamMode};
+
+fn extended_filter() -> Result<LogFilter, String> {
+    LogFilter::from_cli(
+        Some("I"),
+        None,
+        Some("WebLog"),
+        Some("C04200"),
+        Some(7),
+        &[],
+        false,
+        Some(5),
+        LogExtra {
+            log_type: Some("app".to_string()),
+            regex: Some("hello|world".to_string()),
+            format: Some("wrap".to_string()),
+            ..LogExtra::default()
+        },
+    )
+}
+
+#[test]
+fn hilog_extended_switches_land_in_the_documented_order() {
+    let filter = extended_filter().expect("valid filter");
+    assert_eq!(
+        log::hilog_argv(&filter, filter.pid),
+        vec![
+            "hilog", "-z", "5", "-t", "app", "-L", "I", "-D", "C04200", "-T", "WebLog", "-P", "7",
+            // `--regex` is matched here (hilog -e cannot combine with the -z window), so it is
+            // deliberately absent from the device argv.
+            "-v", "wrap",
+        ]
+    );
+    assert_eq!(filter.mode(), LogMode::Dump);
+    assert!(
+        filter.control_argv().is_none(),
+        "a dump is not a management command"
+    );
+}
+
+#[test]
+fn log_management_modes_validate_their_documented_combinations() {
+    let base = || LogExtra::default();
+    // Clearing a buffer while asking for a level filter is refused: it would be silently ignored.
+    assert!(LogFilter::from_cli(
+        Some("I"),
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            clear: true,
+            ..base()
+        }
+    )
+    .is_err());
+    // One management mode at most.
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            clear: true,
+            baselevel: Some("E".to_string()),
+            ..base()
+        }
+    )
+    .is_err());
+    // A write task manages files, not reads.
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        Some(10),
+        LogExtra {
+            flush: Some(FlushControl::Query),
+            ..base()
+        }
+    )
+    .is_err());
+    // The file switches belong to `start`.
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            flush: Some(FlushControl::Query),
+            file: Some("x".to_string()),
+            ..base()
+        }
+    )
+    .is_err());
+    // `--persist` persists a base level, so it needs one.
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            persist: true,
+            ..base()
+        }
+    )
+    .is_err());
+    // A crash dump already carries `-e FAULT`; a second expression would drop one of them.
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        true,
+        None,
+        LogExtra {
+            regex: Some("boom".to_string()),
+            ..base()
+        }
+    )
+    .is_err());
+    // The documented enumerations are enforced, not passed through.
+    for extra in [
+        LogExtra {
+            log_type: Some("system".to_string()),
+            ..base()
+        },
+        LogExtra {
+            format: Some("verbose".to_string()),
+            ..base()
+        },
+        LogExtra {
+            regex: Some("  ".to_string()),
+            ..base()
+        },
+        LogExtra {
+            baselevel: Some("Z".to_string()),
+            ..base()
+        },
+        LogExtra {
+            flush: Some(FlushControl::Start),
+            length: Some("32KB".to_string()),
+            ..base()
+        },
+    ] {
+        assert!(
+            LogFilter::from_cli(None, None, None, None, None, &[], false, None, extra).is_err()
+        );
+    }
+    // A pid filter cannot read the process column once the header format is replaced.
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        Some(7),
+        &[],
+        false,
+        Some(10),
+        LogExtra {
+            format: Some("epoch".to_string()),
+            ..base()
+        }
+    )
+    .is_err());
+    // …but a header-preserving format is allowed with a pid.
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        Some(7),
+        &[],
+        false,
+        Some(10),
+        LogExtra {
+            format: Some("long".to_string()),
+            ..base()
+        }
+    )
+    .is_ok());
+}
+
+#[test]
+fn clear_write_task_and_baselevel_argv_match_the_documented_forms() {
+    let clear = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            clear: true,
+            log_type: Some("kmsg".to_string()),
+            ..LogExtra::default()
+        },
+    )
+    .expect("clear");
+    assert_eq!(clear.mode(), LogMode::ClearBuffer);
+    assert_eq!(
+        clear.control_argv().expect("argv"),
+        vec!["hilog", "-r", "-t", "kmsg"]
+    );
+
+    // The doc's own example: `hilog -w start -t kmsg -f kmsglog -l 2M -n 100 -m zlib`.
+    let start = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            log_type: Some("kmsg".to_string()),
+            flush: Some(FlushControl::Start),
+            file: Some("kmsglog".to_string()),
+            length: Some("2M".to_string()),
+            number: Some(100),
+            stream: Some(StreamMode::Zlib),
+            jobid: Some(3),
+            ..LogExtra::default()
+        },
+    )
+    .expect("start");
+    assert_eq!(start.mode(), LogMode::WriteTask);
+    assert_eq!(
+        start.control_argv().expect("argv"),
+        vec![
+            "hilog", "-w", "start", "-f", "kmsglog", "-l", "2M", "-n", "100", "-m", "zlib", "-j",
+            "3", "-t", "kmsg",
+        ]
+    );
+
+    let query = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            flush: Some(FlushControl::Query),
+            ..LogExtra::default()
+        },
+    )
+    .expect("query");
+    assert_eq!(
+        query.control_argv().expect("argv"),
+        vec!["hilog", "-w", "query"]
+    );
+    // A management command has no window and no tail.
+    assert!(query.tail.is_none());
+
+    let persist = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            baselevel: Some("E".to_string()),
+            persist: true,
+            ..LogExtra::default()
+        },
+    )
+    .expect("persist");
+    assert_eq!(persist.mode(), LogMode::SetBaseLevel);
+    assert_eq!(
+        persist.control_argv().expect("argv"),
+        vec!["hilog", "-b", "E", "--persist"]
+    );
+}
+
+#[test]
+fn hilog_size_arguments_are_bounded_like_the_device() {
+    assert_eq!(log::parse_hilog_size("2M"), Ok(2 * 1024 * 1024));
+    assert_eq!(log::parse_hilog_size("100KB"), Ok(100 * 1024));
+    assert_eq!(log::parse_hilog_size("64KB"), Ok(64 * 1024));
+    assert!(log::parse_hilog_size("63KB").is_err());
+    assert!(log::parse_hilog_size("17M").is_err());
+    assert!(log::parse_hilog_size("big").is_err());
+}
+
+#[test]
+fn a_flushing_task_runs_one_hilog_call_and_keeps_the_device_text() {
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        assert!(
+            command.contains("'hilog'") && command.contains("'-w'") && command.contains("'query'"),
+            "{command}"
+        );
+        shell_reply(
+            io,
+            channel,
+            &command,
+            b"the flushing task is not started\n",
+            0,
+        );
+    });
+    let mut conn = daemon.connect();
+    let filter = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            flush: Some(FlushControl::Query),
+            ..LogExtra::default()
+        },
+    )
+    .expect("filter");
+    let run = log::run(&mut conn, &filter, IDLE).expect("flush query");
+    assert_eq!(run.pid, None);
+    assert_eq!(run.entries.len(), 1);
+    assert_eq!(run.entries[0].raw, "the flushing task is not started");
+}
+
+// ── DEV-13F: the official `hidumper -e` bootstrap ────────────────────────────────────────────
+
+#[test]
+fn fault_probe_accepts_the_official_path_on_exit_zero_without_matching_a_header() {
+    // API 22+ answered exit 0 with no records: that is "no records", not "no such option".
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        assert!(
+            command.contains("'hidumper'") && command.contains("'--list'"),
+            "{command}"
+        );
+        shell_reply(io, channel, &command, b"", 0);
+    });
+    let mut conn = daemon.connect();
+    let choice = fault::probe_with_evidence(&mut conn, IDLE).expect("probe");
+    assert_eq!(choice.backend, Backend::HidumperE);
+    assert!(choice.exit_ok);
+    assert!(choice.reason().contains("exited 0"), "{}", choice.reason());
+    assert!(choice.probe_argv.iter().any(|arg| arg == "--list"));
+}
+
+#[test]
+fn fault_probe_reports_an_unrelated_failure_instead_of_switching_apis() {
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        shell_reply(io, channel, &command, b"hidumper: internal error\n", 1);
+        // No second call: guessing the legacy API would be a fabricated backend.
+    });
+    let mut conn = daemon.connect();
+    match fault::probe(&mut conn, IDLE) {
+        Err(FaultError::Remote(text)) => {
+            assert!(text.contains("hidumper -e --list"), "{text}");
+            assert!(text.contains("internal error"), "{text}");
+        }
+        other => panic!("expected a remote failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn fault_missing_option_signals_are_the_documented_ones() {
+    for text in [
+        "Unknown command.",
+        "Unrecognized option",
+        "invalid option: -e",
+    ] {
+        assert!(fault::is_missing_option(text), "{text}");
+    }
+    for text in ["dump operation is not permitted", "no records found.", ""] {
+        assert!(!fault::is_missing_option(text), "{text}");
+    }
+}
+
+#[test]
+fn fault_modern_list_argv_is_the_documented_order() {
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        assert!(
+            command.contains("'-e' '--list' 'sceneboard' '-n' '5' '--since' '2025-09-26 12:42:05' '--until' '2025-09-26 15:45:07'"),
+            "{command}"
+        );
+        shell_reply(io, channel, &command, MODERN_TABLE.as_bytes(), 0);
+    });
+    let mut conn = daemon.connect();
+    let filter = FaultFilter {
+        process: Some("sceneboard".to_string()),
+        since: Some("2025-09-26 12:42:05".to_string()),
+        until: Some("2025-09-26 15:45:07".to_string()),
+        limit: Some(5),
+    };
+    fault::list(&mut conn, Backend::HidumperE, &filter, IDLE).expect("list");
+}
+
+#[test]
+fn buffer_stats_privacy_kmsg_and_flow_control_argv_match_the_documented_forms() {
+    let query = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            buffer_query: true,
+            log_type: Some("core".to_string()),
+            ..LogExtra::default()
+        },
+    )
+    .expect("buffer query");
+    assert_eq!(query.mode(), LogMode::QueryBuffer);
+    assert_eq!(
+        query.control_argv().expect("argv"),
+        vec!["hilog", "-g", "-t", "core"]
+    );
+    assert!(query.tail.is_none(), "a management call has no window");
+
+    let set = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            set_buffer_size: Some("2M".to_string()),
+            log_type: Some("app".to_string()),
+            ..LogExtra::default()
+        },
+    )
+    .expect("buffer set");
+    assert_eq!(set.mode(), LogMode::SetBufferSize);
+    assert_eq!(
+        set.control_argv().expect("argv"),
+        vec!["hilog", "-G", "2M", "-t", "app"]
+    );
+
+    let stats = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            statistics: true,
+            ..LogExtra::default()
+        },
+    )
+    .expect("statistics");
+    assert_eq!(stats.mode(), LogMode::Statistics);
+    assert_eq!(stats.control_argv().expect("argv"), vec!["hilog", "-s"]);
+
+    let clear_stats = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            clear_statistics: true,
+            ..LogExtra::default()
+        },
+    )
+    .expect("clear statistics");
+    assert_eq!(clear_stats.mode(), LogMode::ClearStatistics);
+    assert_eq!(
+        clear_stats.control_argv().expect("argv"),
+        vec!["hilog", "-S"]
+    );
+
+    let privacy = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            privacy: Some("ON".to_string()),
+            ..LogExtra::default()
+        },
+    )
+    .expect("privacy");
+    assert_eq!(privacy.mode(), LogMode::SetPrivacy);
+    assert_eq!(
+        privacy.control_argv().expect("argv"),
+        vec!["hilog", "-p", "on"]
+    );
+
+    let kmsg = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            kmsg: Some("off".to_string()),
+            ..LogExtra::default()
+        },
+    )
+    .expect("kmsg");
+    assert_eq!(kmsg.mode(), LogMode::SetKmsg);
+    assert_eq!(
+        kmsg.control_argv().expect("argv"),
+        vec!["hilog", "-k", "off"]
+    );
+
+    let flow = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            flow_control: Some("pidon".to_string()),
+            ..LogExtra::default()
+        },
+    )
+    .expect("flow control");
+    assert_eq!(flow.mode(), LogMode::SetFlowControl);
+    assert_eq!(
+        flow.control_argv().expect("argv"),
+        vec!["hilog", "-Q", "pidon"]
+    );
+}
+
+#[test]
+fn log_management_surface_rejects_invalid_values_and_combinations() {
+    // `-G` shares the device's 64 KB..16 MB range with `-l`.
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            set_buffer_size: Some("63KB".to_string()),
+            ..LogExtra::default()
+        },
+    )
+    .is_err());
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            set_buffer_size: Some("17M".to_string()),
+            ..LogExtra::default()
+        },
+    )
+    .is_err());
+    // The documented value sets are enforced, not passed through.
+    for extra in [
+        LogExtra {
+            privacy: Some("yes".to_string()),
+            ..LogExtra::default()
+        },
+        LogExtra {
+            kmsg: Some("maybe".to_string()),
+            ..LogExtra::default()
+        },
+        LogExtra {
+            flow_control: Some("pid".to_string()),
+            ..LogExtra::default()
+        },
+    ] {
+        assert!(
+            LogFilter::from_cli(None, None, None, None, None, &[], false, None, extra).is_err()
+        );
+    }
+    // One management mode at most.
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            statistics: true,
+            buffer_query: true,
+            ..LogExtra::default()
+        },
+    )
+    .is_err());
+    // A management call takes no read filters.
+    assert!(LogFilter::from_cli(
+        Some("E"),
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            statistics: true,
+            ..LogExtra::default()
+        },
+    )
+    .is_err());
+    // `--type` only applies where the device documents `-t`.
+    assert!(LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            statistics: true,
+            log_type: Some("app".to_string()),
+            ..LogExtra::default()
+        },
+    )
+    .is_err());
+}
+
+#[test]
+fn a_management_command_the_device_does_not_understand_is_a_failure() {
+    let daemon = FakeDaemon::start(|io| {
+        let (channel, command) = shell_call(io);
+        assert!(
+            command.contains("'hilog'") && command.contains("'-p'"),
+            "{command}"
+        );
+        // Measured on PLR-AL00 / API 26: the binary exits 0 and prints this line.
+        shell_reply(
+            io,
+            channel,
+            &command,
+            b"hilog: unrecognized option [CODE: -68]\n",
+            0,
+        );
+    });
+    let filter = LogFilter::from_cli(
+        None,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        false,
+        None,
+        LogExtra {
+            privacy: Some("on".to_string()),
+            ..LogExtra::default()
+        },
+    )
+    .expect("privacy filter");
+    let mut conn = daemon.connect();
+    match log::run(&mut conn, &filter, IDLE) {
+        Err(LogError::Remote(text)) => {
+            assert!(text.contains("unrecognized option"), "{text}");
+            assert!(text.contains("-p on"), "{text}");
+        }
+        other => panic!("expected a remote failure, got {other:?}"),
+    }
 }
