@@ -44,7 +44,7 @@ cd platforms/<key> && npm publish --access public   # one per platform package
 ```
 
 Order matters: publish the platform packages first, the launcher last, so the launcher's
-`optionalDependencies` resolve immediately. Keep the version identical across all six packages —
+`optionalDependencies` resolve immediately. Keep the version identical across all five packages —
 they are released together.
 
 Packages are published under the `@hvolt` scope as `@hvolt/cli` plus `@hvolt/cli-<key>`; if you fork
