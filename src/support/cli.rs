@@ -63,16 +63,11 @@ pub enum DepsCommand {
     },
 }
 
-// `concat!` accepts literals only, so the SDK stamp below cannot reference
-// `config::SDK_PLATFORM_VERSION`; `version_stamp_matches_the_config_constant` reads this file
-// and fails the suite when the two drift.
-
 #[derive(Parser)]
 #[command(
     name = "hvolt",
     about = "HarmonyOS community build tool",
     version = env!("CARGO_PKG_VERSION"),
-    long_version = concat!(env!("CARGO_PKG_VERSION"), " (SDK ", "26.0.0", ")"),
     after_help = "Examples:\n  \
         hvolt init myapp && cd myapp && hvolt build       # new project → HAP, no signing needed\n  \
         hvolt migrate --from ./DevEcoProj --dry-run       # see what a migration would change\n  \
@@ -1571,6 +1566,22 @@ static COMMAND_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// to stderr so that `--json` still leaves exactly one JSON object on stdout.
 static REAL_STDOUT: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
+/// `--version`'s long line: this binary's version plus the SDK platform the installed SDK
+/// declares.
+///
+/// The platform is not hvolt's to hardcode (`concat!` would force a literal): the installed SDK
+/// answers it from `ets/oh-uni-package.json` `platformVersion`, the same value
+/// `hvolt init` writes into `compileSdkVersion`. `clap` takes a `&'static str`, so the composed
+/// line is leaked once per process — there is exactly one version line per process.
+fn long_version_line() -> &'static str {
+    match crate::sdk::manage::installed_platform_version() {
+        Some(sdk) if !sdk.is_empty() => {
+            Box::leak(format!("{} (SDK {sdk})", env!("CARGO_PKG_VERSION")).into_boxed_str())
+        }
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
+
 pub fn parse() -> Args {
     use clap::CommandFactory;
     // hdc spells the client working directory as a one-dash long option (`-cwd`); clap wants
@@ -1594,7 +1605,7 @@ pub fn parse() -> Args {
         let code = Code::new("CLI.USAGE").unwrap_or_else(|_| Code::internal());
         report_and_exit(Error::new(code, message).hint(Hint::suggestion(hint)));
     }
-    let command = decorate(Args::command());
+    let command = decorate(Args::command().long_version(long_version_line()));
     let matches = command.get_matches_from(argv);
     let _ = JSON_REQUESTED.set(json_flag(&matches));
     let _ = COMMAND_ID.set(subcommand_path(&matches));
@@ -2681,18 +2692,17 @@ mod cli_tests {
 
 #[cfg(test)]
 mod version_stamp_tests {
-    /// `concat!` forces a literal in this file, so the guard reads the source and fails when
-    /// the stamp drifts from the single source in `config.rs`.
+    /// The long `--version` line names this binary's version and the SDK platform the installed
+    /// SDK declares: the SDK is the single source (`config::default_sdk_version` and the
+    /// `compileSdkVersion` default read the same metadata), so no platform literal lives in this
+    /// file and a machine without an SDK answers the bare version instead of a stale platform.
     #[test]
-    fn version_stamp_matches_the_config_constant() {
-        let src = include_str!("cli.rs");
-        let expected = format!(
-            "\" (SDK \", \"{}\", \")\"",
-            crate::support::config::SDK_PLATFORM_VERSION
-        );
-        assert!(
-            src.contains(&expected),
-            "cli.rs --version stamp drifted from config::SDK_PLATFORM_VERSION"
-        );
+    fn the_long_version_line_names_the_installed_sdk() {
+        let line = super::long_version_line();
+        assert!(line.starts_with(env!("CARGO_PKG_VERSION")), "{line}");
+        match crate::sdk::manage::installed_platform_version() {
+            Some(sdk) => assert_eq!(line, format!("{} (SDK {sdk})", env!("CARGO_PKG_VERSION"))),
+            None => assert_eq!(line, env!("CARGO_PKG_VERSION")),
+        }
     }
 }

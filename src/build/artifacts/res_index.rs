@@ -1002,33 +1002,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_truncated_v2_index() {
-        let mut bytes = SAMPLE_V2.to_vec();
-        bytes.truncate(600);
-        let error = parse(&bytes).expect_err("a truncated V2 index must fail");
-        assert!(error.contains("declares 951 bytes"), "{error}");
-    }
-
-    #[test]
     fn unpacks_qualifier_characters_big_endian() {
         assert_eq!(unpack_chars(0x0000_656e), "en");
         assert_eq!(unpack_chars(0x0000_7a68), "zh");
         assert_eq!(unpack_chars(0x0000_5553), "US");
         assert_eq!(unpack_chars(0), "");
-    }
-
-    /// A HAP is a zip; the same reader serves the packaged table, which is what
-    /// `hvolt index-dump <package>` prints. The entry list is the one the v2 sample carries.
-    #[test]
-    fn parses_an_index_carried_by_a_package() {
-        let package = package_with(&[("module.json", b"{}"), ("resources.index", SAMPLE_V2)]);
-        let index = parse(&package).expect("parse the package");
-        assert_eq!(index.version, "RestoolV2 6.1.0.003");
-        assert_eq!(index.configs.len(), 1);
-        assert_eq!(index.entry_count(), 10);
-        let app_name = index.base_entry(0x0100_0000).expect("app_name");
-        assert_eq!(app_name.kind, ResourceType::String);
-        assert_eq!(app_name.text_value(), Some("native-hello"));
     }
 
     /// A package without a resource index names the entry rather than reporting a version

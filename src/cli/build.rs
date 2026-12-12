@@ -805,7 +805,7 @@ pub(crate) fn compile_abc(ts_root: PathBuf, out: PathBuf, _file_threads: u32) {
         .map(|cfg| cfg.app.compiler_target_api_version())
         .unwrap_or(26);
         let version = crate::aim::backend::abc::header::Version(
-            crate::support::config::bc_version_for_api(target_api_version, "beta1"),
+            crate::support::config::bc_version_for_api(target_api_version, "beta1")?,
         );
         let units = staged_units(&ts_root)?;
         let report = crate::build::compile::abc_merge::write(units, Some(version), &out)?;

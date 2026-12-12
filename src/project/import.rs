@@ -215,7 +215,7 @@ fn read_app_config(from: &Path, gaps: &mut Gaps) -> Result<AppConfig, String> {
     let mut product_configs: BTreeMap<String, ProductConfig> = BTreeMap::new();
     let mut default_product: Option<String> = None;
     let mut signing = BTreeMap::new();
-    let sdk_version = crate::support::config::SDK_PLATFORM_VERSION.to_string();
+    let sdk_version = crate::support::config::default_sdk_version();
     let mut compatible_sdk_version = String::new();
     let mut target_sdk = String::new();
     let root_version_code = a.get("versionCode").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
@@ -578,7 +578,7 @@ fn normalise_sdk(raw: &str) -> String {
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
     if numeric.is_empty() {
-        crate::support::config::SDK_PLATFORM_VERSION.to_string()
+        crate::support::config::default_sdk_version()
     } else {
         numeric
     }
@@ -1595,7 +1595,11 @@ mod tests {
     fn sdk_version_drops_the_api_suffix() {
         assert_eq!(normalise_sdk("5.0.0(12)"), "5.0.0");
         assert_eq!(normalise_sdk("26.0.0"), "26.0.0");
-        assert_eq!(normalise_sdk(""), "26.0.0");
+        // An absent pin names the installed SDK's platform version (empty without an SDK).
+        assert_eq!(
+            normalise_sdk(""),
+            crate::support::config::default_sdk_version()
+        );
     }
 
     /// Ability sources live in role directories; the flat layout keeps just the file name.

@@ -2714,7 +2714,7 @@ pub fn assemble_packages(
     // compiler computed this itself from the `--target-api-version` hvolt passed; the in-tree
     // writer takes the same supply directly (`config.rs::compiler_bc_version`).
     let bc_version = crate::aim::backend::abc::header::Version(
-        crate::support::config::bc_version_for_api(target_api_version, "beta1"),
+        crate::support::config::bc_version_for_api(target_api_version, "beta1")?,
     );
     for package in packages_out {
         let entries: Vec<crate::build::compile::ets_source_map::MapEntry> = map_entries
