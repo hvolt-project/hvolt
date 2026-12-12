@@ -164,15 +164,32 @@ fn proxy(client: TcpStream, daemon: SocketAddr) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Kill every subserver this user recorded. Returns the states that were signalled.
+/// Stop one recorded child. Unix gets SIGTERM so the accept loop ends; Windows has no signal
+/// for a detached process, so the same request goes through `taskkill /F` (the child is started
+/// with its stdio detached, so it shares no console and a Ctrl-C event would not reach it).
+#[cfg(unix)]
 #[allow(unsafe_code)] // documented site: SIGTERM to the recorded child pid
+fn stop_pid(pid: u32) {
+    unsafe {
+        // SIGTERM: the child exits its accept loop; the record is removed either way.
+        libc::kill(pid as i32, libc::SIGTERM);
+    }
+}
+
+#[cfg(not(unix))]
+fn stop_pid(pid: u32) {
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Kill every subserver this user recorded. Returns the states that were signalled.
 pub(crate) fn kill_all() -> Result<Vec<SubserverState>, String> {
     let mut killed = Vec::new();
     for (path, state) in read_states()? {
-        unsafe {
-            // SIGTERM: the child exits its accept loop; the record is removed either way.
-            libc::kill(state.pid as i32, libc::SIGTERM);
-        }
+        stop_pid(state.pid);
         let _ = std::fs::remove_file(&path);
         killed.push(state);
     }
