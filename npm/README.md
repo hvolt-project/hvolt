@@ -8,6 +8,7 @@ resolves the platform package and execs its binary, so `npm install -g @hvolt/cl
 |---|---|
 | `hvolt` | `bin/hvolt.js` launcher; lists the platform packages as `optionalDependencies` |
 | `@hvolt/cli-linux-x64` | prebuilt binary, `os`/`cpu` constrained |
+| `@hvolt/cli-linux-arm64` | prebuilt binary, `os`/`cpu` constrained |
 | `@hvolt/cli-darwin-arm64` | prebuilt binary |
 | `@hvolt/cli-win32-x64` | prebuilt `hvolt.exe` |
 

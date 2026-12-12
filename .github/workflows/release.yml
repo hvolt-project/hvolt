@@ -232,11 +232,12 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ needs.guard.outputs.version }}"
-          mkdir -p npm/platforms/darwin-arm64/bin npm/platforms/linux-x64/bin npm/platforms/win32-x64/bin
+          mkdir -p npm/platforms/darwin-arm64/bin npm/platforms/linux-x64/bin npm/platforms/linux-arm64/bin npm/platforms/win32-x64/bin
           tar -xzf "dist/darwin-arm64/hvolt-${version}-darwin-arm64.tar.gz" -C npm/platforms/darwin-arm64/bin
           tar -xzf "dist/linux-x64/hvolt-${version}-linux-x64.tar.gz" -C npm/platforms/linux-x64/bin
+          tar -xzf "dist/linux-arm64/hvolt-${version}-linux-arm64.tar.gz" -C npm/platforms/linux-arm64/bin
           unzip -q "dist/win32-x64/hvolt-${version}-win32-x64.zip" -d npm/platforms/win32-x64/bin
-          chmod +x npm/platforms/darwin-arm64/bin/hvolt npm/platforms/linux-x64/bin/hvolt
+          chmod +x npm/platforms/darwin-arm64/bin/hvolt npm/platforms/linux-x64/bin/hvolt npm/platforms/linux-arm64/bin/hvolt
           ls -l npm/platforms/*/bin/
 
       - name: Attach LICENSE to every package
@@ -244,11 +245,12 @@ jobs:
         run: |
           set -euo pipefail
           cp LICENSE npm/LICENSE
-          for key in darwin-arm64 linux-x64 win32-x64; do cp LICENSE "npm/platforms/$key/LICENSE"; done
+          for key in darwin-arm64 linux-x64 linux-arm64 win32-x64; do cp LICENSE "npm/platforms/$key/LICENSE"; done
 
       - name: Sync package versions from the tag
-        # Versions live in five manifests; deriving them from the tag keeps the
-        # published packages and the release in step without hand edits.
+        # The version lives in six manifests: Cargo.toml, npm/package.json and the four
+        # platform package.json files. The npm ones are derived from the tag here, so the
+        # published packages and the release stay in step without hand edits.
         run: |
           set -euo pipefail
           version="${{ needs.guard.outputs.version }}"
@@ -272,7 +274,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ needs.guard.outputs.version }}"
-          for key in darwin-arm64 linux-x64 win32-x64; do
+          for key in darwin-arm64 linux-x64 linux-arm64 win32-x64; do
             pkg="@hvolt/cli-$key"
             if npm view "$pkg@$version" version >/dev/null 2>&1; then
               echo "  $pkg@$version already published — skipping"
