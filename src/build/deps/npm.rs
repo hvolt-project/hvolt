@@ -101,18 +101,6 @@ impl Package {
         )
     }
 
-    /// Path of a staged file relative to the package directory: its source root followed by
-    /// `inside_source_root` (`browser/dist/index.js`, `src/main/ets/…`). The reference's
-    /// filesInfo carries this form in its fourth field.
-    pub fn package_rel(&self, inside_source_root: &str) -> String {
-        let root = self.source_root_relative();
-        match (root.is_empty(), inside_source_root.is_empty()) {
-            (true, _) => inside_source_root.to_string(),
-            (false, true) => root,
-            (false, false) => format!("{}/{}", root, inside_source_root),
-        }
-    }
-
     /// Normalized url the compiler must emit for an import of `spec` inside this package.
     ///
     /// `spec` is a package-relative module path without extension.  The url keeps the slash
@@ -1204,7 +1192,6 @@ mod tests {
             js.staging_dir(),
             "oh_modules/.ohpm/yaml@2.8.0/oh_modules/yaml/browser"
         );
-        assert_eq!(js.package_rel("dist/index.js"), "browser/dist/index.js");
     }
 
     #[test]

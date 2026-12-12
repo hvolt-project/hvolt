@@ -1,8 +1,9 @@
 // Build: the build chain — pack, native compile, ArkTS/ABC, resources, HAP assembly.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Once;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// SIGINT is an operator stopping the build, not a build verdict: leave with the shell's
 /// interrupt status (128 + 2), never 0 and never a generic failure.
@@ -11,25 +12,506 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 static SIGNAL_WRITE: AtomicI32 = AtomicI32::new(-1);
 static INSTALL: Once = Once::new();
 
-pub(crate) fn build(product: Option<String>) {
+/// Directories `--watch` does not look at: build products and stores a build does not read.
+const WATCH_SKIPPED_DIRECTORIES: &[&str] = &[
+    "build",
+    "output",
+    "node_modules",
+    "oh_modules",
+    "vendor",
+    ".hvigor",
+    ".git",
+    "target",
+    ".scratch",
+    "signing",
+];
+/// Extensions `--watch` treats as project input (sources, configs, resources metadata).
+const WATCH_EXTENSIONS: &[&str] = &["ets", "ts", "json", "json5", "toml", "hml", "css", "hbp"];
+
+/// `--analyze`'s mode, from the reference's `process-build-analyze-mode.js`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnalyzeMode {
+    Normal,
+    Advanced,
+}
+
+impl AnalyzeMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Advanced => "advanced",
+        }
+    }
+}
+
+/// One build, repeated when `--watch` asks for it.
+///
+/// `watch` is the landing of hvigor's `--watch`: after a build the CLI snapshots the project's
+/// inputs and re-runs the whole chain when one changes. The reference reruns only the tasks whose
+/// snapshots changed, which needs the task graph hvolt does not have; the observable half — the
+/// artifacts refresh on an edit — is what is reproduced; the task-graph half is out of scope.
+///
+/// `analyze` is the landing of `--analyze[=<mode>]`: after the build it writes
+/// `.hvigor/report/report-<buildId>.json` with the reference's top-level keys
+/// (`version`/`ppid`/`events`/`workLog`). Events are stage-level because hvolt has no task
+/// proxies; the file's location and shape are the reference's, the granularity is the boundary.
+pub(crate) fn build(product: Option<String>, watch: bool, analyze: Option<String>) {
     let project = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let started = SystemTime::now();
+    let mode = analyze_mode(analyze.as_deref());
+    loop {
+        let started = SystemTime::now();
+        let began = std::time::Instant::now();
+        match build_once(&project, product.as_deref(), started) {
+            Ok(()) => {
+                if let Some(mode) = mode {
+                    write_analyze_report(&project, mode, started, began.elapsed());
+                }
+                // One JSON answer per build. `--watch` repeats the build, so it keeps the
+                // empty-envelope fallback instead of printing one object per rebuild.
+                if !watch && crate::support::cli::json_requested() {
+                    if let Some(data) = build_payload(&project) {
+                        crate::support::cli::emit(
+                            &crate::support::result::Envelope::new("build")
+                                .with_duration_ms(began.elapsed().as_millis() as u64)
+                                .with_data(data),
+                        );
+                    }
+                }
+            }
+            Err(error) if watch => crate::support::cli::report(&error),
+            Err(error) => crate::support::cli::report_and_exit(error),
+        }
+        if !watch {
+            break;
+        }
+        let snapshot = source_snapshot(&project);
+        eprintln!("… watching for changes (ctrl-c stops)");
+        if !wait_for_change(&project, &snapshot) {
+            break;
+        }
+        eprintln!("↻ change detected, rebuilding");
+    }
+}
+
+/// The `build.data` payload: the entry package the chain wrote, the entry abc's record and
+/// source-unit counts, and the stages this run really finished.
+///
+/// Every field is read from disk or from the run's own report (`ffi::report`); a fact that
+/// cannot be measured is left out of the object instead of being invented.
+pub(crate) fn build_payload(project: &Path) -> Option<serde_json::Value> {
+    let report = crate::ffi::report::peek();
+    let stages: Vec<serde_json::Value> = report
+        .stages
+        .iter()
+        .map(|stage| serde_json::json!({ "id": stage.id(), "ms": stage.ms(), "ok": stage.ok() }))
+        .collect();
+    let output = entry_package(project)?;
+    let bytes = std::fs::read(&output).ok()?;
+    let mut data = serde_json::json!({
+        "output": output.display().to_string(),
+        "bytes": u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        "sha256": sha256_hex(&bytes),
+        "stages": stages,
+    });
+    // The entry package's abc is where the compile stage's records land; reading it back is
+    // the same measurement `hvolt abc-records` prints, not a counter carried alongside.
+    if let Some((records, units)) = abc_metrics(project) {
+        if let Some(object) = data.as_object_mut() {
+            object.insert("records".to_string(), serde_json::json!(records));
+            object.insert("units".to_string(), serde_json::json!(units));
+        }
+    }
+    Some(data)
+}
+
+/// The entry package a build wrote: the signed one when the sign pass ran, otherwise the
+/// unsigned package the pack stage left in `build/`.
+fn entry_package(project: &Path) -> Option<PathBuf> {
+    use crate::build::deps::pipeline;
+    if let Ok(mut packages) = pipeline::find_signed_packages(project) {
+        if let Some(index) = packages
+            .iter()
+            .position(|path| path.extension().is_some_and(|ext| ext == "hap"))
+        {
+            return Some(packages.remove(index));
+        }
+        if let Some(first) = packages.into_iter().next() {
+            return Some(first);
+        }
+    }
+    pipeline::find_unsigned_hap(project)
+}
+
+/// `(records, units)` of the entry package's abc: records read back from the file, units the
+/// number of distinct source files those records attribute to (the compile's own carrier).
+fn abc_metrics(project: &Path) -> Option<(u64, u64)> {
+    let abc = project.join("build/hvolt-out/ets/modules.abc");
+    let records = crate::build::compile::abc_records::read(&abc).ok()?;
+    let files: std::collections::BTreeSet<&str> = records
+        .iter()
+        .filter_map(|record| record.file.as_deref())
+        .collect();
+    Some((
+        u64::try_from(records.len()).unwrap_or(u64::MAX),
+        u64::try_from(files.len()).unwrap_or(u64::MAX),
+    ))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A synthetic `build.data` for the registry's shape gate: a real build needs an SDK and a
+/// project, so the gate validates this sample instead of a payload copy.
+#[cfg(test)]
+pub(crate) fn sample_data() -> serde_json::Value {
+    serde_json::json!({
+        "output": "output/default/entry-signed.hap",
+        "bytes": 2_698_717,
+        "sha256": "9f2c6a19b3e4d7c08152a6b4c3d0e1f2a3b4c5d6e7f809a1b2c3d4e5f6a7b8c9",
+        "records": 128,
+        "units": 42,
+        "stages": [
+            { "id": "resolve", "ms": 31, "ok": true },
+            { "id": "native", "ms": 2, "ok": true },
+            { "id": "imports", "ms": 5, "ok": true },
+            { "id": "compile", "ms": 420, "ok": true },
+            { "id": "pack", "ms": 118, "ok": true },
+        ],
+    })
+}
+
+/// One pass of the build chain, returning the failure instead of exiting so `--watch` can keep
+/// watching after a failed rebuild (the reference's watcher does the same).
+fn build_once(
+    project: &Path,
+    product: Option<&str>,
+    started: SystemTime,
+) -> Result<(), crate::support::result::Error> {
+    // The project model is the build's first precondition. Naming it here keeps the status a
+    // precondition (4) instead of the chain's compile failure (5) when the file is simply absent.
+    let config_path = project.join("hvolt.toml");
+    if !config_path.is_file() {
+        return Err(config_error(format!(
+            "no {} here — run `hvolt init` in an empty directory, or cd into a project",
+            config_path.display()
+        )));
+    }
     arm_interrupt_guard();
     // A killed build can leave a lock or a half-unpacked dependency behind; sweeping before the
     // chain starts keeps the cache from growing one leftover per crash. A failure here is not
     // fatal: the build can still proceed with what is already installed.
     let _ = crate::build::deps::registry::sweep_leftovers();
-    match crate::build::deps::pipeline::build_and_sign(Path::new("."), product.as_deref()) {
+    // The declaration documents a module carries and the id map a previous build left, judged
+    // before the chain compiles anything: they are the documents the reference's own pre-build
+    // tasks read (`configcheck`, `syscapcheck`, and the HAR deduplicate id map `rescheck`
+    // judges; see `build::compile::{config_check, syscap_check, res_check}`).
+    check_declaration_documents(project)
+        .and_then(|()| check_id_maps(project))
+        .map_err(config_error)?;
+    match crate::build::deps::pipeline::build_and_sign(Path::new("."), product) {
         Ok(()) if !interrupted() => {}
-        Ok(()) => leave_interrupted(&project, started),
+        Ok(()) => leave_interrupted(project, started),
         Err(e) if interrupted() => {
             let _ = e;
-            leave_interrupted(&project, started);
+            leave_interrupted(project, started);
         }
-        Err(e) => {
-            eprintln!("✗ {}", e);
-            crate::support::cli_exit(1);
+        Err(e) => return Err(build_error(e)),
+    }
+    // The resource stage handed restool an id map; judge it before the build answers success.
+    check_id_maps(project).map_err(config_error)
+}
+
+/// A gate that ran before the chain touched an artifact: a project document or id map is not
+/// what the build needs. It is a precondition (exit 4), not a compile failure.
+fn config_error(message: String) -> crate::support::result::Error {
+    crate::support::result::Error::new(code("BUILD.CONFIG"), message)
+}
+
+/// The chain's own terminal failure: it ran and the artifact is wrong (exit 5).
+fn build_error(message: String) -> crate::support::result::Error {
+    crate::support::result::Error::new(code("BUILD.FAILED"), message)
+}
+
+/// One registered code, by its literal.
+fn code(text: &str) -> crate::support::result::Code {
+    crate::support::result::Code::new(text)
+        .unwrap_or_else(|_| crate::support::result::Code::internal())
+}
+
+/// Parse `--analyze[=<mode>]` with the reference's mode names; `false` disables the report.
+fn analyze_mode(mode: Option<&str>) -> Option<AnalyzeMode> {
+    match mode.map(str::trim) {
+        None => None,
+        Some("") | Some("normal") => Some(AnalyzeMode::Normal),
+        Some("advanced") | Some("ultrafine") => Some(AnalyzeMode::Advanced),
+        Some("false") => None,
+        Some(other) => crate::support::cli::fail(
+            "CLI.USAGE",
+            format!(
+                "unknown --analyze mode '{other}' (expected normal, advanced, ultrafine or false)"
+            ),
+        ),
+    }
+}
+
+/// Write the analysis artifact where the reference writes its own (`--analyze`'s landing).
+fn write_analyze_report(project: &Path, mode: AnalyzeMode, started: SystemTime, elapsed: Duration) {
+    let millis = started
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0);
+    let duration = elapsed.as_millis() as u64;
+    let report = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "ppid": std::process::id(),
+        "mode": mode.label(),
+        "buildId": millis,
+        "events": [{
+            "name": "build",
+            "startTime": millis,
+            "duration": duration,
+        }],
+        "workLog": [{
+            "message": "hvolt build",
+            "duration": duration,
+        }],
+    });
+    let directory = project.join(".hvigor").join("report");
+    if let Err(error) = std::fs::create_dir_all(&directory) {
+        eprintln!("✗ analyze: create {}: {error}", directory.display());
+        return;
+    }
+    let path = directory.join(format!("report-{millis}.json"));
+    match serde_json::to_string_pretty(&report) {
+        Ok(text) => match std::fs::write(&path, text) {
+            Ok(()) => eprintln!("  report {}", path.display()),
+            Err(error) => eprintln!("✗ analyze: write {}: {error}", path.display()),
+        },
+        Err(error) => eprintln!("✗ analyze: encode report: {error}"),
+    }
+}
+
+/// The watched project inputs: `(mtime, size)` per file, so an edit or a touch both count.
+fn source_snapshot(project: &Path) -> BTreeMap<PathBuf, (u64, u64)> {
+    let mut snapshot = BTreeMap::new();
+    collect_watched(project, &mut snapshot);
+    snapshot
+}
+
+fn collect_watched(directory: &Path, snapshot: &mut BTreeMap<PathBuf, (u64, u64)>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            let skipped = path
+                .file_name()
+                .map(|name| WATCH_SKIPPED_DIRECTORIES.contains(&name.to_string_lossy().as_ref()))
+                .unwrap_or(true);
+            if !skipped {
+                collect_watched(&path, snapshot);
+            }
+        } else if kind.is_file() {
+            let watched = path
+                .extension()
+                .map(|extension| {
+                    WATCH_EXTENSIONS
+                        .contains(&extension.to_string_lossy().to_ascii_lowercase().as_str())
+                })
+                .unwrap_or(false);
+            if watched {
+                if let Ok(metadata) = entry.metadata() {
+                    let modified = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                        .map(|since| since.as_millis() as u64)
+                        .unwrap_or(0);
+                    snapshot.insert(path, (modified, metadata.len()));
+                }
+            }
         }
+    }
+}
+
+/// Block until a watched input changes; `false` when SIGINT asked the loop to stop.
+fn wait_for_change(project: &Path, snapshot: &BTreeMap<PathBuf, (u64, u64)>) -> bool {
+    loop {
+        if interrupted() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        if &source_snapshot(project) != snapshot {
+            return true;
+        }
+    }
+}
+
+/// Judge the declaration documents a module carries, before the chain compiles anything.
+///
+/// Two of the reference's pre-build checks read a document the *project* wrote rather than one
+/// the build generates, so they can run before the chain starts:
+///
+/// * the FA model's `config.json` against `configcheck`, with the lite or rich schema its own
+///   device list selects (`hvigor-ohos-plugin/src/tasks/legacy-tasks/legacy-pre-build.js`).
+/// * the module's `src/main/syscap.json` against `syscapcheck`, for an OpenHarmony runtime
+///   (`hvigor-ohos-plugin/src/tasks/pre-build.js::sysCapValidate`).
+///
+/// A stage-model project carries neither document, so nothing is judged and the build proceeds;
+/// a document that exists but cannot be read or parsed is a finding, not a silent pass. The
+/// findings are recorded in `build::diagnostics` like every other stage's, and the console block
+/// is what fails the build.
+fn check_declaration_documents(project: &Path) -> Result<(), String> {
+    use crate::build::compile::{config_check, syscap_check};
+    let Ok(config) = crate::support::config::AppConfig::from_file(&project.join("hvolt.toml"))
+    else {
+        // The chain reports an unreadable project model itself, with its own diagnostics.
+        return Ok(());
+    };
+    let Some(sdk_root) = crate::sdk::manage::sdk_root() else {
+        return Ok(());
+    };
+    let runtime_os = config.app.runtime_os.clone();
+    let mut issues = Vec::new();
+    let mut judged = Vec::new();
+    for member in &config.app.members {
+        let module_dir = project.join(member);
+        if let Some(fa_config) = declaration_document(&module_dir, "config.json") {
+            let findings = config_check::check_file(&sdk_root, &runtime_os, &fa_config);
+            record_warnings(&findings.warnings);
+            judged.push(format!("{} (configcheck)", fa_config.display()));
+            issues.extend(findings.issues);
+        }
+        if let Some(syscap) = declaration_document(&module_dir, syscap_check::DOCUMENT) {
+            if !syscap_check::applies(&runtime_os) {
+                continue;
+            }
+            let findings = syscap_check::check_file(&sdk_root, &runtime_os, &syscap);
+            record_warnings(&findings.warnings);
+            judged.push(format!("{} (syscapcheck)", syscap.display()));
+            issues.extend(findings.issues);
+        }
+    }
+    if issues.is_empty() {
+        return Ok(());
+    }
+    record_check_issues(&issues);
+    Err(crate::build::artifacts::module_check::render_against(
+        &issues,
+        &format!("finding(s) against {}", judged.join(", ")),
+    ))
+}
+
+/// The document a module declares, under the module's own source root.
+///
+/// The reference keeps these files at `<module>/src/main/<name>`: the module directory holds
+/// `src/main`, and `src/main` is the module's source root (`hvigor` resolves the FA `config.json`
+/// and `syscap.json` there). hvolt's own flat layout makes the member directory the source root
+/// itself, so the same document sits at `<member>/<name>`. Both paths describe the module's source
+/// root, and the first one that exists is the document; a module that declares neither is the
+/// stage-model module this build writes.
+fn declaration_document(module_dir: &Path, name: &str) -> Option<PathBuf> {
+    let reference = module_dir.join("src").join("main").join(name);
+    if reference.is_file() {
+        return Some(reference);
+    }
+    let flat = module_dir.join(name);
+    flat.is_file().then_some(flat)
+}
+
+/// Judge every resource id map the resource stage wrote (`rescheck`).
+///
+/// `res_compile` stages `ids_map/id_defined.json` and hands restool `--defined-ids`; restool then
+/// keeps every id it finds there. The SDK ships the schema for that document
+/// (`toolchains/rescheck/id_defines.json`), so the build validates what it hands restool instead
+/// of trusting its own renderer: an id outside the schema's range, or two records claiming one
+/// id, is a finding here rather than a resource the device cannot resolve.
+fn check_id_maps(project: &Path) -> Result<(), String> {
+    use crate::build::compile::res_check;
+    let Some(sdk_root) = crate::sdk::manage::sdk_root() else {
+        return Ok(());
+    };
+    let runtime_os = crate::support::config::AppConfig::from_file(&project.join("hvolt.toml"))
+        .map(|config| config.app.runtime_os.clone())
+        .unwrap_or_else(|_| "HarmonyOS".to_string());
+    let mut issues = Vec::new();
+    for map in id_maps(&project.join("build")) {
+        let findings = res_check::check_file(&sdk_root, &runtime_os, &map);
+        record_warnings(&findings.warnings);
+        issues.extend(findings.issues);
+    }
+    if issues.is_empty() {
+        return Ok(());
+    }
+    record_check_issues(&issues);
+    Err(crate::build::artifacts::module_check::render_against(
+        &issues,
+        "resource id map(s) do not satisfy the SDK's rescheck schema",
+    ))
+}
+
+/// Every `ids_map/id_defined.json` under a build directory, sorted.
+fn id_maps(build: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    collect_id_maps(build, &mut found);
+    found.sort();
+    found
+}
+
+fn collect_id_maps(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            collect_id_maps(&path, out);
+        } else if kind.is_file() && path.ends_with("ids_map/id_defined.json") {
+            out.push(path);
+        }
+    }
+}
+
+/// Record one check's notes as warnings, and print them: the reference prints its `phone` note
+/// the same way, as a warning that does not fail the build.
+fn record_warnings(warnings: &[String]) {
+    for warning in warnings {
+        crate::build::diagnostics::record(crate::build::diagnostics::BuildDiagnostic::new(
+            crate::build::diagnostics::Code::ConfigInvalid,
+            crate::build::diagnostics::Severity::Warning,
+            crate::build::diagnostics::Stage::Resolve,
+            crate::build::diagnostics::Group::Resolve,
+            warning.clone(),
+        ));
+        eprintln!("  ⚠ {warning}");
+    }
+}
+
+/// Record every schema finding in the build's diagnostic pipeline: the file it belongs to, the
+/// declaration path that writes it, and a cause carrying the expectation and the value found.
+fn record_check_issues(issues: &[crate::build::artifacts::module_check::SchemaIssue]) {
+    for issue in issues {
+        crate::build::diagnostics::record_resolve(
+            crate::build::diagnostics::Code::ConfigInvalid,
+            Some(issue.file.clone()),
+            0,
+            0,
+            Some(issue.field.clone()),
+            format!("{}: {}", issue.document, issue.message),
+            crate::build::diagnostics::Cause::parse(issue.detail()),
+        );
     }
 }
 
@@ -194,16 +676,14 @@ pub(crate) fn pack_hap(module_build: PathBuf, out: PathBuf, hvolt_out: bool) {
     match crate::build::artifacts::hap_pack::pack(&inputs, &out) {
         Ok(()) => println!("✓ packed {}", out.display()),
         Err(e) => {
-            eprintln!("✗ {}", e);
-            crate::support::cli_exit(1);
+            crate::support::cli::fail("BUILD.FAILED", e.to_string());
         }
     }
 }
 
 pub(crate) fn build_native(project: PathBuf, out: Option<PathBuf>) {
     let run = || -> Result<(), String> {
-        let app = crate::support::config::AppConfig::from_file(&project.join("hvolt.toml"))
-            .map_err(|e| format!("read {}: {e}", project.join("hvolt.toml").display()))?;
+        let app = crate::support::config::AppConfig::from_file(&project.join("hvolt.toml"))?;
         let (_modules, native) = crate::translator::discover_modules(&project, &app)
             .map_err(|e| format!("discover modules: {e}"))?;
         let sdk_root =
@@ -236,8 +716,7 @@ pub(crate) fn build_native(project: PathBuf, out: Option<PathBuf>) {
         Ok(())
     };
     if let Err(e) = run() {
-        eprintln!("✗ {e}");
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("BUILD.FAILED", e.to_string());
     }
 }
 
@@ -291,24 +770,31 @@ pub(crate) fn assemble_ets(ets_dir: PathBuf, out: PathBuf, bundle: String, modul
         Ok(())
     })();
     if let Err(e) = result {
-        eprintln!("✗ {e}");
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("BUILD.FAILED", e.to_string());
     }
 }
 
 /// Write an already-staged `.ts` tree as one `modules.abc`.
 ///
-/// `file_threads` no longer has an effect: the in-tree `aim2abc` writer lowers the whole tree
-/// into one program and writes it in a single pass, where the external merge compiled files in
-/// parallel. The CLI flag is kept so existing invocations keep parsing.
+/// The tree is written the way `merge_abc` writes its output: every staged file is lowered into
+/// its **own** program (one compile unit), the units are merged into one program, and the merged
+/// file is read back and verified before the command answers. `build::compile::abc_merge` holds
+/// the merge itself; its tests pin that merging N units writes exactly the bytes one program
+/// holding the same N files writes, so the decomposition changes nothing about the artifact.
+///
+/// `file_threads` still has no effect: the units are lowered in this process and the merge is
+/// what the external tool needed a thread pool for. The CLI flag is kept so existing
+/// invocations keep parsing.
 pub(crate) fn compile_abc(ts_root: PathBuf, out: PathBuf, _file_threads: u32) {
     // 编译前先核对每个具名 import 在源模块里确有对应导出。设备端只会在启动时
     // 报 "Cannot execute ark file ..."，那时拿不到原因，所以判据必须放在这里。
     if let Err(problem) = crate::build::imports::check(&ts_root) {
-        eprintln!("\u{2717} 具名 import 解析失败:\n{}", problem);
-        crate::support::cli_exit(1);
+        crate::support::cli::fail(
+            "BUILD.IMPORTS",
+            format!("具名 import 解析失败:\n{}", problem),
+        );
     }
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<String, String> {
         // The same supply the product path uses (`pipeline.rs` hands `assemble_packages`
         // `compiler_target_api_version()`): the compile pin's plain level floored at API26
         // (user ruling 2026-12-04). A bare staged tree names no project, so an unreadable
@@ -318,33 +804,109 @@ pub(crate) fn compile_abc(ts_root: PathBuf, out: PathBuf, _file_threads: u32) {
         )
         .map(|cfg| cfg.app.compiler_target_api_version())
         .unwrap_or(26);
-        // The tree is already staged and names its own packages; no module table is available
-        // to filter by, so every staged file goes into the one program.
-        let scope = crate::build::lower::program_emit::Scope {
-            name: "",
-            count: 1,
-            staged_modules: &[],
-            modules: &[],
-            // A bare staged tree names no dependency table, so no staged file is a package
-            // source: every record keeps `record_name_from_ts`'s path plus the module version.
-            packages: &[],
-        };
         let version = crate::aim::backend::abc::header::Version(
             crate::support::config::bc_version_for_api(target_api_version, "beta1"),
         );
-        let emission =
-            crate::build::lower::program_emit::emit_package(&ts_root, &scope, &out, version, true)?;
-        println!(
-            "✓ merged {} (records={} bytes={})",
+        let units = staged_units(&ts_root)?;
+        let report = crate::build::compile::abc_merge::write(units, Some(version), &out)?;
+        Ok(format!(
+            "✓ merged {} (records={} units={} bytes={})",
             out.display(),
-            emission.records,
-            emission.bytes.len()
-        );
-        Ok(())
+            report.records,
+            report.units,
+            report.bytes
+        ))
     })();
-    if let Err(e) = result {
-        eprintln!("✗ {e}");
-        crate::support::cli_exit(1);
+    match result {
+        Ok(line) => println!("{line}"),
+        Err(e) => {
+            crate::support::cli::fail("BUILD.IMPORTS", e.to_string());
+        }
+    }
+}
+
+/// Every staged source under `ts_root` as its own compile unit.
+///
+/// The tree is walked the way `program_emit::staged_files_in` walks it (sorted paths, `.ts` and
+/// `.js`, symlinks skipped), and each file carries what `program_emit::StagedFile` carries: the
+/// record name `abc_compile::record_name_from_ts` derives plus the module convention's version,
+/// the language column, and the source-file carrier. The lowering is `ProgramLowering`, the same
+/// one the whole-module route uses, so a unit is exactly one file of that route.
+fn staged_units(
+    ts_root: &Path,
+) -> Result<Vec<crate::build::compile::abc_merge::MergeUnit>, String> {
+    use crate::build::compile::abc_compile;
+    use crate::build::compile::abc_merge::MergeUnit;
+    let mut paths = Vec::new();
+    collect_staged(ts_root, &mut paths);
+    paths.sort();
+    let mut units = Vec::new();
+    for path in paths {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
+        let rel = path
+            .strip_prefix(ts_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let named = abc_compile::record_name_from_ts(ts_root, &path, "");
+        let module = rel.split('/').next().unwrap_or("");
+        let version = abc_compile::record_version(module, "");
+        let record = if version.is_empty() {
+            named
+        } else {
+            format!("{named}&{version}")
+        };
+        let Some(aim) = crate::build::lower::program_emit::lower_staged_text(&text) else {
+            return Err(format!("{}: the source does not parse", path.display()));
+        };
+        let mut lowering = crate::aim::backend::abc::lower::ProgramLowering::new();
+        lowering
+            .push(&aim, &record)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let mut program = lowering.finish().program;
+        // The carriers the build's filesInfo columns supply (`program_emit::StagedFile`).
+        let language = if rel.ends_with(".js") || rel.contains("generated/r/") {
+            3
+        } else {
+            4
+        };
+        let source_file = rel
+            .split_once('/')
+            .map(|(_, rest)| rest.to_string())
+            .unwrap_or_else(|| rel.clone());
+        program.source_langs.insert(record.clone(), language);
+        program.source_texts.insert(record.clone(), text);
+        program.source_files.insert(record.clone(), source_file);
+        units.push(MergeUnit {
+            source: path.display().to_string(),
+            program,
+        });
+    }
+    Ok(units)
+}
+
+/// Every `.ts`/`.js` under a staged tree, depth first and in name order.
+fn collect_staged(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    children.sort();
+    for path in children {
+        let Ok(kind) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if kind.is_dir() {
+            collect_staged(&path, out);
+        } else if kind.is_file()
+            && matches!(
+                path.extension().and_then(|extension| extension.to_str()),
+                Some("ts") | Some("js")
+            )
+        {
+            out.push(path);
+        }
     }
 }
 
@@ -354,8 +916,7 @@ pub(crate) fn abc_records(path: PathBuf) {
 
 pub(crate) fn res_compile(project: PathBuf, module: String, out: Option<PathBuf>) {
     let run = || -> Result<(), String> {
-        let declared = crate::support::config::AppConfig::from_file(&project.join("hvolt.toml"))
-            .map_err(|e| format!("read {}: {e}", project.join("hvolt.toml").display()))?;
+        let declared = crate::support::config::AppConfig::from_file(&project.join("hvolt.toml"))?;
         let app = declared.with_product(declared.default_product_name())?;
         let (modules, _native) = crate::translator::discover_modules(&project, &app)
             .map_err(|e| format!("discover modules: {e}"))?;
@@ -385,15 +946,13 @@ pub(crate) fn res_compile(project: PathBuf, module: String, out: Option<PathBuf>
         Ok(())
     };
     if let Err(e) = run() {
-        eprintln!("✗ {e}");
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("BUILD.FAILED", e.to_string());
     }
 }
 
 pub(crate) fn assemble_hap(project: PathBuf, module: String, out: Option<PathBuf>) {
     if let Err(e) = crate::build::artifacts::assemble_hap::run(&project, &module, out.as_deref()) {
-        eprintln!("✗ {e}");
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("BUILD.FAILED", e.to_string());
     }
 }
 
@@ -409,8 +968,7 @@ pub(crate) fn render_module_json(
     pkg_context: bool,
 ) {
     let run = || -> Result<(), String> {
-        let declared = crate::support::config::AppConfig::from_file(&project.join("hvolt.toml"))
-            .map_err(|e| format!("read {}: {e}", project.join("hvolt.toml").display()))?;
+        let declared = crate::support::config::AppConfig::from_file(&project.join("hvolt.toml"))?;
         let app = declared.with_product(declared.default_product_name())?;
         let (modules, native) = crate::translator::discover_modules(&project, &app)
             .map_err(|e| format!("discover modules: {e}"))?;
@@ -492,8 +1050,7 @@ pub(crate) fn render_module_json(
         Ok(())
     };
     if let Err(e) = run() {
-        eprintln!("✗ {e}");
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("BUILD.FAILED", e.to_string());
     }
 }
 
@@ -532,8 +1089,7 @@ pub(crate) fn transpile_ets(
         Ok(())
     })();
     if let Err(e) = result {
-        eprintln!("✗ {e}");
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("BUILD.FAILED", e.to_string());
     }
 }
 
@@ -584,15 +1140,13 @@ pub(crate) fn compile_ets(
             Some(path) => match std::fs::write(&path, &js) {
                 Ok(()) => println!("✓ wrote {}", path.display()),
                 Err(e) => {
-                    eprintln!("✗ write {}: {}", path.display(), e);
-                    crate::support::cli_exit(1);
+                    crate::support::cli::fail("IO", format!("write {}: {}", path.display(), e));
                 }
             },
             None => print!("{js}"),
         },
         Err(e) => {
-            eprintln!("✗ {e}");
-            crate::support::cli_exit(1);
+            crate::support::cli::fail("IO", e.to_string());
         }
     }
 }

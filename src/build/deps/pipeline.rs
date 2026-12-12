@@ -246,6 +246,17 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     let out_root = project_dir.join("build/hvolt-out");
     let sdk_root =
         crate::sdk::manage::sdk_root().ok_or_else(|| "no SDK root resolved".to_string())?;
+    // The SDK's since/syscap hooks run over the sources this build is about to compile: a
+    // finding is a warning about the package, and the run needs nothing the compiler produces.
+    // The reference reads the same two documents during its TypeScript pass (`ets-loader`'s
+    // `fast_build/system_api/`); hvolt reads them here, once per build, and reports only when
+    // `HVOLT_TS_CHECKER` asks for it (see `ts_checker::REPORT_ENV`).
+    crate::build::deps::ts_checker::report_build(
+        project_dir,
+        &sdk_env.ohos_sdk,
+        &app_config,
+        &modules,
+    );
 
     // 1) one package per module type.
     //
@@ -827,6 +838,12 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
         crate::ffi::report::timed("pack", || {
             crate::build::artifacts::hap_pack::pack(&inputs, &unsigned)
         })?;
+        // The package this stage wrote is evidence a caller can act on, so the envelope names
+        // it instead of leaving `artifacts` empty.
+        crate::ffi::report::artifact(
+            &unsigned.display().to_string(),
+            unsigned.metadata().map(|meta| meta.len()).unwrap_or(0),
+        );
         println!("✓ packed {}", unsigned.display());
     }
 
@@ -1005,19 +1022,26 @@ pub fn build_and_sign(project_dir: &Path, product: Option<&str>) -> Result<(), S
 /// package or an absent device fails before that, and appending "check the certificate chain"
 /// to those sends the reader down the wrong path.
 pub(crate) fn report_push_failure(e: String) -> ! {
-    eprintln!("✗ {}", e);
-    if e.contains("INSTALL_") || e.contains("failed to install") {
-        eprintln!(
-            "  → order to check: signature trust (is the chain preinstalled on this device) \
-             → bundle identity (does the installed version share this signature) → profile \
-             validity → device constraints (space / disabled package manager)"
-        );
-        eprintln!(
-            "    runtime permission failures are not in this list — they come from the API, \
-             module declarations or ACL, not from re-signing"
-        );
-    }
-    crate::support::cli_exit(1);
+    // The wording of the device's own answer is the one signal that an install got that far,
+    // and it selects the hint only — never the code: every failure that reaches here involved
+    // the device.
+    let install_side = e.contains("INSTALL_") || e.contains("failed to install");
+    let error = crate::support::result::Error::new(
+        crate::support::result::Code::new("DEVICE.REMOTE")
+            .unwrap_or_else(|_| crate::support::result::Code::internal()),
+        e,
+    );
+    let error = if install_side {
+        error.hint(crate::support::result::Hint::suggestion(
+            "order to check: signature trust (is the chain preinstalled on this device) → bundle \
+             identity (does the installed version share this signature) → profile validity → \
+             device constraints (space / disabled package manager). Runtime permission failures \
+             are not in this list — they come from the API, module declarations or ACL.",
+        ))
+    } else {
+        error
+    };
+    crate::support::cli::report_and_exit(error)
 }
 
 pub fn run(project_dir: &Path, device: Option<&str>) {
@@ -1043,27 +1067,15 @@ pub fn run(project_dir: &Path, device: Option<&str>) {
                 launch(device, &bundle, "EntryAbility");
                 return;
             }
-            Err(error) => {
-                eprintln!("✗ {error}");
-                if cfg!(feature = "agc-local") {
-                    eprintln!("  → run `hvolt build`, `hvolt sign`, then `hvolt push`.");
-                } else {
-                    // Name the whole chain: the reader may be at any step of it.
-                    eprintln!(
-                        "  → this build has no AppGallery Connect backend: `hvolt build`, \
-                         `hvolt sign --local`, then `hvolt push` (development boards and \
-                         emulators only), or add an [app.signing] table to hvolt.toml."
-                    );
-                }
-                crate::support::cli_exit(1);
-            }
+            // Nothing signed on this tree and no signing config to make one: the failure is a
+            // precondition of the deployment, not a device answer. The message already names
+            // the fix (`hvolt build`, then `hvolt sign --local`), so no second hint.
+            Err(error) => crate::support::cli::fail("SIGN.MATERIAL.MISSING", error),
         }
     }
 
-    let (app_config, sdk_env) = native_build(project_dir, None).unwrap_or_else(|e| {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(1);
-    });
+    let (app_config, sdk_env) = native_build(project_dir, None)
+        .unwrap_or_else(|e| crate::support::cli::fail("BUILD.FAILED", e));
     let product_name = app_config
         .resolved
         .as_ref()
@@ -1083,25 +1095,17 @@ pub fn run(project_dir: &Path, device: Option<&str>) {
                 install_packages(&packages, device).unwrap_or_else(|e| report_push_failure(e));
                 return;
             }
-            Err(error) => eprintln!("✗ {error}"),
+            // Same local precondition: the package `sign --local` writes is missing or predates
+            // the build, and no device has been contacted yet.
+            Err(error) => crate::support::cli::fail("SIGN.MATERIAL.MISSING", error),
         }
-        if cfg!(feature = "agc-local") {
-            eprintln!("  → run `hvolt build`, `hvolt sign`, then `hvolt push`.");
-        } else {
-            eprintln!(
-                "  → this build has no AppGallery Connect backend: `hvolt build`, \
-                 `hvolt sign --local`, then `hvolt push` (development boards and emulators \
-                 only), or add an [app.signing] table to hvolt.toml."
-            );
-        }
-        crate::support::cli_exit(1);
     };
     if signing.passwords_look_encoded() {
-        eprintln!(
-            "✗ Signing password looks DevEco-encoded (hex), not plaintext — `hvolt run` needs a \
-             signed package. Replace store_password/key_password in hvolt.toml."
+        crate::support::cli::fail(
+            "SIGN.MATERIAL",
+            "Signing password looks DevEco-encoded (hex), not plaintext — `hvolt run` needs a \
+             signed package. Replace store_password/key_password in hvolt.toml.",
         );
-        crate::support::cli_exit(1);
     }
     if let Err(e) = crate::sign::package::sign_app(
         &sdk_env,
@@ -1115,8 +1119,7 @@ pub fn run(project_dir: &Path, device: Option<&str>) {
         &signing.profile,
         &signing.sign_alg,
     ) {
-        eprintln!("✗ Sign failed: {}", e);
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("SIGN.MATERIAL", format!("Sign failed: {e}"));
     }
 
     if let Err(e) = push_app(project_dir, device) {
@@ -1246,10 +1249,7 @@ fn install_package(package: &Path, device: Option<&str>) -> Result<(), String> {
 fn launch(device: Option<&str>, bundle: &str, entry: &str) {
     let target = match crate::device::target::resolve_target(device) {
         Ok(t) => t,
-        Err(e) => {
-            eprintln!("✗ {e}");
-            crate::support::cli_exit(1);
-        }
+        Err(e) => crate::support::cli::fail("DEVICE.NOT_CONFIGURED", e),
     };
     let command = format!("aa start -a {entry} -b {bundle}");
     match crate::device::devtools::sh_line_at(&target, &command, std::time::Duration::from_secs(60))
@@ -1258,13 +1258,9 @@ fn launch(device: Option<&str>, bundle: &str, entry: &str) {
             println!("✓ App launched: {}.{}", bundle, entry);
         }
         Ok(text) => {
-            eprintln!("✗ Launch failed: {}", text.trim());
-            crate::support::cli_exit(1);
+            crate::support::cli::fail("DEVICE.REMOTE", format!("Launch failed: {}", text.trim()))
         }
-        Err(e) => {
-            eprintln!("✗ Launch failed: {e}");
-            crate::support::cli_exit(1);
-        }
+        Err(e) => crate::support::cli::fail("DEVICE.REMOTE", format!("Launch failed: {e}")),
     }
 }
 

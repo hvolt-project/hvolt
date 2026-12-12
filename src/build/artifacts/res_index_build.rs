@@ -48,11 +48,17 @@ struct Found {
 /// This is the whole compile minus the file write, so `res_compile` can replace restool with
 /// one call. `preset` carries `ids_map/id_defined.json` so an incremental build keeps the ids
 /// it already handed out.
+///
+/// `start_id` is restool's `-e/--startId` mask the compile starts from (0x01000000 when the
+/// option is absent). The compiled module's rank moves from there, so every id in this file is
+/// `start_id + (module_id - 1) << 24 | counter`; see [`super::res_ids::assign_with`] for the
+/// measured evidence.
 pub(crate) fn compile(
     version: &str,
     module_id: u32,
     inputs: &[Input<'_>],
     preset: &std::collections::BTreeSet<(u32, String, u32)>,
+    start_id: u32,
 ) -> Result<ResourceIndex, String> {
     let mut found: Vec<Found> = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
@@ -78,12 +84,9 @@ pub(crate) fn compile(
     for entry in &only {
         let _ = entry;
     }
-    let assigned = super::res_ids::assign_with(
-        module_id,
-        &groups_of(&only, inputs),
-        preset,
-        module_id << 24,
-    );
+    // restool's `-e` names the first module's mask; a later module's rank moves from there.
+    let base = start_id.saturating_add((module_id.saturating_sub(1)) << 24);
+    let assigned = super::res_ids::assign_with(module_id, &groups_of(&only, inputs), preset, base);
     let mut ids: std::collections::BTreeMap<(u32, String), u32> = Default::default();
     for (kind, name, id) in &assigned {
         ids.insert((kind.code(), name.clone()), *id);
@@ -515,6 +518,7 @@ mod tests {
             1,
             &inputs,
             &std::collections::BTreeSet::new(),
+            0x0100_0000,
         )
         .expect("compile");
         let icon = index
@@ -524,6 +528,42 @@ mod tests {
             .find(|e| e.name == "layered_image")
             .expect("layered_image");
         assert_eq!(icon.id, 0x01000003);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `start_id` is restool's `-e`: the first module's ids start at that mask. Measured
+    /// 2026-12-11 with `RestoolV2 6.1.0.003`: `startId = 0x02000000` moved every id of the
+    /// paintboard compile from 0x01xxxxxx to 0x02xxxxxx, one for one.
+    #[test]
+    fn a_start_id_moves_the_first_module_base() {
+        let root = std::env::temp_dir().join(format!("hvolt-res-start-{}", std::process::id()));
+        let module = root.join("res-stage");
+        std::fs::create_dir_all(module.join("base/element")).unwrap();
+        std::fs::write(
+            module.join("base/element/string.json"),
+            br#"{"string":[{"name":"app_name","value":"app"}]}"#,
+        )
+        .unwrap();
+        let inputs = [Input {
+            kind: GroupKind::ModuleResources,
+            dir: &module,
+            sources: "src/resources".into(),
+        }];
+        let index = compile(
+            "Restool 6.1.0.003",
+            1,
+            &inputs,
+            &std::collections::BTreeSet::new(),
+            0x0200_0000,
+        )
+        .expect("compile");
+        let entry = index
+            .configs
+            .iter()
+            .flat_map(|config| config.entries.iter())
+            .find(|entry| entry.name == "app_name")
+            .expect("app_name");
+        assert_eq!(entry.id, 0x0200_0000);
         let _ = std::fs::remove_dir_all(&root);
     }
 

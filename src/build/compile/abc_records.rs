@@ -52,16 +52,16 @@ pub(crate) fn read(path: &Path) -> Result<Vec<AbcRecord>, String> {
 
 /// Print one `name<TAB>file` line per record; a file that cannot be read exits non-zero.
 pub(crate) fn run(path: &Path) {
+    if !path.is_file() {
+        crate::support::cli::fail("IO.NOT_FOUND", format!("{}: no such file", path.display()));
+    }
     match read(path) {
         Ok(records) => {
             for record in records {
                 println!("{}\t{}", record.name, record.file.as_deref().unwrap_or("-"));
             }
         }
-        Err(e) => {
-            eprintln!("✗ {e}");
-            crate::support::cli_exit(1);
-        }
+        Err(e) => crate::support::cli::fail("BUILD.FAILED", e),
     }
 }
 

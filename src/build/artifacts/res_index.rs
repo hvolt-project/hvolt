@@ -61,6 +61,7 @@
 // id allocator / qualifier index / writer something to compare against.
 
 use std::collections::{BTreeSet, HashMap};
+use std::io::Read;
 
 /// The fixed version block at the start of every index.
 const HEADER_SIZE: usize = 0x80;
@@ -227,9 +228,60 @@ impl ResourceIndex {
     }
 }
 
-/// Parse a `resources.index` produced by restool, dispatching on the version
-/// block: `RestoolV2 ` is the type-grouped layout, `Restool ` the older one.
+/// Parse a `resources.index` — either the index bytes themselves or a HAP/HSP/APP package that
+/// carries one.
+///
+/// The reference's `restool dump` reads the resource table out of a package; building and
+/// analysing are two callers of the same reader, so both inputs are accepted here instead of
+/// teaching each caller to unzip. A raw index keeps its own error text (this is what the index
+/// round-trip gates compare), while a package wraps the same error with the entry it came from.
 pub(crate) fn parse(data: &[u8]) -> Result<ResourceIndex, String> {
+    if looks_like_package(data) {
+        let bytes = index_from_package(data)?;
+        return parse_index(&bytes).map_err(|error| format!("resources.index in package: {error}"));
+    }
+    parse_index(data)
+}
+
+/// The zip local-file-header magic. A signed HAP still starts with it: the signature block is
+/// appended after the archive, so the first local header is still at offset 0.
+fn looks_like_package(data: &[u8]) -> bool {
+    data.starts_with(b"PK\x03\x04")
+}
+
+/// The `resources.index` entry a package carries.
+///
+/// A real index is small (951 bytes for the native-hello build, 641 for the V1 probe, 1.4 MB for
+/// the DevEco previewer's), so the cap only rejects a corrupt entry that claims a huge size
+/// before it is read into memory.
+fn index_from_package(data: &[u8]) -> Result<Vec<u8>, String> {
+    const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+    let cursor = std::io::Cursor::new(data);
+    let mut archive = zip::ZipArchive::new(cursor)
+        .map_err(|error| format!("package is not a readable zip: {error}"))?;
+    let mut entry = match archive.by_name("resources.index") {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => {
+            return Err("package carries no resources.index".to_string())
+        }
+        Err(error) => return Err(format!("open resources.index in package: {error}")),
+    };
+    if entry.size() > MAX_INDEX_BYTES {
+        return Err(format!(
+            "resources.index in package is {} bytes, above the {MAX_INDEX_BYTES}-byte cap",
+            entry.size()
+        ));
+    }
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("read resources.index from package: {error}"))?;
+    Ok(bytes)
+}
+
+/// Parse raw index bytes, dispatching on the version block: `RestoolV2 ` is the type-grouped
+/// layout, `Restool ` the older one.
+fn parse_index(data: &[u8]) -> Result<ResourceIndex, String> {
     let version = read_version(data)?;
     if version.starts_with("RestoolV2 ") {
         return parse_v2(data, version);
@@ -1060,5 +1112,52 @@ mod tests {
         assert_eq!(unpack_chars(0x0000_7a68), "zh");
         assert_eq!(unpack_chars(0x0000_5553), "US");
         assert_eq!(unpack_chars(0), "");
+    }
+
+    /// A HAP is a zip; the same reader serves the packaged table, which is what
+    /// `hvolt index-dump <package>` prints. The entry list is the one the v2 sample carries.
+    #[test]
+    fn parses_an_index_carried_by_a_package() {
+        let package = package_with(&[("module.json", b"{}"), ("resources.index", SAMPLE_V2)]);
+        let index = parse(&package).expect("parse the package");
+        assert_eq!(index.version, "RestoolV2 6.1.0.003");
+        assert_eq!(index.configs.len(), 1);
+        assert_eq!(index.entry_count(), 10);
+        let app_name = index.base_entry(0x0100_0000).expect("app_name");
+        assert_eq!(app_name.kind, ResourceType::String);
+        assert_eq!(app_name.text_value(), Some("native-hello"));
+    }
+
+    /// A package without a resource index names the entry rather than reporting a version
+    /// block it never read.
+    #[test]
+    fn a_package_without_an_index_names_the_missing_entry() {
+        let package = package_with(&[("module.json", b"{}")]);
+        let error = parse(&package).expect_err("a package with no index must fail");
+        assert!(error.contains("no resources.index"), "{error}");
+    }
+
+    /// An index entry that is not an index keeps the package context in the message.
+    #[test]
+    fn a_package_carrying_a_bad_index_names_the_entry() {
+        let package = package_with(&[("resources.index", b"not an index")]);
+        let error = parse(&package).expect_err("a bad index must fail");
+        assert!(error.contains("resources.index in package"), "{error}");
+    }
+
+    /// One stored-entry package: the layout a HAP puts `resources.index` in (at the root).
+    fn package_with(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut bytes));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, body) in entries {
+                writer.start_file(*name, options).expect("start entry");
+                std::io::Write::write_all(&mut writer, body).expect("write entry");
+            }
+            writer.finish().expect("finish package");
+        }
+        bytes
     }
 }

@@ -29,6 +29,127 @@ pub struct ResCompileInput<'a> {
     pub out_dir: &'a Path,
 }
 
+/// restool's default id base: a compile with no `-e` starts the first module at `0x01000000`.
+const RESTOOL_DEFAULT_START_ID: u32 = 0x0100_0000;
+
+/// The options that change a compile. [`Default`] is what `hvolt build` uses: the reference
+/// defaults, with the id map kept so a `$r(…)` in an already-compiled abc keeps pointing at the
+/// same resource.
+pub(crate) struct RestoolOptions {
+    /// restool `-e/--startId`: the id base mask the compile starts from.
+    pub start_id: u32,
+    /// Whether the compile keeps the ids an earlier build handed out (`--defined-ids`).
+    ///
+    /// restool rejects `-e` together with `--defined-ids` (`Options '-e' and '--defined-ids'
+    /// cannot be used together`, measured 2026-12-11 against `RestoolV2 6.1.0.003`), and a build
+    /// that keeps ids stable always passes the map, so the start mask reaches `resConfig.json`
+    /// only for a compile that starts from scratch.
+    pub keep_ids: bool,
+}
+
+impl Default for RestoolOptions {
+    fn default() -> Self {
+        Self {
+            start_id: RESTOOL_DEFAULT_START_ID,
+            keep_ids: true,
+        }
+    }
+}
+
+/// How the in-process compile stands in for one restool option.
+pub(crate) enum OptionClass {
+    /// Carried in `resConfig.json` under this key.
+    Config(&'static str),
+    /// No key of its own: the staged trees and the project model already express it.
+    Derived(&'static str),
+    /// The file-list mode refuses the key (`Warning: unsupport <option>`, measured 2026-12-11
+    /// with `RestoolV2 6.1.0.003`), so a `-l` config cannot express it and no config-driven
+    /// build can need it.
+    FileListUnsupported(&'static str),
+    /// Reporting or help only; not part of a compile.
+    CommandOnly(&'static str),
+}
+
+/// `restool --help`'s options, and how hvolt's in-process compile stands in for each.
+///
+/// hvolt drives restool the way hvigor does: through `-l <resConfig.json>` (`--fileList`), not
+/// through the flags. The table is that alignment: a `Config` row is a key this module writes, a
+/// `Derived` row is behaviour the project model already fixes, and a `FileListUnsupported` row is
+/// an option the file-list mode itself refuses, measured rather than assumed. The rows are
+/// pinned against `restool -h` by `the_option_table_matches_restools_help`.
+pub(crate) const RESTOOL_OPTIONS: [(&str, OptionClass); 22] = [
+    (
+        "-i/--inputPath",
+        OptionClass::Derived(
+            "the three input lists: applicationResource, moduleResources, dependencies",
+        ),
+    ),
+    ("-p/--packageName", OptionClass::Config("packageName")),
+    ("-o/--outputPath", OptionClass::Config("output")),
+    ("-r/--resHeader", OptionClass::Config("ResourceTable")),
+    (
+        "-f/--forceWrite",
+        OptionClass::FileListUnsupported(
+            "measured `Warning: unsupport forceWrite`; the stage is rebuilt on every run",
+        ),
+    ),
+    (
+        "-v/--version",
+        OptionClass::CommandOnly("answers the tool version; hvolt answers -V itself"),
+    ),
+    ("-m/--modules", OptionClass::Config("moduleNames")),
+    ("-j/--json", OptionClass::Config("configPath")),
+    (
+        "-e/--startId",
+        OptionClass::Config("startId"),
+    ),
+    (
+        "-x/--append",
+        OptionClass::FileListUnsupported("measured `Warning: unsupport append`"),
+    ),
+    (
+        "-z/--combine",
+        OptionClass::FileListUnsupported("measured `Warning: unsupport combine`"),
+    ),
+    (
+        "-h/--help",
+        OptionClass::CommandOnly("help text; hvolt subcommands carry their own"),
+    ),
+    (
+        "-l/--fileList",
+        OptionClass::Derived("the mode used: resConfig.json is written and read back"),
+    ),
+    ("--ids", OptionClass::Config("ids")),
+    ("--defined-ids", OptionClass::Config("definedIds")),
+    (
+        "--dependEntry",
+        OptionClass::FileListUnsupported("measured `Warning: unsupport dependEntry`"),
+    ),
+    ("--icon-check", OptionClass::Config("iconCheck")),
+    (
+        "--target-config",
+        OptionClass::FileListUnsupported("measured `Warning: unsupport targetConfig`"),
+    ),
+    (
+        "--compressed-config",
+        OptionClass::FileListUnsupported("measured `Warning: unsupport compressedConfig`"),
+    ),
+    (
+        "--thread",
+        OptionClass::Derived(
+            "the in-process writer is single-threaded; measured `thread=4` left the output              byte-identical",
+        ),
+    ),
+    (
+        "--ignored-file",
+        OptionClass::FileListUnsupported("measured `Warning: unsupport ignoredFile`"),
+    ),
+    (
+        "--ignored-path",
+        OptionClass::FileListUnsupported("measured `Warning: unsupport ignoredPath`"),
+    ),
+];
+
 /// Fill the route records the installer resolves a `NavPathStack.pushPathByName` through.
 ///
 /// The project's `route_map.json` carries only the build-time fields (`name`,
@@ -181,7 +302,7 @@ fn write_form_config(
         .forms
         .iter()
         .map(|form| {
-            serde_json::json!({
+            let mut record = serde_json::json!({
                 "name": form.name,
                 "displayName": form.display_name,
                 "description": form.description,
@@ -199,7 +320,9 @@ fn write_form_config(
                 "updateDuration": form.update_duration,
                 "defaultDimension": form.default_dimension,
                 "supportDimensions": form.support_dimensions,
-            })
+            });
+            drop_null_members(&mut record);
+            record
         })
         .collect();
     write_profile(
@@ -222,6 +345,25 @@ fn write_backup_config(
         "backup_config.json",
         &serde_json::json!({ "allowToBackupRestore": backup.allow_to_backup_restore }),
     )
+}
+
+/// Remove the members whose value is `null` from one object, in place.
+///
+/// Every optional field is built into a form record, and `serde_json` renders an absent
+/// `Option` as `null`; the reference omits the member instead, and the SDK's `forms.json` schema
+/// types those members (`window` is an object, `scheduledUpdateTime` a string). Writing `null`
+/// would break the schema for a field the project simply did not set, so the record drops it.
+fn drop_null_members(record: &mut Value) {
+    if let Value::Object(map) = record {
+        let nulls: Vec<String> = map
+            .iter()
+            .filter(|(_, value)| value.is_null())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in nulls {
+            map.remove(&key);
+        }
+    }
 }
 
 fn write_profile(stage: &Path, name: &str, value: &serde_json::Value) -> Result<(), String> {
@@ -677,6 +819,7 @@ fn write_res_config(
     input: &ResCompileInput<'_>,
     res_config: &Path,
     stage: &Path,
+    options: &RestoolOptions,
 ) -> Result<(), String> {
     let ids_map = input.out_dir.join("ids_map");
     // System id definitions come with the (commercial) hms component. When it
@@ -762,10 +905,45 @@ fn write_res_config(
     cfg.insert("dependencies".into(), json!(dep_dirs));
     // `isEnabledIconCheck()` is on by default for a HarmonyOS HAP.
     cfg.insert("iconCheck".into(), json!(true));
-    cfg.insert("ids".into(), json!(ids_map));
-    cfg.insert("definedIds".into(), json!(ids_map.join("id_defined.json")));
+    // `-e/--startId` and `--defined-ids` are mutually exclusive in restool, and a build that
+    // keeps ids stable always passes the map, so the start mask is written only for a compile
+    // that starts from scratch.
+    if options.keep_ids {
+        cfg.insert("ids".into(), json!(ids_map));
+        // The id map's location comes from the module that judges it (`res_check::BUILD_PATH`),
+        // so the producer and the check cannot name different files.
+        cfg.insert(
+            "definedIds".into(),
+            json!(input
+                .out_dir
+                .join(crate::build::compile::res_check::BUILD_PATH)),
+        );
+    } else {
+        cfg.insert(
+            "startId".into(),
+            json!(format!("0x{:08x}", options.start_id)),
+        );
+    }
     cfg.insert("definedSysIds".into(), json!(defined_sys_ids));
     let config = Value::Object(cfg);
+    // The option table's `Config` rows claim a `resConfig.json` key; a key the writer stops
+    // emitting, or a row with no alignment note, would silently break that table.
+    for (flag, class) in RESTOOL_OPTIONS {
+        match class {
+            OptionClass::Config(key) => assert!(
+                key == "startId" || config.get(key).is_some(),
+                "restool option {flag} claims resConfig key `{key}` the writer does not emit"
+            ),
+            OptionClass::Derived(why)
+            | OptionClass::FileListUnsupported(why)
+            | OptionClass::CommandOnly(why) => {
+                assert!(
+                    !why.is_empty(),
+                    "restool option {flag} has an empty alignment note"
+                )
+            }
+        }
+    }
     let text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
     std::fs::write(res_config, text).map_err(|e| format!("write {}: {e}", res_config.display()))
 }
@@ -1244,8 +1422,16 @@ fn config_stamp(text: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Run restool with the staged resources. Returns the ResourceTable.txt path.
-pub(crate) fn compile(input: &ResCompileInput<'_>, stage: &Path) -> Result<PathBuf, String> {
+/// Compile the staged resources. Returns the ResourceTable.txt path.
+///
+/// `options` is [`RestoolOptions::default`] for a build; the only variant exercised today is a
+/// from-scratch compile that names its id base, which the tests drive through
+/// [`write_index_in_tree`].
+pub(crate) fn compile(
+    input: &ResCompileInput<'_>,
+    stage: &Path,
+    options: &RestoolOptions,
+) -> Result<PathBuf, String> {
     // id_defined.json must exist with an empty record: restool treats a missing or
     // empty-object file as a config error, but accepts `{"record":[]}`.
     let ids_map = input.out_dir.join("ids_map");
@@ -1257,7 +1443,7 @@ pub(crate) fn compile(input: &ResCompileInput<'_>, stage: &Path) -> Result<PathB
     }
 
     let res_config = input.out_dir.join("resConfig.json");
-    write_res_config(input, &res_config, stage)?;
+    write_res_config(input, &res_config, stage, options)?;
     // `ids_map` keeps ids stable across builds — the reference treats the config as a task
     // input, so a changed input set starts a fresh map. Reusing ours after the input set
     // changed pins the old ids and every `$r(…)` in the abc points at the wrong resource.
@@ -1327,6 +1513,43 @@ fn run_restool(res_config: &Path, input: &ResCompileInput<'_>) -> Result<PathBuf
         ));
     }
     Ok(table)
+}
+
+/// The id base a `resConfig.json` `startId` names.
+///
+/// restool writes and reads the mask in hex, so a decimal-looking string is still read in hex;
+/// the low 24 bits are the id counter and must be zero for a mask.
+fn parse_start_id(value: &Value) -> Result<u32, String> {
+    // restool writes the mask as a `0x` hex string; a JSON number is read as the decimal it is.
+    let base = match value {
+        Value::String(text) => {
+            let text = text.trim();
+            let digits = text
+                .strip_prefix("0x")
+                .or_else(|| text.strip_prefix("0X"))
+                .unwrap_or(text);
+            u32::from_str_radix(digits, 16)
+                .map_err(|error| format!("startId `{text}` is not a hex mask: {error}"))?
+        }
+        Value::Number(number) => number
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| format!("startId {number} is not a 32-bit mask"))?,
+        other => return Err(format!("startId must be a string or a number, not {other}")),
+    };
+    if base & 0x00FF_FFFF != 0 {
+        return Err(format!(
+            "startId {base:#010x} is not a mask: its low 24 bits are the id counter and must be \
+             zero"
+        ));
+    }
+    // restool's accepted masks: [0x01000000, 0x06FFFFFF] and [0x08000000, 0xFFFFFFFF].
+    if (0x0700_0000..0x0800_0000).contains(&base) {
+        return Err(format!(
+            "startId {base:#010x} is outside restool's accepted masks"
+        ));
+    }
+    Ok(base)
 }
 
 /// Write `resources.index`, `resources/`, `ResourceTable.txt` and the id map without restool.
@@ -1401,9 +1624,20 @@ fn write_index_in_tree(
         })
         .collect();
 
+    // `-e/--startId`: the base mask the compile starts from. Absent means restool's default.
+    // A config that names it is a from-scratch compile — restool refuses `-e` together with
+    // `--defined-ids` — so the id map is not read for it either.
+    let start_id = match config.get("startId") {
+        Some(value) => parse_start_id(value)?,
+        None => RESTOOL_DEFAULT_START_ID,
+    };
     // ids handed out by an earlier build are kept: a changed id makes every `$r(…)` in the
     // already-compiled abc point at a different resource.
-    let preset = read_preset(input.out_dir)?;
+    let preset = if config.get("startId").is_some() {
+        std::collections::BTreeSet::new()
+    } else {
+        read_preset(input.out_dir)?
+    };
     // restool 6.1.0.003 writes the type-grouped V2 container once the compatible SDK names API
     // level 20 or later, and the older one below that; the version block records which container
     // the bytes are. Measured on the tool itself: API 12/18/19 → `Restool `, 20/21/26 →
@@ -1419,7 +1653,7 @@ fn write_index_in_tree(
     } else {
         RESTOOL_VERSION
     };
-    let index = super::res_index_build::compile(version, module_id, &inputs, &preset)?;
+    let index = super::res_index_build::compile(version, module_id, &inputs, &preset, start_id)?;
     let bytes = if v2 {
         super::res_index_write::write_v2(&index)
     } else {
@@ -1645,7 +1879,7 @@ pub(crate) fn run(
     // 1) stage: project resources/ + generated profile/main_pages.json
     stage_resources(&input, &stage)?;
     // 2) compile → resources.index, resources/, ResourceTable.*
-    let table = compile(&input, &stage)?;
+    let table = compile(&input, &stage, &RestoolOptions::default())?;
 
     // The manifest is rewritten now that the ids exist: `iconId`, `labelId` and the ability's
     // `descriptionId` are resource references, and a manifest without them is not what the
@@ -1685,29 +1919,10 @@ pub(crate) fn run(
     )
     .map_err(|e| format!("write module.json with ids: {e}"))?;
 
-    // Check the final manifest against the schema the SDK itself validates with. This is the
-    // shape that ships, so a package the system would refuse fails the build here instead.
-    if let Some(root) = crate::sdk::manage::sdk_root() {
-        let runtime_os = &input.app.app.runtime_os;
-        // Each schema describes one document, so hand it the document it describes rather
-        // than the combined value this stage writes.
-        if let Some(module) = manifest.get("module") {
-            crate::build::artifacts::module_check::check(
-                &root,
-                runtime_os,
-                "module.json",
-                &serde_json::json!({ "module": module }),
-            )?;
-        }
-        if let Some(app) = manifest.get("app") {
-            crate::build::artifacts::module_check::check(
-                &root,
-                runtime_os,
-                "app.json",
-                &serde_json::json!({ "app": app }),
-            )?;
-        }
-    }
+    // Check the final manifest and the generated profile documents against the schemas the SDK
+    // itself validates with. This is the shape that ships, so a package the system would refuse
+    // fails the build here instead.
+    check_generated_documents(&input, &module_json_path, &manifest, &stage)?;
 
     // 3) the intent manifest is package content, not a resource: writing it into the restool
     //    input would add a `profile insight_intent` entry the reference package does not have.
@@ -1726,14 +1941,248 @@ pub(crate) fn run(
     Ok(table)
 }
 
+/// One generated profile document: the path a finding points at, and its parsed value when the
+/// build wrote it.
+fn profile_document(profile: &Path, name: &str) -> Result<(String, Option<Value>), String> {
+    let path = profile.join(name);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let value: Value = serde_json::from_str(&text)
+                .map_err(|error| format!("parse {}: {error}", path.display()))?;
+            Ok((path.display().to_string(), Some(value)))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok((path.display().to_string(), None))
+        }
+        Err(error) => Err(format!("read {}: {error}", path.display())),
+    }
+}
+
+/// Validate the documents this stage generates against the SDK's modulecheck schemas, record
+/// every finding in the build's diagnostic pipeline, and answer the console block when one fails.
+///
+/// Five schemas judge a generated document (`module.json`, `app.json`, `pages.json`,
+/// `routerMap.json`, `forms.json`); the mapping for every schema the SDK ships is
+/// `module_check::SCHEMAS`. A schema a newer SDK adds and the table does not know is reported as
+/// a warning instead: the document it describes may not be generated here at all.
+fn check_generated_documents(
+    input: &ResCompileInput<'_>,
+    manifest_path: &Path,
+    manifest: &Value,
+    stage: &Path,
+) -> Result<(), String> {
+    use crate::build::artifacts::module_check::{self, Document};
+    let Some(root) = crate::sdk::manage::sdk_root() else {
+        return Ok(());
+    };
+    let runtime_os = input.app.app.runtime_os.clone();
+    let manifest_file = manifest_path.display().to_string();
+    // Each schema describes one document, so hand it that document rather than the combined
+    // value this stage writes. The mapping — which document, which schema, which packager keys
+    // to strip — is the table's (`module_check::document_plan`), so a schema added there is
+    // validated here without a second list to keep in step.
+    let profile = stage.join("base").join("profile");
+    let mut documents: Vec<Document<'_>> = Vec::new();
+    for (schema, document, strip) in module_check::document_plan() {
+        let (file, value) = match document {
+            "module.json" => (
+                manifest_file.clone(),
+                manifest
+                    .get("module")
+                    .map(|module| json!({ "module": module })),
+            ),
+            "app.json" => (
+                manifest_file.clone(),
+                manifest.get("app").map(|app| json!({ "app": app })),
+            ),
+            "pages.json" => profile_document(&profile, "main_pages.json")?,
+            "routerMap.json" => profile_document(&profile, "route_map.json")?,
+            "forms.json" => profile_document(&profile, "form_config.json")?,
+            other => {
+                return Err(format!(
+                    "modulecheck table names document `{other}`, which this stage does not write"
+                ))
+            }
+        };
+        // A document the project does not generate is absent, and nothing is judged for it.
+        let Some(value) = value else { continue };
+        documents.push(Document {
+            schema,
+            document,
+            file,
+            value,
+            strip,
+        });
+    }
+
+    let mut issues = Vec::new();
+    for document in &documents {
+        if let Err(mut found) = module_check::check(&root, &runtime_os, document) {
+            issues.append(&mut found);
+        }
+    }
+    // A schema a newer SDK ships is drift worth reporting, but not a reason to fail a build.
+    for name in module_check::unknown_schemas(&root, &runtime_os)? {
+        crate::build::diagnostics::record(crate::build::diagnostics::BuildDiagnostic::new(
+            crate::build::diagnostics::Code::ConfigInvalid,
+            crate::build::diagnostics::Severity::Warning,
+            crate::build::diagnostics::Stage::Resolve,
+            crate::build::diagnostics::Group::Resolve,
+            format!("SDK ships modulecheck schema `{name}` that hvolt has no document mapping for"),
+        ));
+    }
+    if issues.is_empty() {
+        return Ok(());
+    }
+    for issue in &issues {
+        record_schema_issue(issue);
+    }
+    Err(module_check::render(&issues))
+}
+
+/// Record one schema finding in the build's diagnostic pipeline: the file it belongs to, the
+/// declaration path that writes it, and a cause carrying the expectation and the value found.
+fn record_schema_issue(issue: &crate::build::artifacts::module_check::SchemaIssue) {
+    crate::build::diagnostics::record_resolve(
+        crate::build::diagnostics::Code::ConfigInvalid,
+        Some(issue.file.clone()),
+        0,
+        0,
+        Some(issue.field.clone()),
+        format!("{}: {}", issue.document, issue.message),
+        crate::build::diagnostics::Cause::parse(issue.detail()),
+    );
+}
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::{
         declared_package_roots, deps_package_roots, discover_dependencies, local_module_names,
         overlay_dir, overlay_product_resources, packaged_resource_trees, push_packages,
         write_precompiled_strings, ResCompileInput,
     };
     use crate::support::config::{Dependency, ModuleConfig, ModuleInfo, ResolvedProduct};
+
+    /// The option table covers `restool --help` once per option: the full option set, aligned.
+    ///
+    /// The list is `restool -h` from `RestoolV2 6.1.0.003`, measured 2026-12-11.
+    #[test]
+    fn the_option_table_matches_restools_help() {
+        let help = [
+            "-i/--inputPath",
+            "-p/--packageName",
+            "-o/--outputPath",
+            "-r/--resHeader",
+            "-f/--forceWrite",
+            "-v/--version",
+            "-m/--modules",
+            "-j/--json",
+            "-e/--startId",
+            "-x/--append",
+            "-z/--combine",
+            "-h/--help",
+            "-l/--fileList",
+            "--ids",
+            "--defined-ids",
+            "--dependEntry",
+            "--icon-check",
+            "--target-config",
+            "--compressed-config",
+            "--thread",
+            "--ignored-file",
+            "--ignored-path",
+        ];
+        assert_eq!(super::RESTOOL_OPTIONS.len(), help.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for (flag, class) in super::RESTOOL_OPTIONS {
+            assert!(seen.insert(flag), "duplicate option {flag}");
+            assert!(help.contains(&flag), "{flag} is not in restool --help");
+            match class {
+                super::OptionClass::Config(key) => assert!(!key.is_empty(), "{flag}"),
+                super::OptionClass::Derived(why) => assert!(!why.is_empty(), "{flag}"),
+                super::OptionClass::FileListUnsupported(why) => assert!(!why.is_empty(), "{flag}"),
+                super::OptionClass::CommandOnly(why) => assert!(!why.is_empty(), "{flag}"),
+            }
+        }
+        for flag in help {
+            assert!(seen.contains(flag), "restool option {flag} is unmapped");
+        }
+    }
+
+    /// The default is restool's: the first module starts at 0x01000000 and the id map is kept.
+    #[test]
+    fn the_default_options_are_the_reference_defaults() {
+        let options = super::RestoolOptions::default();
+        assert_eq!(options.start_id, 0x0100_0000);
+        assert!(options.keep_ids);
+    }
+
+    /// A start mask is read the way restool writes it: hex, mask-aligned.
+    #[test]
+    fn a_start_mask_is_read_as_restool_writes_it() {
+        assert_eq!(
+            super::parse_start_id(&json!("0x02000000")).unwrap(),
+            0x0200_0000
+        );
+        assert_eq!(
+            super::parse_start_id(&json!(0x08000000u64)).unwrap(),
+            0x0800_0000
+        );
+        let error = super::parse_start_id(&json!("0x02000001")).unwrap_err();
+        assert!(error.contains("mask"), "{error}");
+        let error = super::parse_start_id(&json!("0x07000000")).unwrap_err();
+        assert!(error.contains("accepted masks"), "{error}");
+    }
+
+    /// A form record drops the members a project did not set: `null` is not what the SDK's
+    /// `forms.json` schema types those members with.
+    #[test]
+    fn a_form_record_drops_unset_members() {
+        let mut record = json!({
+            "name": "widget",
+            "window": null,
+            "scheduledUpdateTime": null,
+            "isDefault": false,
+        });
+        super::drop_null_members(&mut record);
+        assert_eq!(record, json!({"name": "widget", "isDefault": false}));
+    }
+
+    /// A schema finding reaches the build's own record as a structured diagnostic: code, file,
+    /// declaration path, and a cause carrying the expectation and the value found.
+    #[test]
+    fn a_schema_finding_is_recorded_in_the_build_diagnostics() {
+        use crate::build::artifacts::module_check::SchemaIssue;
+        crate::build::diagnostics::reset();
+        let issue = SchemaIssue {
+            schema: "module.json".into(),
+            schema_path: "/properties/module/properties/type/enum".into(),
+            file: "build/module.json".into(),
+            document: "module.json".into(),
+            path: "/module/type".into(),
+            field: "module.type".into(),
+            expected: "one of [\"entry\",\"feature\",\"shared\"]".into(),
+            actual: "\"bogus\"".into(),
+            message: "\"bogus\" is not one of the allowed values".into(),
+        };
+        super::record_schema_issue(&issue);
+        let records = crate::build::diagnostics::snapshot();
+        let finding = records.last().expect("one resolve record");
+        assert_eq!(finding.code, crate::build::diagnostics::Code::ConfigInvalid);
+        assert_eq!(finding.file.as_deref(), Some("build/module.json"));
+        assert_eq!(finding.field.as_deref(), Some("module.type"));
+        assert!(
+            finding.message.contains("module.json"),
+            "{}",
+            finding.message
+        );
+        let cause = finding.cause.as_ref().expect("a cause");
+        assert!(cause.detail.contains("expected"), "{}", cause.detail);
+        assert!(cause.detail.contains("\"bogus\""), "{}", cause.detail);
+        crate::build::diagnostics::reset();
+    }
 
     /// The app scope reaches the packer even when it is a flat tree with no separate source.
     #[test]
