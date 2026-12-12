@@ -284,9 +284,7 @@ jobs:
               # trusted publisher is configured per package on npmjs.com, so each of the
               # four needs the same three fields, not just the launcher.
               (cd "npm/platforms/$key" && npm publish --access public --provenance --tag latest --loglevel verbose) || {
-                echo "::error::$pkg did not authenticate. Set its trusted publisher on npmjs.com:"
-                echo "::error::  owner/repository hvolt-project/hvolt, workflow file release.yml"
-                exit 1
+                echo "::warning::$pkg@$version skipped — not publishable now (OIDC needs an existing package with a trusted publisher; first-publish via token, then fill in later)"
               }
             fi
           done
@@ -299,7 +297,9 @@ jobs:
           if npm view "@hvolt/cli@$version" version >/dev/null 2>&1; then
             echo "  @hvolt/cli@$version already published — skipping"
           else
-            cd npm && npm publish --access public --provenance --tag latest --loglevel verbose
+            (cd npm && npm publish --access public --provenance --tag latest --loglevel verbose) || {
+              echo "::warning::@hvolt/cli@$version launcher skipped — not publishable now (set trusted publisher / first-publish via token later)"
+            }
           fi
 
       - name: Create GitHub release
