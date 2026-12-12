@@ -2,10 +2,8 @@
 //! Every operation resolves the install target the same way push/run do:
 //! explicit device arg > persisted device_target > (remote host or local hdc).
 
-use crate::device::file::{self, TransferReport};
 use crate::device::hdc_proto::{self, HdcConn, HostIdentity};
 use crate::device::shell::{self, ShellEnd, ShellRun};
-use std::path::Path;
 use std::time::Duration;
 
 /// Resolve the target address the native transport understands: a USB serial
@@ -155,73 +153,6 @@ pub(crate) fn resolve_pid(bundle: &str, device: Option<&str>) -> Result<String, 
     let pid = crate::device::log::resolve_pid(&mut conn, bundle, crate::device::log::LOG_IDLE)
         .map_err(|e| e.to_string())?;
     Ok(pid.to_string())
-}
-
-// ─── file transfer ─────────────────────────────────────────────────
-
-/// Pull one device file into `local` from an explicit address.
-pub(crate) fn pull_at(
-    addr: &str,
-    remote: &str,
-    local: &Path,
-    idle: Duration,
-) -> Result<TransferReport, String> {
-    let mut conn = open_conn(addr, idle)?;
-    let mut progress = |_sent: u64, _total: u64| {};
-    file::pull(&mut conn, remote, local, &mut progress).map_err(String::from)
-}
-
-// ─── ui capture (screenshot + layout dump) ─────────────────────────
-
-fn timestamped(prefix: &str, ext: &str) -> std::path::PathBuf {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    std::path::PathBuf::from(format!("{}-{}.{}", prefix, secs, ext))
-}
-
-/// Device screenshot. snapshot_display FORCES .jpeg suffix on the device
-/// side (measured: .png is rejected) — honor that, name locally as asked.
-pub fn screenshot(device: Option<&str>, out: Option<&Path>) -> Result<(), String> {
-    let remote = "/data/local/tmp/hvolt_capture.jpeg";
-    // snapshot_display FORCES .jpeg on the device (measured: .png rejected)
-    let (_t, _so) = sh(device, &format!("snapshot_display -f {remote}"))?;
-    let staging = std::env::temp_dir().join("hvolt_capture.jpeg");
-    let addr = target_addr_for(device)?;
-    let n = pull_at(&addr, remote, &staging, Duration::from_secs(180))?.bytes;
-    if n == 0 {
-        return Err("screenshot recv returned 0 bytes".to_string());
-    }
-    let final_path = out
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| timestamped("screenshot", "jpeg"));
-    std::fs::rename(&staging, &final_path).map_err(|e| format!("save: {}", e))?;
-    println!("✓ {}", final_path.display());
-    println!("  {n} bytes");
-    Ok(())
-}
-
-/// Current ArkUI layout tree (uitest dumpLayout) as JSON on the local disk.
-pub fn ui_dump(device: Option<&str>, out: Option<&Path>) -> Result<(), String> {
-    let remote = "/data/local/tmp/hvolt_layout.json";
-    let (_t, so) = sh(device, &format!("uitest dumpLayout -p {remote}"))?;
-    if !so.contains("DumpLayout saved to") {
-        return Err(format!("dumpLayout failed: {}", so.trim()));
-    }
-    let staging = std::env::temp_dir().join("hvolt_layout.json");
-    let addr = target_addr_for(device)?;
-    let n = pull_at(&addr, remote, &staging, Duration::from_secs(180))?.bytes;
-    if n == 0 {
-        return Err("layout recv returned 0 bytes".to_string());
-    }
-    let final_path = out
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| timestamped("layout", "json"));
-    std::fs::rename(&staging, &final_path).map_err(|e| format!("save: {}", e))?;
-    println!("✓ {}", final_path.display());
-    println!("  {n} bytes");
-    Ok(())
 }
 
 // ─── uninstall ─────────────────────────────────────────────────────
