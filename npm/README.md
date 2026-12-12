@@ -8,6 +8,7 @@ resolves the platform package and execs its binary, so `npm install -g @hvolt/cl
 |---|---|
 | `hvolt` | `bin/hvolt.js` launcher; lists the platform packages as `optionalDependencies` |
 | `@hvolt/cli-linux-x64` | prebuilt binary, `os`/`cpu` constrained |
+| `@hvolt/cli-linux-arm64` | prebuilt binary, `os`/`cpu` constrained |
 | `@hvolt/cli-darwin-arm64` | prebuilt binary |
 | `@hvolt/cli-win32-x64` | prebuilt `hvolt.exe` |
 
@@ -43,7 +44,7 @@ cd platforms/<key> && npm publish --access public   # one per platform package
 ```
 
 Order matters: publish the platform packages first, the launcher last, so the launcher's
-`optionalDependencies` resolve immediately. Keep the version identical across all six packages —
+`optionalDependencies` resolve immediately. Keep the version identical across all five packages —
 they are released together.
 
 Packages are published under the `@hvolt` scope as `@hvolt/cli` plus `@hvolt/cli-<key>`; if you fork
