@@ -603,7 +603,10 @@ mod tests {
 
     /// The product'"'"'s generation (`24.0.0.0` at the API 26 floor).
     fn product_version() -> Version {
-        Version(crate::support::config::bc_version_for_api(26, "beta1"))
+        Version(
+            crate::support::config::bc_version_for_api(26, "beta1")
+                .expect("the installed SDK answers the bytecode version"),
+        )
     }
 
     /// Two compile units merge into one file that carries both records, and the merge is

@@ -493,7 +493,10 @@ mod tests {
     /// The product's header generation at the supported floor (`26.0.0` compile pin ->
     /// `24.0.0.0`), the value `compiler_bc_version()` supplies.
     fn product_bc_version() -> Version {
-        Version(crate::support::config::bc_version_for_api(26, "beta1"))
+        Version(
+            crate::support::config::bc_version_for_api(26, "beta1")
+                .expect("the installed SDK answers the bytecode version"),
+        )
     }
 
     /// Two staged files of one module, in the shape `ets_assemble` leaves in `ts_root`.
@@ -840,7 +843,10 @@ mod direct_only_tests {
             modules: &[],
             packages: &[],
         };
-        let version = Version(crate::support::config::bc_version_for_api(26, "beta1"));
+        let version = Version(
+            crate::support::config::bc_version_for_api(26, "beta1")
+                .expect("the installed SDK answers the bytecode version"),
+        );
         let emission = emit_package_with(&root, &scope, &out, version, true, &direct)
             .expect("the direct module writes");
         assert_eq!(emission.records, 1);

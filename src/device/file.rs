@@ -18,7 +18,7 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -230,12 +230,57 @@ fn transfer_config(
     config
 }
 
+/// The permission bits that `FileMode.perm` carries for `-m`. Unix forwards `st_mode` as is,
+/// because that is exactly what `hdc` sends (`fstat` -> `st_mode`); the directory sweep masks the
+/// type bits itself. Windows has no mode, so its read-only attribute maps onto the
+/// file/directory defaults (`0644`/`0444`, `0755`/`0555`).
+#[cfg(unix)]
+pub(crate) fn unix_permission_bits(metadata: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    metadata.mode()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn unix_permission_bits(metadata: &std::fs::Metadata) -> u32 {
+    let base = if metadata.is_dir() { 0o755 } else { 0o644 };
+    if metadata.permissions().readonly() {
+        base & !0o222
+    } else {
+        base
+    }
+}
+
+/// The name to report for an entry that is neither a regular file nor a directory. FIFOs only
+/// exist on Unix (`FileTypeExt::is_fifo`); on Windows everything else is a special file.
+#[cfg(unix)]
+pub(crate) fn special_kind(kind: &std::fs::FileType) -> &'static str {
+    use std::os::unix::fs::FileTypeExt;
+    if kind.is_fifo() {
+        "FIFO (named pipe)"
+    } else {
+        "special file"
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn special_kind(_kind: &std::fs::FileType) -> &'static str {
+    "special file"
+}
+
 /// The local file's `FileMode`, as `hdc` sends it for `-m` (`fstat` -> `st_mode/uid/gid`).
+/// Windows has no uid/gid, so the ownership fields are sent as 0 and the daemon ignores them.
 fn local_file_mode(name: &str, metadata: &std::fs::Metadata) -> FileMode {
+    #[cfg(unix)]
+    let (uid, gid) = {
+        use std::os::unix::fs::MetadataExt;
+        (u64::from(metadata.uid()), u64::from(metadata.gid()))
+    };
+    #[cfg(not(unix))]
+    let (uid, gid) = (0, 0);
     FileMode {
-        perm: u64::from(metadata.mode()),
-        uid: u64::from(metadata.uid()),
-        gid: u64::from(metadata.gid()),
+        perm: u64::from(unix_permission_bits(metadata)),
+        uid,
+        gid,
         context: String::new(),
         full_name: name.to_string(),
     }
@@ -571,7 +616,6 @@ fn hex(digest: &[u8]) -> String {
 /// Refuse a local entry that is not a regular file: a FIFO would block on open, and a symlink
 /// would be dereferenced into a regular file, silently changing the entry's type on the device.
 pub(crate) fn ensure_regular_file(path: &Path) -> Result<(), FileError> {
-    use std::os::unix::fs::FileTypeExt;
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|e| FileError::LocalIo(format!("stat {}: {e}", path.display())))?;
     let kind = metadata.file_type();
@@ -586,10 +630,8 @@ pub(crate) fn ensure_regular_file(path: &Path) -> Result<(), FileError> {
     }
     let what = if kind.is_symlink() {
         "symbolic link"
-    } else if kind.is_fifo() {
-        "FIFO (named pipe)"
     } else {
-        "special file"
+        special_kind(&kind)
     };
     Err(FileError::Unsupported(format!(
         "refusing to transfer {what} {}: only regular files are transferred (symlinks are not followed)",
@@ -827,7 +869,9 @@ impl PartFile {
         })
     }
 
-    /// The open descriptor, for the `-m`/`-a` metadata calls.
+    /// The open descriptor, for the `-m`/`-a` metadata calls. Unix only: Windows has no
+    /// `fchmod`/`futimens`, so `apply_meta` works through the `File` handle instead.
+    #[cfg(unix)]
     fn fd(&self) -> Option<i32> {
         self.file.as_ref().map(|file| file.as_raw_fd())
     }
@@ -836,6 +880,7 @@ impl PartFile {
     /// `chown`/`chmod` failures are best effort (the daemon ignores them the same way:
     /// `transfer.cpp:577-591`); the bytes are already committed and the CLI reports the mode
     /// only when the device applies it.
+    #[cfg(unix)]
     #[allow(unsafe_code)] // documented site: fchmod/fchown/futimens on the staged fd
     fn apply_meta(&mut self, mode: Option<&FileMode>, config: &TransferConfig) {
         let Some(fd) = self.fd() else {
@@ -861,6 +906,29 @@ impl PartFile {
             unsafe {
                 libc::futimens(fd, times.as_ptr());
             }
+        }
+    }
+
+    /// Windows has no `fchmod`/`fchown`/`futimens`: `-m`'s permission bits become the read-only
+    /// attribute, the `-a` timestamps go through `File::set_times`, and the ownership fields are
+    /// dropped (there is no uid/gid to set). Best effort, as on Unix.
+    #[cfg(not(unix))]
+    fn apply_meta(&mut self, mode: Option<&FileMode>, config: &TransferConfig) {
+        let Some(file) = self.file.as_ref() else {
+            return;
+        };
+        if let Some(mode) = mode {
+            if let Ok(metadata) = file.metadata() {
+                let mut permissions = metadata.permissions();
+                permissions.set_readonly(mode.perm & 0o222 == 0);
+                let _ = file.set_permissions(permissions);
+            }
+        }
+        if config.hold_timestamp && config.mtime != 0 {
+            let times = std::fs::FileTimes::new()
+                .set_accessed(UNIX_EPOCH + Duration::from_nanos(config.atime))
+                .set_modified(UNIX_EPOCH + Duration::from_nanos(config.mtime));
+            let _ = file.set_times(times);
         }
     }
 

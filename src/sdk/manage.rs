@@ -392,6 +392,136 @@ fn find_ohos_sdk(toml_override: &str) -> Result<PathBuf, String> {
     )
 }
 
+/// The platform version the installed SDK declares, e.g. `"26.0.0"`.
+///
+/// The installed SDK is the only source. `ets/oh-uni-package.json` carries `platformVersion`
+/// beside the component the build needs, and the version directory's `sdk-pkg.json` carries the
+/// same value; both are read here so `compileSdkVersion` follows whichever SDK
+/// `hvolt sdk use` made the default instead of naming a platform the machine may not have.
+/// `None` means no SDK is installed (the commands that need one report it).
+pub fn installed_platform_version() -> Option<String> {
+    let root = find_ohos_sdk("").ok()?;
+    let platform = crate::build::deps::sdk_facts::platform_root(&root);
+    for component in ["ets", "toolchains"] {
+        if let Some(version) =
+            read_platform_version(&platform.join(component).join("oh-uni-package.json"))
+        {
+            return Some(version);
+        }
+    }
+    for package in [
+        root.join("sdk-pkg.json"),
+        root.join("default").join("sdk-pkg.json"),
+    ] {
+        if let Some(version) = read_platform_version(&package) {
+            return Some(version);
+        }
+    }
+    None
+}
+
+/// `platformVersion` from an `oh-uni-package.json`, `data.platformVersion` from an
+/// `sdk-pkg.json`. A missing, unreadable or empty field answers `None`.
+fn read_platform_version(package: &Path) -> Option<String> {
+    let text = fs::read_to_string(package).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    ["platformVersion", "data.platformVersion"]
+        .iter()
+        .find_map(|key| {
+            let mut node = &value;
+            for part in key.split('.') {
+                node = node.get(part)?;
+            }
+            node.as_str().map(str::trim).filter(|v| !v.is_empty())
+        })
+        .map(str::to_string)
+}
+
+/// The bytecode version the installed SDK's compiler selects for `api` at `sub_api`.
+///
+/// No SDK metadata file carries the four-part version: `oh-uni-package.json` names
+/// `platformVersion` and `sdk-pkg.json` the artifact version, but the bytecode generation is
+/// the compiler's own (`GetVersionByApi`). The SDK ships that compiler, so its answer is the
+/// SDK's: `es2abc --target-bc-version --target-api-version <api>
+/// [--target-api-sub-version <sub>]` prints the exact version the SDK's build writes. Asking
+/// the installed SDK is what makes a different SDK follow automatically — hvolt keeps no table
+/// that an SDK it was not measured against would invalidate. One process, measured at ~2 ms.
+pub fn bytecode_version(api: u32, sub_api: &str) -> Result<[u8; 4], String> {
+    let root = find_ohos_sdk("").map_err(|error| {
+        format!("{error} (the bytecode version is read from the installed SDK's compiler)")
+    })?;
+    bytecode_version_in(&root, api, sub_api)
+}
+
+/// [`bytecode_version`] for an SDK root the caller already resolved.
+///
+/// `SdkFacts::detect` is handed the root a build detected, which need not be the one the global
+/// chain resolves; asking that root's compiler keeps the package's `virtualMachine` from naming
+/// one SDK while its other facts come from another.
+pub fn bytecode_version_in(sdk_root: &Path, api: u32, sub_api: &str) -> Result<[u8; 4], String> {
+    let es2abc = es2abc_path(sdk_root).ok_or_else(|| {
+        format!(
+            "installed SDK {} carries no es2abc under openharmony/ets/build-tools/ets-loader/\
+             bin/ark — the bytecode version for API {api} cannot be read",
+            sdk_root.display()
+        )
+    })?;
+    let mut command = std::process::Command::new(&es2abc);
+    command
+        .arg("--target-bc-version")
+        .arg("--target-api-version")
+        .arg(api.to_string());
+    if !sub_api.trim().is_empty() {
+        command.arg("--target-api-sub-version").arg(sub_api);
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("run {}: {error}", es2abc.display()))?;
+    let printed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() {
+        return Err(format!(
+            "{} --target-bc-version --target-api-version {api} failed ({}): {}",
+            es2abc.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    parse_bytecode_version(&printed).ok_or_else(|| {
+        format!(
+            "{} answered {:?} for API {api} — not a four-part bytecode version",
+            es2abc.display(),
+            printed
+        )
+    })
+}
+
+/// `"24.0.0.0"` → `[24, 0, 0, 0]`; anything that is not exactly four dot-separated bytes
+/// (es2abc prints the version alone) answers `None`.
+fn parse_bytecode_version(printed: &str) -> Option<[u8; 4]> {
+    let mut parts = printed.trim().split('.');
+    let mut version = [0u8; 4];
+    for slot in version.iter_mut() {
+        *slot = parts.next()?.trim().parse().ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(version)
+}
+
+/// The `es2abc` the SDK ships, in the layout `sdk/check.rs` requires of a build-ready SDK.
+fn es2abc_path(sdk_root: &Path) -> Option<PathBuf> {
+    let ark = crate::build::deps::sdk_facts::platform_root(sdk_root)
+        .join("ets/build-tools/ets-loader/bin/ark");
+    [
+        ark.join("build-win").join("bin").join("es2abc.exe"),
+        ark.join("build-mac").join("bin").join("es2abc"),
+        ark.join("build").join("bin").join("es2abc"),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+}
+
 // ─── SDK version management ────────────────────────────────────────
 
 /// An installed SDK version discovered on disk
@@ -1529,6 +1659,98 @@ pub(crate) fn sdk_pkg_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_bytecode_version_reads_exactly_four_parts() {
+        assert_eq!(parse_bytecode_version("24.0.0.0"), Some([24, 0, 0, 0]));
+        assert_eq!(parse_bytecode_version(" 12.0.6.0\n"), Some([12, 0, 6, 0]));
+        assert_eq!(parse_bytecode_version("12.0.6"), None);
+        assert_eq!(parse_bytecode_version("12.0.6.0.1"), None);
+        assert_eq!(parse_bytecode_version("ark24.0.0.0"), None);
+        assert_eq!(parse_bytecode_version(""), None);
+    }
+
+    /// The platform version the helper reports is the one the SDK's own component metadata
+    /// declares: the fallback chain (component metadata, then `sdk-pkg.json`) must not drift
+    /// from the file the build reads.
+    #[test]
+    fn the_installed_sdk_reports_its_platform_version() {
+        let Ok(root) = find_ohos_sdk("") else {
+            println!("skip: no installed SDK");
+            return;
+        };
+        let package =
+            crate::build::deps::sdk_facts::platform_root(&root).join("ets/oh-uni-package.json");
+        let text = fs::read_to_string(&package).expect("read ets/oh-uni-package.json");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("parse metadata");
+        let declared = value["platformVersion"]
+            .as_str()
+            .expect("platformVersion")
+            .to_string();
+        assert_eq!(installed_platform_version(), Some(declared));
+    }
+
+    /// The compiled answer and the SDK's own compiler answer agree, per level: this is the
+    /// reading the config supply (`bc_version_for_api`) and the package's `virtualMachine`
+    /// both consume. Values printed by SDK 26.0.0.38 on 2026-12-12; an SDK that changes a
+    /// level's bytecode version changes these, which is the point of reading them.
+    #[test]
+    fn the_installed_sdk_answers_the_bytecode_version() {
+        let Ok(root) = find_ohos_sdk("") else {
+            println!("skip: no installed SDK");
+            return;
+        };
+        let es2abc = es2abc_path(&root).expect("the installed SDK ships es2abc");
+        for (api, expected) in [(17u32, [12, 0, 6, 0]), (26, [24, 0, 0, 0])] {
+            let output = std::process::Command::new(&es2abc)
+                .args([
+                    "--target-bc-version",
+                    "--target-api-version",
+                    &api.to_string(),
+                ])
+                .output()
+                .expect("run es2abc");
+            assert!(output.status.success(), "es2abc failed for API {api}");
+            let printed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            assert_eq!(parse_bytecode_version(&printed), Some(expected));
+            assert_eq!(bytecode_version(api, "beta1"), Ok(expected));
+        }
+    }
+
+    /// The bytecode version is a function of the SDK tree, not a constant: an SDK whose compiler
+    /// answers differently answers differently here. This is the mechanism `hvolt sdk use` relies
+    /// on — it repoints `default`, so the tree the reader resolves changes and the value follows.
+    #[cfg(unix)]
+    #[test]
+    fn the_bytecode_version_follows_the_sdk_tree() {
+        let root = std::env::temp_dir().join(format!("hvolt-sdk-follow-{}", std::process::id()));
+        let platform = root.join("openharmony");
+        let ark = platform.join("ets/build-tools/ets-loader/bin/ark/build/bin");
+        std::fs::create_dir_all(&ark).expect("create fake SDK tree");
+        std::fs::write(
+            platform.join("ets/oh-uni-package.json"),
+            r#"{"apiVersion":"27","platformVersion":"27.5.0","releaseType":"Release","version":"27.5.0.1"}"#,
+        )
+        .expect("write fake component metadata");
+        let es2abc = ark.join("es2abc");
+        std::fs::write(&es2abc, "#!/bin/sh\necho 99.1.2.3\n").expect("write fake es2abc");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&es2abc, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake es2abc executable");
+
+        assert_eq!(
+            read_platform_version(&platform.join("ets/oh-uni-package.json")),
+            Some("27.5.0".to_string())
+        );
+        assert_eq!(bytecode_version_in(&root, 26, "beta1"), Ok([99, 1, 2, 3]));
+        if let Ok(installed) = find_ohos_sdk("") {
+            assert_ne!(
+                bytecode_version_in(&installed, 26, "beta1"),
+                Ok([99, 1, 2, 3])
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn sdk_pkg_json_modern_api_entry() {

@@ -584,6 +584,9 @@ pub(crate) fn parse_discovery_answer(payload: &[u8]) -> Option<u16> {
 /// enumeration hdc's `BroadcastFindDaemon` walks), plus the limited broadcast address.
 #[allow(unsafe_code)] // documented site: getifaddrs read-only interface enumeration
 fn ipv4_broadcasts() -> Vec<std::net::Ipv4Addr> {
+    // The interface walk below is Unix-only, so on Windows the list stays the limited
+    // broadcast address and nothing is appended.
+    #[allow(unused_mut)]
     let mut out: Vec<std::net::Ipv4Addr> = vec![std::net::Ipv4Addr::BROADCAST];
     #[cfg(unix)]
     unsafe {

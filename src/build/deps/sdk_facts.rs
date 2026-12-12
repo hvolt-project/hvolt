@@ -2,9 +2,9 @@
 //!
 //! hvigor asks the SDK for these (version strings, the ark bytecode version for a compatible
 //! API level); hvolt must take them from the same place instead of carrying literals, or a
-//! different SDK silently produces a different package. The bytecode version is the one value
-//! that does not need the SDK at run time: it is a per-level constant, kept in `sdk_bytecode`
-//! and re-measured against the installed SDK by that module's tests.
+//! different SDK silently produces a different package. The bytecode version is read from the
+//! SDK's own compiler (`manage::bytecode_version_in`), which computes it with the same
+//! `GetVersionByApi` table it applies when emitting — no per-level table lives in hvolt.
 
 use std::path::{Path, PathBuf};
 
@@ -20,11 +20,11 @@ pub struct SdkFacts {
 }
 
 impl SdkFacts {
-    /// Read the SDK metadata next to the compilers and look up the bytecode version for
-    /// `compatible_api`.
+    /// Read the SDK metadata next to the compilers and ask the SDK's compiler for the
+    /// bytecode version of `compatible_api`.
     ///
-    /// Nothing outside the SDK is consulted: the bytecode version comes from the
-    /// `sdk_bytecode` table, so detecting facts never spawns a Node process.
+    /// Nothing outside the SDK is consulted: the version strings come from
+    /// `ets/oh-uni-package.json`, the bytecode version from the `es2abc` the same tree ships.
     pub fn detect(sdk_root: &Path, compatible_api: u32) -> Result<Self, String> {
         let platform = platform_root(sdk_root);
         let package = platform.join("ets/oh-uni-package.json");
@@ -45,7 +45,7 @@ impl SdkFacts {
         Ok(Self {
             version,
             release_type,
-            virtual_machine: ark_version(compatible_api),
+            virtual_machine: ark_version(sdk_root, compatible_api),
         })
     }
 }
@@ -64,18 +64,20 @@ pub(crate) fn platform_root(sdk_root: &Path) -> PathBuf {
     }
 }
 
-/// `ark` + the bytecode version the SDK picks for `api`.
+/// `ark` + the bytecode version the SDK's compiler picks for `api`.
 ///
-/// The lookup lives in `sdk_bytecode::TABLE`; a level the table does not cover reports a
-/// warning instead of leaving the field empty in silence, because an empty `virtualMachine`
-/// is a malformed package rather than a degraded one.
-fn ark_version(api: u32) -> String {
-    match super::sdk_bytecode::bytecode_version(api) {
-        Some(version) => format!("ark{version}"),
-        None => {
-            eprintln!(
-                "Warning: no bytecode version for API level {api}; virtualMachine will be empty"
-            );
+/// The answer is the SDK's (`manage::bytecode_version_in`), so a package's `virtualMachine`
+/// follows the installed SDK instead of a table hvolt would have to re-measure. A failure
+/// reports a warning instead of leaving the field empty in silence, because an empty
+/// `virtualMachine` is a malformed package rather than a degraded one.
+fn ark_version(sdk_root: &Path, api: u32) -> String {
+    match crate::sdk::manage::bytecode_version_in(sdk_root, api, "beta1") {
+        Ok(version) => format!(
+            "ark{}.{}.{}.{}",
+            version[0], version[1], version[2], version[3]
+        ),
+        Err(error) => {
+            eprintln!("Warning: {error}; virtualMachine will be empty");
             String::new()
         }
     }
@@ -126,5 +128,11 @@ mod tests {
             env.ohos_sdk.display()
         );
         assert!(!facts.version.is_empty(), "SDK version is empty");
+        // The compiler the SDK ships answered, not a table: `ark` + a four-part version.
+        assert!(
+            facts.virtual_machine.starts_with("ark"),
+            "virtualMachine {:?} is not the SDK compiler's answer",
+            facts.virtual_machine
+        );
     }
 }

@@ -14,7 +14,6 @@
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -237,7 +236,7 @@ fn walk_local(root: &Path, dir: &Path, out: &mut Vec<DirEntry>) -> Result<(), Fi
                 relative: relative.clone(),
                 is_dir: true,
                 size: 0,
-                mode: Some(metadata.permissions().mode() & 0o7777),
+                mode: Some(file::unix_permission_bits(&metadata) & 0o7777),
                 mtime: mtime_secs(&metadata),
             });
             walk_local(root, &path, out)?;
@@ -246,18 +245,15 @@ fn walk_local(root: &Path, dir: &Path, out: &mut Vec<DirEntry>) -> Result<(), Fi
                 relative,
                 is_dir: false,
                 size: metadata.len(),
-                mode: Some(metadata.permissions().mode() & 0o7777),
+                mode: Some(file::unix_permission_bits(&metadata) & 0o7777),
                 mtime: mtime_secs(&metadata),
             });
         } else {
-            use std::os::unix::fs::FileTypeExt;
             let kind = metadata.file_type();
             let what = if kind.is_symlink() {
                 "symbolic link"
-            } else if kind.is_fifo() {
-                "FIFO (named pipe)"
             } else {
-                "special file"
+                file::special_kind(&kind)
             };
             return Err(FileError::Unsupported(format!(
                 "not a regular file or directory: {what} at {} (symlinks are not followed)",
@@ -577,10 +573,27 @@ fn local_is_not_older(local: &Path, remote: &DirEntry) -> bool {
     )
 }
 
+/// Apply the device entry's POSIX mode to a pulled file (best effort). Unix applies the mode
+/// itself; Windows has no mode, so the write bits map onto the read-only attribute.
+#[cfg(unix)]
+fn apply_local_mode(local: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(local, std::fs::Permissions::from_mode(mode & 0o7777));
+}
+
+#[cfg(not(unix))]
+fn apply_local_mode(local: &Path, mode: u32) {
+    if let Ok(metadata) = std::fs::metadata(local) {
+        let mut permissions = metadata.permissions();
+        permissions.set_readonly(mode & 0o222 == 0);
+        let _ = std::fs::set_permissions(local, permissions);
+    }
+}
+
 /// Apply the device entry's mode and mtime to a pulled file (best effort).
 fn apply_local_meta(local: &Path, mode: Option<u32>, mtime: Option<i64>) {
     if let Some(mode) = mode {
-        let _ = std::fs::set_permissions(local, std::fs::Permissions::from_mode(mode & 0o7777));
+        apply_local_mode(local, mode);
     }
     if let Some(mtime) = mtime {
         if let Ok(file) = OpenOptions::new().write(true).open(local) {

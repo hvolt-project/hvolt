@@ -1,7 +1,10 @@
 // Build: the build chain — pack, native compile, ArkTS/ABC, resources, HAP assembly.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicI32;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
 use std::sync::Once;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,7 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// interrupt status (128 + 2), never 0 and never a generic failure.
 const INTERRUPT_EXIT: i32 = 130;
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
 static SIGNAL_WRITE: AtomicI32 = AtomicI32::new(-1);
+#[cfg(unix)]
 static INSTALL: Once = Once::new();
 
 /// Directories `--watch` does not look at: build products and stores a build does not read.
@@ -528,6 +533,7 @@ fn leave_interrupted(project: &Path, started: SystemTime) -> ! {
 /// watcher (a normal thread) can then walk `/proc` and terminate every build child. Keeping the
 /// kill outside the signal handler leaves `read`/`wait` interruptible and lets the build map the
 /// final exit itself instead of dying mid-write.
+#[cfg(unix)]
 #[allow(unsafe_code)]
 fn arm_interrupt_guard() {
     INSTALL.call_once(move || {
@@ -552,6 +558,13 @@ fn arm_interrupt_guard() {
     });
 }
 
+/// Windows has no SIGINT handler to install: the console delivers Ctrl-C to every process
+/// attached to it, so the build's children stop with the build. There is no `/proc` walk and no
+/// half-built output to sweep from inside a handler, so the guard is a no-op here.
+#[cfg(not(unix))]
+fn arm_interrupt_guard() {}
+
+#[cfg(unix)]
 #[allow(unsafe_code)]
 extern "C" fn on_sigint(_: libc::c_int) {
     INTERRUPTED.store(true, Ordering::SeqCst);
@@ -564,6 +577,7 @@ extern "C" fn on_sigint(_: libc::c_int) {
     }
 }
 
+#[cfg(unix)]
 #[allow(unsafe_code)]
 fn watch_for_interrupt(read_fd: i32) {
     let mut byte = [0u8; 1];
@@ -584,6 +598,7 @@ fn watch_for_interrupt(read_fd: i32) {
 }
 
 /// Signal every descendant until it is gone: SIGINT first, then SIGTERM, then SIGKILL.
+#[cfg(unix)]
 #[allow(unsafe_code)]
 fn terminate_descendants() {
     for round in 0..100 {
@@ -608,6 +623,7 @@ fn terminate_descendants() {
 }
 
 /// Build children from `/proc/<pid>/task/<pid>/children`, recursively.
+#[cfg(unix)]
 fn descendants(root: i32) -> Vec<i32> {
     let mut out = Vec::new();
     let mut stack = vec![root];
@@ -805,7 +821,7 @@ pub(crate) fn compile_abc(ts_root: PathBuf, out: PathBuf, _file_threads: u32) {
         .map(|cfg| cfg.app.compiler_target_api_version())
         .unwrap_or(26);
         let version = crate::aim::backend::abc::header::Version(
-            crate::support::config::bc_version_for_api(target_api_version, "beta1"),
+            crate::support::config::bc_version_for_api(target_api_version, "beta1")?,
         );
         let units = staged_units(&ts_root)?;
         let report = crate::build::compile::abc_merge::write(units, Some(version), &out)?;

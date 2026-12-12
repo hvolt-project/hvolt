@@ -416,9 +416,9 @@ impl AppFields {
     /// The bc version this app's compile pin (API26+ floor) selects, at the default sub-version `beta1`
     /// (`DEFAULT_SUB_API_VERSION`; hvolt passes no `--target-api-sub-version`, matching es2abc's
     /// default `aot/options.cpp:578`). For the aim2abc writer, which writes the header version
-    /// itself; the production es2abc path computes this internally from
-    /// `compiler_target_api_version()`.
-    pub fn compiler_bc_version(&self) -> [u8; 4] {
+    /// itself; the value is the installed SDK compiler's answer (`bc_version_for_api`), so it
+    /// follows `hvolt sdk use` instead of a level table hvolt would have to keep current.
+    pub fn compiler_bc_version(&self) -> Result<[u8; 4], String> {
         bc_version_for_api(self.compiler_target_api_version(), "beta1")
     }
     /// minAPIVersion: the same encoding, from the compatible SDK pin.
@@ -766,23 +766,17 @@ fn api_transform(version: &str) -> u32 {
     major * 10_000_000 + minor * 100_000 + patch * 1_000 + release
 }
 
-/// Upstream `GetVersionByApi` (`libpandafile/templates/file_format_version.h.erb`) over the
-/// `api_version_map` in `runtime_core/isa/isa.yaml:114-116` (7.0 / API26 SDK): 9,10 -> 9.0.0.0;
-/// 11 -> 11.0.2.0; 12..=17 -> 12.0.6.0; 18..=23 -> 13.0.1.0; 24 and every level above the map
-/// (26, ...) -> the current version 24.0.0.0 (`isa.yaml:110`). API 12 at sub-version beta1/beta2
-/// is the one special case -> 12.0.2.0. This is the replica the aim2abc writer's version carrier
-/// uses; es2abc applies the same table itself to the plain level hvolt passes.
-pub fn bc_version_for_api(api: u32, sub_api: &str) -> [u8; 4] {
-    if api == 12 && (sub_api == "beta1" || sub_api == "beta2") {
-        return [12, 0, 2, 0];
-    }
-    match api {
-        9 | 10 => [9, 0, 0, 0],
-        11 => [11, 0, 2, 0],
-        12..=17 => [12, 0, 6, 0],
-        18..=23 => [13, 0, 1, 0],
-        _ => [24, 0, 0, 0],
-    }
+/// The bytecode version the installed SDK's compiler selects for `api` at `sub_api`.
+///
+/// The value is the SDK's, not hvolt's: `es2abc --target-bc-version` computes it from the same
+/// `GetVersionByApi` table the compiler applies when it emits, so the aim2abc writer's version
+/// carrier and the SDK agree by construction. User ruling (2026-12-12): a value the SDK decides
+/// is read from the installed SDK at build time, never carried as a source constant or mapping
+/// table — a newer SDK that raises a level's bytecode version must change hvolt's answer with no
+/// hvolt release, and a table cannot do that. The API-level floor stays the compiler's input
+/// (`compiler_target_api_version`); only the version *value* comes from the SDK.
+pub fn bc_version_for_api(api: u32, sub_api: &str) -> Result<[u8; 4], String> {
+    crate::sdk::manage::bytecode_version(api, sub_api)
 }
 
 /// Skill declares actions, entities, and optional URI filters for an ability.
@@ -1413,13 +1407,14 @@ impl AppConfig {
 
 /// SDK platform version written into generated projects (`compileSdkVersion` / `sdkVersion`).
 ///
-/// The full build id (e.g. 26.0.0.38) is the downloadable artifact; the platform version is
-/// what build-profile carries. Single source: cli's `--version` stamp and `import`'s defaults
-/// both derive from this value, and a test pins the stamp against it.
-pub const SDK_PLATFORM_VERSION: &str = "26.0.0";
-
-fn default_sdk_version() -> String {
-    SDK_PLATFORM_VERSION.to_string()
+/// The installed SDK declares it (`ets/oh-uni-package.json` `platformVersion`); the full build
+/// id (e.g. 26.0.0.38) is the downloadable artifact, while the platform version is what
+/// build-profile carries. Reading it from the SDK is what makes `hvolt init` and `hvolt migrate`
+/// follow whichever SDK `hvolt sdk use` made the default; a literal here names an SDK the
+/// machine may not carry. Empty = no SDK installed, which the commands that need one report.
+/// `cli`'s `--version` stamp reads the same value (`installed_platform_version`).
+pub(crate) fn default_sdk_version() -> String {
+    crate::sdk::manage::installed_platform_version().unwrap_or_default()
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -2086,14 +2081,20 @@ mod init_defaults_tests {
     use super::*;
 
     /// `hvolt init` writes a real compatible pin, not an empty string that later reads as API 0.
+    /// The pin is the installed SDK's platform version: the project it generates is compiled by
+    /// the SDK on this machine, so the value follows `hvolt sdk use` rather than a literal.
     #[test]
     fn default_for_pins_compatible_to_sdk_version() {
+        let Some(sdk) = crate::sdk::manage::installed_platform_version() else {
+            println!("skip: no installed SDK");
+            return;
+        };
         let cfg = AppConfig::default_for("demo");
         assert_eq!(cfg.app.compatible_sdk_version, cfg.app.sdk_version);
-        assert_eq!(cfg.app.compatible_sdk_version, SDK_PLATFORM_VERSION);
+        assert_eq!(cfg.app.compatible_sdk_version, sdk);
         let text = toml::to_string(&cfg).expect("serialize hvolt.toml");
         assert!(
-            text.contains("compatible_sdk_version = \"26.0.0\""),
+            text.contains(&format!("compatible_sdk_version = \"{sdk}\"")),
             "{text}"
         );
         assert!(!text.contains("compatible_sdk_version = \"\""), "{text}");
@@ -2160,33 +2161,53 @@ mod compiler_api_version_tests {
         assert_eq!(app("", "27.0.0").compiler_target_api_version(), 27);
     }
 
-    /// Upstream isa.yaml api_version_map + GetVersionByApi, pinned to the hvigor-truth readings:
-    /// API17 golden bc [12,0,6,0], API26 fresh-run bc [24,0,0,0].
+    /// The readings below are the installed SDK's answers, printed by its own compiler
+    /// (`es2abc --target-bc-version`, SDK 26.0.0.38 measured 2026-12-12): API17 [12,0,6,0],
+    /// API26 [24,0,0,0], API12 sub-version-sensitive. They pin the reading path, not a table —
+    /// an SDK that changes a level's answer changes them, and that is the intended behaviour.
     #[test]
-    fn bc_version_map_matches_upstream() {
-        assert_eq!(bc_version_for_api(17, "beta1"), [12, 0, 6, 0]);
-        assert_eq!(bc_version_for_api(26, "beta1"), [24, 0, 0, 0]);
-        assert_eq!(bc_version_for_api(20, "beta1"), [13, 0, 1, 0]);
-        assert_eq!(bc_version_for_api(24, "beta1"), [24, 0, 0, 0]);
-        assert_eq!(bc_version_for_api(0, "beta1"), [24, 0, 0, 0]);
-        assert_eq!(bc_version_for_api(11, "beta1"), [11, 0, 2, 0]);
-        assert_eq!(bc_version_for_api(9, "beta1"), [9, 0, 0, 0]);
-        // API12 is sub-version-sensitive: beta1/beta2 -> 12.0.2.0, else map 12.0.6.0.
-        assert_eq!(bc_version_for_api(12, "beta1"), [12, 0, 2, 0]);
-        assert_eq!(bc_version_for_api(12, "beta2"), [12, 0, 2, 0]);
-        assert_eq!(bc_version_for_api(12, "release"), [12, 0, 6, 0]);
+    fn bc_version_reads_the_installed_sdk() {
+        if crate::sdk::manage::installed_platform_version().is_none() {
+            println!("skip: no installed SDK");
+            return;
+        }
+        let bc = |api: u32, sub: &str| bc_version_for_api(api, sub).expect("the SDK answers");
+        assert_eq!(bc(17, "beta1"), [12, 0, 6, 0]);
+        assert_eq!(bc(26, "beta1"), [24, 0, 0, 0]);
+        assert_eq!(bc(20, "beta1"), [13, 0, 1, 0]);
+        assert_eq!(bc(24, "beta1"), [24, 0, 0, 0]);
+        assert_eq!(bc(0, "beta1"), [24, 0, 0, 0]);
+        assert_eq!(bc(11, "beta1"), [11, 0, 2, 0]);
+        assert_eq!(bc(9, "beta1"), [9, 0, 0, 0]);
+        // API12 is sub-version-sensitive: beta1/beta2 -> 12.0.2.0, release -> 12.0.6.0.
+        assert_eq!(bc(12, "beta1"), [12, 0, 2, 0]);
+        assert_eq!(bc(12, "beta2"), [12, 0, 2, 0]);
+        assert_eq!(bc(12, "release"), [12, 0, 6, 0]);
     }
 
     #[test]
     fn compiler_bc_version_follows_the_compile_pin() {
+        if crate::sdk::manage::installed_platform_version().is_none() {
+            println!("skip: no installed SDK");
+            return;
+        }
         assert_eq!(
-            app("5.0.5(17)", "26.0.0").compiler_bc_version(),
+            app("5.0.5(17)", "26.0.0")
+                .compiler_bc_version()
+                .expect("the SDK answers"),
             [24, 0, 0, 0]
         );
-        assert_eq!(app("26.0.0", "26.0.0").compiler_bc_version(), [24, 0, 0, 0]);
+        assert_eq!(
+            app("26.0.0", "26.0.0")
+                .compiler_bc_version()
+                .expect("the SDK answers"),
+            [24, 0, 0, 0]
+        );
         // A pre-26 compile pin is floored to 26 -> bc 24.0.0.0 as well.
         assert_eq!(
-            app("5.0.5(17)", "6.0.0(20)").compiler_bc_version(),
+            app("5.0.5(17)", "6.0.0(20)")
+                .compiler_bc_version()
+                .expect("the SDK answers"),
             [24, 0, 0, 0]
         );
     }
