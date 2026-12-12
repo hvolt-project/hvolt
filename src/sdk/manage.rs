@@ -253,25 +253,21 @@ pub fn show_info() {
 pub fn set_sdk(path: &str, global: bool) {
     let p = Path::new(path);
     if !p.exists() {
-        eprintln!("✗ Path not found: {}", path);
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("IO.NOT_FOUND", format!("SDK path does not exist: {path}"));
     }
     if global {
-        let mut cfg = load_global_config_checked().unwrap_or_else(|e| {
-            eprintln!("✗ {}", e);
-            crate::support::cli_exit(1);
-        });
+        let mut cfg =
+            load_global_config_checked().unwrap_or_else(|e| crate::support::cli::fail("IO", e));
         cfg.sdk_path = path.to_string();
-        save_global_config(&cfg).unwrap_or_else(|e| {
-            eprintln!("✗ {}", e);
-            crate::support::cli_exit(1);
-        });
+        save_global_config(&cfg).unwrap_or_else(|e| crate::support::cli::fail("IO", e));
         println!("✓ Global SDK set to: {}", path);
     } else {
         let toml_path = Path::new(".").join("hvolt.toml");
         if !toml_path.exists() {
-            eprintln!("✗ No hvolt.toml in current directory. Use --global or run from a project.");
-            crate::support::cli_exit(1);
+            crate::support::cli::fail(
+                "BUILD.CONFIG",
+                "no hvolt.toml here — use --global, or run this from a project",
+            );
         }
         let content = fs::read_to_string(&toml_path).unwrap_or_default();
         let new_content = if content.contains("sdk_path") {
@@ -281,10 +277,8 @@ pub fn set_sdk(path: &str, global: bool) {
         } else {
             content.replace("[app]", &format!("[app]\nsdk_path = \"{}\"", path))
         };
-        fs::write(&toml_path, new_content).unwrap_or_else(|e| {
-            eprintln!("✗ write hvolt.toml: {}", e);
-            crate::support::cli_exit(1);
-        });
+        fs::write(&toml_path, new_content)
+            .unwrap_or_else(|e| crate::support::cli::fail("IO", format!("write hvolt.toml: {e}")));
         println!("✓ Project SDK set to: {}", path);
     }
 }

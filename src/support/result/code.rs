@@ -140,6 +140,28 @@ pub const CODES: &[CodeSpec] = &[
         exit: Exit::Precondition,
         retryable: false,
     },
+    // A path the caller named that is not there. `IO`'s own status is a precondition (4); a
+    // missing input is its own class in the frozen table (3).
+    CodeSpec {
+        prefix: "IO.NOT_FOUND",
+        stage: Stage::Io,
+        exit: Exit::NotFound,
+        retryable: false,
+    },
+    // A package the project or the cache was asked for and does not have.
+    CodeSpec {
+        prefix: "DEPS.NOT_FOUND",
+        stage: Stage::Resolve,
+        exit: Exit::NotFound,
+        retryable: false,
+    },
+    // This build carries no AppGallery Connect backend (the `agc-local` feature is off).
+    CodeSpec {
+        prefix: "AGC.BACKEND",
+        stage: Stage::Resolve,
+        exit: Exit::Precondition,
+        retryable: false,
+    },
     CodeSpec {
         prefix: "DEVICE.NOT_CONFIGURED",
         stage: Stage::Resolve,
@@ -180,6 +202,15 @@ pub const CODES: &[CodeSpec] = &[
         prefix: "DEVICE.PERMISSION",
         stage: Stage::Remote,
         exit: Exit::Precondition,
+        retryable: false,
+    },
+    // The tool ran and answered, but the answer does not match the documented shape (an
+    // unparseable listing, a delete without the success marker, an export without a path). The
+    // device-side work is done; the client cannot read the result, so this is a remote failure.
+    CodeSpec {
+        prefix: "DEVICE.PROTOCOL",
+        stage: Stage::Remote,
+        exit: Exit::Failed,
         retryable: false,
     },
     CodeSpec {
@@ -264,10 +295,50 @@ pub const CODES: &[CodeSpec] = &[
         exit: Exit::Precondition,
         retryable: false,
     },
+    // Nothing to install: the build produced no signed package (exit 4 — a precondition of the
+    // deployment, with no device involved).
+    CodeSpec {
+        prefix: "SIGN.MATERIAL.MISSING",
+        stage: Stage::Sign,
+        exit: Exit::Precondition,
+        retryable: false,
+    },
     CodeSpec {
         prefix: "SIGN.ELF",
         stage: Stage::Sign,
         exit: Exit::Failed,
+        retryable: false,
+    },
+    // Read-only verification of a package or ELF signature (`sign --verify`): an unreadable
+    // input is a usage-class failure (exit 2), an unreadable signature material is a
+    // precondition (exit 4, `SIGN.MATERIAL` above), and a signature that does not match the
+    // bytes it covers is a signing failure (exit 5).
+    CodeSpec {
+        prefix: "SIGN.INPUT",
+        stage: Stage::Sign,
+        exit: Exit::Usage,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "SIGN.VERIFY",
+        stage: Stage::Sign,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    // Read-only verification of a provisioning profile (`sign --verify-profile`): the
+    // certificate chain (or the application certificate the profile names) that carries the
+    // signature is no longer valid, or the profile content contradicts the contract it is
+    // used under (type, bundle name, validity window, device restriction).
+    CodeSpec {
+        prefix: "SIGN.CERT",
+        stage: Stage::Sign,
+        exit: Exit::Precondition,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "SIGN.PROFILE",
+        stage: Stage::Sign,
+        exit: Exit::Precondition,
         retryable: false,
     },
     // The test runner: a step this build refuses, a target-window mismatch, and the run's own
@@ -314,10 +385,13 @@ pub const CODES: &[CodeSpec] = &[
         exit: Exit::Failed,
         retryable: false,
     },
+    // A format finding is the same tier as every other findings gate (`check` must not answer
+    // one status for `--fmt` and another for the default mode). The tool *missing* is not a
+    // finding — that stays `CHECK.FMT.TOOL_MISSING` on the internal tier.
     CodeSpec {
         prefix: "CHECK.FMT",
         stage: Stage::Io,
-        exit: Exit::Internal,
+        exit: Exit::Failed,
         retryable: false,
     },
     CodeSpec {
@@ -379,6 +453,51 @@ pub const CODES: &[CodeSpec] = &[
     CodeSpec {
         prefix: "TEST",
         stage: Stage::Remote,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    // ANA-TAIL analyzers: each reads one artifact family and answers with data. A malformed or
+    // truncated image is a data failure (exit 5), like the ABC/ELF rows above.
+    CodeSpec {
+        prefix: "ANALYZE.SYSCAP",
+        stage: Stage::Io,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "ANALYZE.IDL",
+        stage: Stage::Io,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "ANALYZE.TAIHE",
+        stage: Stage::Io,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    CodeSpec {
+        prefix: "ANALYZE.RAWHEAP",
+        stage: Stage::Io,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    // A gate that ran and found something to report (`doctor`, `check`, `test`): the gate ran
+    // to completion, so its status is the failure tier (5) — the same status the test runner's
+    // assertion codes answer. `Exit::Internal` (1) is the unclassified bucket; a findings gate
+    // is classified by this row, not by that fallback.
+    CodeSpec {
+        prefix: "GATE.FINDINGS",
+        stage: Stage::Internal,
+        exit: Exit::Failed,
+        retryable: false,
+    },
+    // NAT-03 FileCheck: "the checks do not hold" is the gate's answer, not an internal defect.
+    // It shares `CHECK.FMT`'s status so a `check` gate has one failure tier (5), and keeps its
+    // own family so a consumer can tell a format finding from an assertion verdict.
+    CodeSpec {
+        prefix: "CHECK.FILECHECK",
+        stage: Stage::Io,
         exit: Exit::Failed,
         retryable: false,
     },

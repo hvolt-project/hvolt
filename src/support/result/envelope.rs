@@ -219,11 +219,11 @@ mod tests {
 
     #[test]
     fn the_empty_envelope_pins_the_contract() {
-        let envelope = Envelope::new("hap.info");
+        let envelope = Envelope::new("device.app.info");
         assert_eq!(
             serde_json::to_string(&envelope).expect("envelope serialises"),
             concat!(
-                r#"{"schema":"hvolt.result/v1","command":"hap.info","ok":true,"exit_code":0,"#,
+                r#"{"schema":"hvolt.result/v1","command":"device.app.info","ok":true,"exit_code":0,"#,
                 r#""duration_ms":0,"data":null,"diagnostics":[],"error":null,"stages":[],"#,
                 r#""artifacts":[]}"#
             )

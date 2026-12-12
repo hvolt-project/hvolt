@@ -1,5 +1,5 @@
 // Project: init, import, doctor, clean, check, reports, parse checks, language server.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::support::result::{Code, Envelope, Error};
 
@@ -10,8 +10,7 @@ pub(crate) fn init(name: String) {
     // the previous charset check both missed _abc/abc_ and locked
     // `init examples/test-app`)
     if let Err(e) = crate::project::scaffold::validate_project_name(&name) {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(2);
+        crate::support::cli::fail("CLI.USAGE", e.to_string());
     }
     crate::project::scaffold::init(&name);
     println!("✓ Created hvolt project: {}/", name);
@@ -20,8 +19,7 @@ pub(crate) fn init(name: String) {
 
 pub(crate) fn migrate(from: Option<PathBuf>, out: Option<PathBuf>, dry_run: bool) {
     if let Err(e) = crate::project::import::run(from.as_deref(), out.as_deref(), dry_run) {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("IO", e.to_string());
     }
 }
 
@@ -58,21 +56,50 @@ fn sync_deps(project: Option<PathBuf>) {
             );
         }
         Err(e) => {
-            eprintln!("✗ {}", e);
-            crate::support::cli_exit(1);
+            crate::support::cli::fail("IO", e.to_string());
         }
     }
 }
 
 pub(crate) fn doctor(product: Option<String>) {
+    let started = std::time::Instant::now();
     let rep = crate::project::doctor::run(std::path::Path::new("."), product.as_deref());
-    crate::support::cli_exit(rep.finish());
+    let status = rep.finish();
+    if crate::support::cli::json_requested() {
+        let (errors, warnings) = rep.counts();
+        let data = crate::project::doctor::payload(errors, warnings, &rep.findings());
+        let mut envelope = Envelope::new("doctor")
+            .with_duration_ms(started.elapsed().as_millis() as u64)
+            .with_data(data);
+        // The envelope's `ok`/`exit_code` and the process status are one answer: a gate that
+        // found something carries the finding code, so `--json` cannot answer "ok" while the
+        // process exits non-zero.
+        if status != 0 {
+            let code = Code::new("GATE.FINDINGS").unwrap_or_else(|_| Code::internal());
+            envelope = envelope.fail(Error::new(
+                code,
+                format!("doctor found {errors} error(s) and {warnings} warning(s)"),
+            ));
+        }
+        crate::support::cli::emit(&envelope);
+    }
+    if status != 0 {
+        crate::support::cli::exit_with_code("GATE.FINDINGS");
+    }
 }
 
 pub(crate) fn clean() {
     let build_dir = std::path::Path::new(".").join("build");
-    if build_dir.exists() {
+    let removed = build_dir.exists();
+    if removed {
         std::fs::remove_dir_all(&build_dir).expect("clean build dir");
+    }
+    if crate::support::cli::json_requested() {
+        crate::support::cli::emit(&Envelope::new("clean").with_data(serde_json::json!({
+            "removed": removed,
+            "path": build_dir.display().to_string(),
+        })));
+    } else if removed {
         println!("✓ Cleaned build/");
     } else {
         println!("✓ Already clean (no build/)");
@@ -89,15 +116,13 @@ pub(crate) fn index_dump(file: PathBuf) {
     let data = match std::fs::read(&file) {
         Ok(data) => data,
         Err(error) => {
-            eprintln!("{}: {error}", file.display());
-            crate::support::cli_exit(1);
+            crate::support::cli::fail("IO", format!("{}: {error}", file.display()));
         }
     };
     let index = match crate::build::artifacts::res_index::parse(&data) {
         Ok(index) => index,
         Err(error) => {
-            eprintln!("{}: {error}", file.display());
-            crate::support::cli_exit(1);
+            crate::support::cli::fail("IO", format!("{}: {error}", file.display()));
         }
     };
     let mut out = String::new();
@@ -162,19 +187,67 @@ fn json_string(text: &str) -> String {
     out
 }
 
-pub(crate) fn check(
-    package: Option<PathBuf>,
-    size_limit: Option<u64>,
-    fmt: bool,
-    path: Option<PathBuf>,
-    json: bool,
-) {
-    if fmt {
-        if package.is_some() {
-            eprintln!("✗ check --fmt takes --path, not a package positional");
-            crate::support::cli_exit(2);
+/// The flags one `check` call carries. A struct instead of eight positional arguments keeps the
+/// mode count and the dispatch readable as modes are added: `--filecheck` is a field, not a
+/// seventh boolean parameter.
+pub(crate) struct CheckArgs {
+    pub(crate) package: Option<PathBuf>,
+    pub(crate) size_limit: Option<u64>,
+    pub(crate) fmt: bool,
+    pub(crate) tidy: bool,
+    pub(crate) syscap: Option<String>,
+    pub(crate) filecheck: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
+}
+
+pub(crate) fn check(args: CheckArgs) {
+    let json = crate::support::cli::json_requested();
+    let CheckArgs {
+        package,
+        size_limit,
+        fmt,
+        tidy,
+        syscap,
+        filecheck,
+        path,
+    } = args;
+    let modes = usize::from(fmt)
+        + usize::from(tidy)
+        + usize::from(syscap.is_some())
+        + usize::from(filecheck.is_some());
+    if modes > 1 {
+        crate::support::cli::fail(
+            "CLI.USAGE",
+            "--fmt, --tidy, --syscap and --filecheck are mutually exclusive",
+        );
+    }
+    if modes == 0 {
+        if path.is_some() || json {
+            crate::support::cli::fail(
+                "CLI.USAGE",
+                "--path needs --fmt, --tidy, --syscap or --filecheck",
+            );
         }
-        run_fmt(path, json);
+    } else if package.is_some() {
+        crate::support::cli::fail(
+            "CLI.USAGE",
+            "--fmt/--tidy/--syscap/--filecheck take --path, not a package positional",
+        );
+    }
+    if fmt {
+        run_fmt(path);
+        return;
+    }
+    if tidy {
+        run_tidy(path);
+        return;
+    }
+    if let Some(query) = syscap {
+        run_syscap(&query);
+        return;
+    }
+    if let Some(check_file) = filecheck {
+        run_filecheck(&check_file, path.as_deref());
         return;
     }
     // Source-level names first: the package gate only sees files, and a package can be perfectly
@@ -195,8 +268,10 @@ pub(crate) fn check(
             );
         }
         if !diagnostics.is_empty() {
-            eprintln!("✗ {} undefined identifier(s)", diagnostics.len());
-            crate::support::cli_exit(1);
+            crate::support::cli::fail(
+                "GATE.FINDINGS",
+                format!("{} undefined identifier(s)", diagnostics.len()),
+            );
         }
     }
     if let Err(e) = crate::project::check::check_package(
@@ -204,9 +279,179 @@ pub(crate) fn check(
         package.as_deref(),
         size_limit,
     ) {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("GATE.FINDINGS", e.to_string());
     }
+}
+
+/// `check --filecheck <CHECK_FILE> --path <INPUT>`: the FileCheck verdict, decided in process.
+///
+/// The engine (`analyze::filecheck`) owns every semantic; this adapter only reads the two files,
+/// projects the verdict into the payload and picks the status: 0 when every directive holds,
+/// `CHECK.FILECHECK` (exit 5) on the first mismatch, `CLI.USAGE` (exit 2) when a file cannot be
+/// read. Nothing is written and no process is spawned.
+fn run_filecheck(check_file: &Path, input_file: Option<&Path>) {
+    let json = crate::support::cli::json_requested();
+    let started = std::time::Instant::now();
+    let Some(input_file) = input_file else {
+        // clap's `requires = "path"` refuses this on the command line first; the guard keeps a
+        // programmatic caller from handing the engine no input at all.
+        report_usage(
+            usage_error("--filecheck needs --path <input file>"),
+            started,
+        );
+    };
+    let outcome = match filecheck_outcome(check_file, input_file) {
+        Ok(outcome) => outcome,
+        Err(error) => report_usage(error, started),
+    };
+    if json {
+        let mut envelope = Envelope::new("check")
+            .with_duration_ms(started.elapsed().as_millis() as u64)
+            .with_data(outcome.data);
+        if let Some(error) = outcome.error {
+            envelope = envelope.fail(error);
+        }
+        crate::support::cli::emit(&envelope);
+        if !envelope.ok() {
+            crate::support::cli_exit(envelope.exit_code());
+        }
+        return;
+    }
+    match &outcome.error {
+        None => println!(
+            "FileCheck: {} of {} directive(s) hold, {} input line(s), {} bytes [{}]",
+            number(&outcome.data, "matched"),
+            number(&outcome.data, "directives"),
+            number(&outcome.data, "input_lines"),
+            number(&outcome.data, "input_bytes"),
+            outcome.data["input_file"].as_str().unwrap_or_default()
+        ),
+        Some(error) => {
+            crate::support::cli::report(error);
+            crate::support::cli_exit(error.exit_code());
+        }
+    }
+}
+
+/// A JSON unsigned field as text, for the human summary line only.
+fn number(data: &serde_json::Value, key: &str) -> String {
+    data[key]
+        .as_u64()
+        .map(|value| value.to_string())
+        .unwrap_or_default()
+}
+
+/// One FileCheck verdict as the CLI answers it: the payload always, the terminal error on a
+/// mismatch. Reading either file is the only way to fail here, and that is a usage gap.
+#[derive(Debug)]
+pub(crate) struct FilecheckOutcome {
+    pub(crate) data: serde_json::Value,
+    pub(crate) error: Option<Error>,
+}
+
+/// Read the check file and its input, then project the engine's verdict. `Err` is a usage gap:
+/// the run never reached the engine, so no verdict exists and no payload is published.
+pub(crate) fn filecheck_outcome(
+    check_file: &Path,
+    input_file: &Path,
+) -> Result<FilecheckOutcome, Error> {
+    let check = std::fs::read_to_string(check_file).map_err(|error| {
+        usage_error(format!(
+            "cannot read check file `{}`: {error}",
+            check_file.display()
+        ))
+    })?;
+    let input = std::fs::read_to_string(input_file).map_err(|error| {
+        usage_error(format!(
+            "cannot read input file `{}`: {error}",
+            input_file.display()
+        ))
+    })?;
+    Ok(filecheck_outcome_of(check_file, input_file, &check, &input))
+}
+
+/// The pure half: one (check, input) pair in, one payload plus verdict out. The skill sample and
+/// every real run come through here, so a copy of the payload cannot drift from what prints.
+fn filecheck_outcome_of(
+    check_file: &Path,
+    input_file: &Path,
+    check: &str,
+    input: &str,
+) -> FilecheckOutcome {
+    use crate::cli::analyze::kit::filecheck;
+
+    let check_file = check_file.display().to_string();
+    let input_file = input_file.display().to_string();
+    let input_bytes = input.len() as u64;
+    let input_sha256 = crate::cli::analyze::kit::sha256_hex(input.as_bytes());
+    let input_lines = input.lines().count() as u64;
+    let directives = filecheck::parse(check).len() as u64;
+    match filecheck::verify(check, input) {
+        Ok(summary) => FilecheckOutcome {
+            data: serde_json::json!({
+                "check_file": check_file,
+                "input_file": input_file,
+                "input_bytes": input_bytes,
+                "input_sha256": input_sha256,
+                "input_lines": summary.input_lines as u64,
+                "directives": summary.directives as u64,
+                "matched": summary.matched as u64,
+                "passed": true,
+                "failure": serde_json::Value::Null,
+            }),
+            error: None,
+        },
+        Err(failure) => {
+            let rendered = failure.render();
+            let data = serde_json::json!({
+                "check_file": check_file,
+                "input_file": input_file,
+                "input_bytes": input_bytes,
+                "input_sha256": input_sha256,
+                "input_lines": input_lines,
+                "directives": directives,
+                "matched": serde_json::Value::Null,
+                "passed": false,
+                "failure": serde_json::json!({
+                    "kind": failure.kind.token(),
+                    "pattern": failure.pattern,
+                    "check_line": failure.check_line as u64,
+                    "input_line": failure.input_line.map(|line| line as u64),
+                    "message": failure.message,
+                }),
+            });
+            FilecheckOutcome {
+                data,
+                error: Some(Error::new(
+                    Code::new("CHECK.FILECHECK").unwrap_or_else(|_| Code::internal()),
+                    rendered,
+                )),
+            }
+        }
+    }
+}
+
+/// A gap the caller can fix (missing argument, unreadable file): nothing was verified.
+fn usage_error(message: impl Into<String>) -> Error {
+    Error::new(
+        Code::new("CLI.USAGE").unwrap_or_else(|_| Code::internal()),
+        message,
+    )
+}
+
+/// Answer a usage gap with the envelope or the one line, then stop with the code's own status.
+fn report_usage(error: Error, started: std::time::Instant) -> ! {
+    let json = crate::support::cli::json_requested();
+    let exit = error.exit_code();
+    if json {
+        let envelope = Envelope::new("check")
+            .with_duration_ms(started.elapsed().as_millis() as u64)
+            .fail(error);
+        crate::support::cli::emit(&envelope);
+    } else {
+        crate::support::cli::report(&error);
+    }
+    crate::support::cli_exit(exit)
 }
 
 /// The skill payload sample for `check --fmt`: one diagnostic, the same shape a real run emits.
@@ -228,7 +473,21 @@ pub(crate) fn sample_fmt_data() -> serde_json::Value {
     })
 }
 
-fn run_fmt(path: Option<PathBuf>, json: bool) {
+/// The skill payload sample for `check --filecheck`: the passing pair from the engine's parity
+/// list, projected by the function every real run goes through.
+#[cfg(test)]
+pub(crate) fn sample_filecheck_data() -> serde_json::Value {
+    filecheck_outcome_of(
+        Path::new("tests/entry.check"),
+        Path::new("build/entry.txt"),
+        "CHECK: alpha\nCHECK: beta\n",
+        "alpha\nmiddle\nbeta\n",
+    )
+    .data
+}
+
+fn run_fmt(path: Option<PathBuf>) {
+    let json = crate::support::cli::json_requested();
     let started = std::time::Instant::now();
     match crate::build::native_fmt::run(path.as_deref()) {
         Ok(report) => {
@@ -247,10 +506,7 @@ fn run_fmt(path: Option<PathBuf>, json: bool) {
                         ),
                     ));
                 }
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&envelope).expect("envelope serialises")
-                );
+                crate::support::cli::emit(&envelope);
             } else {
                 println!(
                     "clang-format: {} ({}), {} file(s), exit {}",
@@ -264,25 +520,177 @@ fn run_fmt(path: Option<PathBuf>, json: bool) {
                 }
             }
             if report.exit_code != 0 || !report.diagnostics.is_empty() {
-                crate::support::cli_exit(1);
+                crate::support::cli::exit_with_code("GATE.FINDINGS");
             }
         }
         Err(error) => {
+            let exit = error.exit_code();
             if json {
                 let envelope = Envelope::new("check")
                     .with_duration_ms(started.elapsed().as_millis() as u64)
                     .fail(error);
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&envelope).expect("envelope serialises")
-                );
+                crate::support::cli::emit(&envelope);
             } else {
-                let code = error.diagnostic().code().as_str();
-                eprintln!("✗ {}: {}", code, error.diagnostic().message());
+                crate::support::cli::report(&error);
             }
-            crate::support::cli_exit(1);
+            crate::support::cli_exit(exit);
         }
     }
+}
+
+fn run_tidy(path: Option<PathBuf>) {
+    let json = crate::support::cli::json_requested();
+    let started = std::time::Instant::now();
+    match crate::build::native_fmt::run_tidy(path.as_deref()) {
+        Ok(report) => {
+            // clang-tidy exits 0 for ordinary warnings: the diagnostic set decides, not the
+            // process exit code. Notes alone are the analyzer's explanation chain, not a gate.
+            let actionable = report
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    matches!(
+                        diagnostic.severity.as_str(),
+                        "error" | "warning" | "fatal error"
+                    )
+                })
+                .count();
+            let failed = report.exit_code != 0 || actionable > 0;
+            if json {
+                let mut envelope = Envelope::new("check")
+                    .with_duration_ms(started.elapsed().as_millis() as u64)
+                    .with_data(report.data());
+                if failed {
+                    envelope = envelope.fail(Error::new(
+                        Code::new("CHECK.FMT").unwrap_or_else(|_| Code::internal()),
+                        format!(
+                            "clang-tidy reported {} error/warning(s) (exit {})",
+                            actionable, report.exit_code
+                        ),
+                    ));
+                }
+                crate::support::cli::emit(&envelope);
+            } else {
+                println!(
+                    "clang-tidy: {} ({}), {} file(s), tool exit {}",
+                    report.tool,
+                    report.tool_version,
+                    report.files(),
+                    report.exit_code
+                );
+                for diagnostic in &report.diagnostics {
+                    if diagnostic.rule.is_empty() {
+                        println!(
+                            "{}:{}:{}: {}: {}",
+                            diagnostic.file,
+                            diagnostic.line,
+                            diagnostic.column,
+                            diagnostic.severity,
+                            diagnostic.message
+                        );
+                    } else {
+                        println!(
+                            "{}:{}:{}: {}: {} [{}]",
+                            diagnostic.file,
+                            diagnostic.line,
+                            diagnostic.column,
+                            diagnostic.severity,
+                            diagnostic.message,
+                            diagnostic.rule
+                        );
+                    }
+                }
+            }
+            if failed {
+                crate::support::cli::exit_with_code("GATE.FINDINGS");
+            }
+        }
+        Err(error) => report_error(error, started),
+    }
+}
+
+fn run_syscap(query: &str) {
+    let json = crate::support::cli::json_requested();
+    let started = std::time::Instant::now();
+    match crate::sdk::native_syscap::run(query) {
+        Ok(report) => {
+            let failed = report.exit_code != 0;
+            if json {
+                let mut envelope = Envelope::new("check")
+                    .with_duration_ms(started.elapsed().as_millis() as u64)
+                    .with_data(report.data());
+                if failed {
+                    envelope = envelope.fail(Error::new(
+                        Code::new("CHECK.FMT").unwrap_or_else(|_| Code::internal()),
+                        format!(
+                            "`{}` is mapped but has no file in the SDK's sysroot",
+                            report
+                                .missing
+                                .first()
+                                .map(String::as_str)
+                                .unwrap_or("header")
+                        ),
+                    ));
+                }
+                crate::support::cli::emit(&envelope);
+            } else {
+                println!(
+                    "native syscap: {} ({}), query={}",
+                    report.config, report.sdk_version, report.query
+                );
+                if !report.syscaps.is_empty() {
+                    println!("  syscaps: {}", report.syscaps.join(", "));
+                }
+                if !report.headers.is_empty() {
+                    println!("  headers: {}", report.headers.join(", "));
+                }
+                println!(
+                    "  stats: {} syscap(s), {} mapped header(s), {} resolved, {} missing, \
+                     {} sysroot header(s), {} unmapped",
+                    report.stats.syscaps,
+                    report.stats.mapped_headers,
+                    report.stats.resolved,
+                    report.stats.missing,
+                    report.stats.sysroot_headers,
+                    report.stats.unmapped
+                );
+                for header in &report.missing {
+                    println!("  missing: {header}");
+                }
+                if let Some(teekit) = &report.teekit {
+                    let total = teekit.dirs.len() + teekit.missing.len();
+                    println!(
+                        "  teekit: {}/{} dir(s), {} key file(s) under {}",
+                        teekit.dirs.len(),
+                        total,
+                        teekit.key_files.len(),
+                        teekit.root
+                    );
+                    if !teekit.missing.is_empty() {
+                        println!("  teekit missing: {}", teekit.missing.join(", "));
+                    }
+                }
+            }
+            if failed {
+                crate::support::cli::exit_with_code("GATE.FINDINGS");
+            }
+        }
+        Err(error) => report_error(error, started),
+    }
+}
+
+fn report_error(error: Error, started: std::time::Instant) {
+    let json = crate::support::cli::json_requested();
+    let exit = error.exit_code();
+    if json {
+        let envelope = Envelope::new("check")
+            .with_duration_ms(started.elapsed().as_millis() as u64)
+            .fail(error);
+        crate::support::cli::emit(&envelope);
+    } else {
+        crate::support::cli::report(&error);
+    }
+    crate::support::cli_exit(exit);
 }
 
 pub(crate) fn export_report(ts_root: PathBuf) {
@@ -298,11 +706,10 @@ pub(crate) fn export_report(ts_root: PathBuf) {
             for m in &missing {
                 println!("  {}: {} from {}", m.from, m.name, m.spec);
             }
-            crate::support::cli_exit(1);
+            crate::support::cli::exit_with_code("GATE.FINDINGS");
         }
         Err(e) => {
-            eprintln!("✗ {e}");
-            crate::support::cli_exit(1);
+            crate::support::cli::fail("IO", e.to_string());
         }
     }
 }
@@ -407,13 +814,10 @@ fn fetch_deps(project: Option<PathBuf>, package: Option<String>, version: Option
     let requests = match (package, version) {
         (Some(name), Some(version)) => vec![crate::project::fetch::Requested { name, version }],
         (Some(name), None) => {
-            eprintln!("✗ --package {name} needs --version");
-            crate::support::cli_exit(1)
+            crate::support::cli::fail("CLI.USAGE", format!("--package {name} needs --version"))
         }
-        _ => crate::project::fetch::declared_requests(&dir).unwrap_or_else(|error| {
-            eprintln!("✗ {error}");
-            crate::support::cli_exit(1)
-        }),
+        _ => crate::project::fetch::declared_requests(&dir)
+            .unwrap_or_else(|error| crate::support::cli::fail("IO", error.to_string())),
     };
     if requests.is_empty() {
         println!("no registry dependency to fetch");
@@ -430,8 +834,159 @@ fn fetch_deps(project: Option<PathBuf>, package: Option<String>, version: Option
             );
         }
         Err(error) => {
-            eprintln!("✗ {error}");
-            crate::support::cli_exit(1);
+            crate::support::cli::fail("IO", error.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod filecheck_tests {
+    use super::*;
+
+    /// Fixtures land under the crate target dir; the suite never writes `/tmp`.
+    struct Scratch {
+        path: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let base = std::env::var_os("CARGO_TARGET_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("target"));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            let path = base
+                .join("cli-project-filecheck-tests")
+                .join(format!("{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("scratch directory");
+            Self { path }
+        }
+
+        fn file(&self, name: &str, body: &str) -> PathBuf {
+            let path = self.path.join(name);
+            std::fs::write(&path, body).expect("fixture");
+            path
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn assert_inside_shape(data: &serde_json::Value) {
+        let shape = crate::support::shapes::shape("check.filecheck.data").expect("shape row");
+        let schema = crate::support::registry_schema::render(shape);
+        crate::support::registry_schema::validate(data, &schema)
+            .unwrap_or_else(|problems| panic!("payload violates its shape: {problems:?}"));
+    }
+
+    #[test]
+    fn the_filecheck_argv_parses_and_requires_the_input_path() {
+        use crate::support::cli::{Args, Command};
+        use clap::Parser;
+
+        let args = Args::try_parse_from([
+            "hvolt",
+            "check",
+            "--filecheck",
+            "tests/entry.check",
+            "--path",
+            "build/entry.txt",
+            "--json",
+        ])
+        .expect("check --filecheck parses");
+        let Command::Check {
+            filecheck, path, ..
+        } = args.command
+        else {
+            panic!("expected a check command");
+        };
+        assert_eq!(filecheck.as_deref(), Some(Path::new("tests/entry.check")));
+        assert_eq!(path.as_deref(), Some(Path::new("build/entry.txt")));
+        // `--json` is one global flag now, so the parse result carries it beside the command.
+        assert!(args.json);
+
+        let error = Args::try_parse_from(["hvolt", "check", "--filecheck", "tests/entry.check"])
+            .err()
+            .expect("--filecheck without --path is refused by clap");
+        assert!(error.to_string().contains("--path"), "{error}");
+    }
+
+    #[test]
+    fn a_matching_pair_passes_and_satisfies_its_shape() {
+        let scratch = Scratch::new("pass");
+        let check = scratch.file("ok.check", "CHECK: alpha\nCHECK: beta\n");
+        let input = scratch.file("ok.txt", "alpha\nmiddle\nbeta\n");
+        let outcome = filecheck_outcome(&check, &input).expect("both files read");
+        assert!(outcome.error.is_none(), "a matching pair must pass");
+        assert_eq!(outcome.data["passed"], serde_json::Value::Bool(true));
+        assert_eq!(outcome.data["directives"], 2);
+        assert_eq!(outcome.data["matched"], 2);
+        assert_eq!(outcome.data["input_lines"], 3);
+        assert!(outcome.data["failure"].is_null());
+        assert_inside_shape(&outcome.data);
+    }
+
+    #[test]
+    fn a_mismatch_is_the_dedicated_code_and_the_findings_status() {
+        let scratch = Scratch::new("mismatch");
+        let check = scratch.file("bad.check", "CHECK: alpha\nCHECK: beta\n");
+        let input = scratch.file("bad.txt", "alpha\n");
+        let outcome = filecheck_outcome(&check, &input).expect("both files read");
+        let error = outcome.error.expect("a mismatch is a failure");
+        assert_eq!(error.diagnostic().code().as_str(), "CHECK.FILECHECK");
+        // The old assertion pinned exit 1, which was the unclassified bucket and made `check`
+        // answer two different statuses for two kinds of finding; M13 put every findings gate
+        // on the failure tier (5).
+        assert_eq!(error.exit_code(), 5);
+        assert!(
+            error
+                .to_string()
+                .contains("CHECK: expected string not found"),
+            "{error}"
+        );
+        assert_eq!(outcome.data["passed"], serde_json::Value::Bool(false));
+        assert!(outcome.data["matched"].is_null());
+        assert_eq!(outcome.data["failure"]["kind"], "CHECK");
+        assert_eq!(outcome.data["failure"]["check_line"], 2);
+        assert_eq!(outcome.data["failure"]["pattern"], "beta");
+        assert_inside_shape(&outcome.data);
+    }
+
+    #[test]
+    fn an_unreadable_pair_is_a_usage_gap_and_never_a_verdict() {
+        let scratch = Scratch::new("gap");
+        let check = scratch.file("ok.check", "CHECK: alpha\n");
+        let input = scratch.file("ok.txt", "alpha\n");
+
+        let error = filecheck_outcome(&scratch.path.join("absent.check"), &input)
+            .expect_err("no check file");
+        assert_eq!(error.diagnostic().code().as_str(), "CLI.USAGE");
+        assert_eq!(error.exit_code(), 2);
+        assert!(
+            error.to_string().contains("cannot read check file"),
+            "{error}"
+        );
+
+        let error =
+            filecheck_outcome(&check, &scratch.path.join("absent.txt")).expect_err("no input file");
+        assert_eq!(error.diagnostic().code().as_str(), "CLI.USAGE");
+        assert_eq!(error.exit_code(), 2);
+        assert!(
+            error.to_string().contains("cannot read input file"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_skill_sample_is_the_producer_a_real_run_uses() {
+        let data = sample_filecheck_data();
+        assert_eq!(data["passed"], serde_json::Value::Bool(true));
+        assert_eq!(data["directives"], 2);
+        assert_inside_shape(&data);
     }
 }

@@ -40,15 +40,13 @@ pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
             device,
             device_flag,
             hap,
-            json,
-        } => deploy::push(device, device_flag, hap, json),
+        } => deploy::push(device, device_flag, hap),
         Command::Test {
             suites,
             all,
             allow_input,
             max_ops,
             max_duration,
-            json,
             out,
             device,
         } => test::run(test::TestArgs {
@@ -57,21 +55,84 @@ pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
             allow_input,
             max_ops,
             max_duration,
-            json,
             out,
             device,
         }),
         Command::Analyze {
             path,
             elf_sign,
-            json,
-        } => analyze::run(&path, elf_sign, json),
+            disasm,
+            lint,
+            out,
+            rawheap,
+            rawheap_json,
+            idl,
+            taihe,
+            syscap,
+            compare_with,
+            dwarf,
+            symbolize,
+        } => analyze::run(
+            &path,
+            analyze::Modes {
+                elf_sign,
+                disasm,
+                lint,
+                rawheap,
+                rawheap_json,
+                idl,
+                taihe,
+                syscap,
+                compare_with,
+                dwarf,
+                symbolize,
+            },
+            out.as_deref(),
+        ),
+        // SIG-03 read half: `sign --verify-profile` is a mode of the `sign` leaf, so it
+        // answers with the contract Error/Envelope and writes nothing.
+        // SIG-01 read half: `sign --materials` reads the material set and reports the identity
+        // that would sign; it never signs and writes nothing. It is the first `Sign` arm on
+        // purpose: the arms below carry `..` and would otherwise absorb the flag.
+        // SIG-01/SIG-02 creation half: `sign --generate <recipe>` writes the material
+        // instead of consuming it, and answers with its own `hvolt.sign.generate/v1` payload.
+        Command::Sign {
+            generate: Some(recipe),
+            generate_alg,
+            generate_subject,
+            generate_days,
+            generate_out,
+            ..
+        } => sign::generate_run(
+            &recipe,
+            &generate_alg,
+            generate_subject,
+            generate_days,
+            generate_out,
+        ),
+        Command::Sign {
+            materials: true,
+            p12,
+            cert,
+            key_alias,
+            p12_password,
+            key_password,
+            ..
+        } => sign::materials_run(p12, cert, &key_alias, &p12_password, &key_password),
+        Command::Sign {
+            verify_profile: Some(path),
+            ..
+        } => sign::verify_profile_run(&path),
+        // SIG-04 read half: `sign --verify` is a mode of the `sign` leaf too, so it answers
+        // with the contract Error/Envelope and writes nothing.
+        Command::Sign {
+            verify: Some(path), ..
+        } => sign::verify_run(&path),
         // SIG-05 write half: `sign --elf` is a mode of the `sign` leaf, so it answers with
         // the contract Error/Envelope instead of the legacy family exit path.
         Command::Sign {
             elf: Some(elf),
             out,
-            json,
             p12,
             profile,
             cert,
@@ -82,7 +143,6 @@ pub(crate) fn dispatch(command: Command) -> Result<(), Error> {
         } => sign::sign_elf(
             elf,
             out,
-            json,
             p12,
             profile,
             cert,
@@ -105,15 +165,25 @@ fn legacy(command: Command) {
         Command::Test { .. } => {}
         Command::Analyze { .. } => {}
         Command::Deps { action } => match action {
-            DepsCommand::List => deps::list(),
+            DepsCommand::List { project: true } => deps::list_project(),
+            DepsCommand::List { project: false } => deps::list(),
+            DepsCommand::Info { target, remote } => deps::info(&target, remote),
+            DepsCommand::Root { cache } => deps::root(cache),
+            DepsCommand::Script { name, args } => deps::script(name.as_deref(), &args),
+            DepsCommand::Version { argument } => deps::version(argument.as_deref()),
             DepsCommand::Verify => deps::verify(),
+            DepsCommand::Update { names, yes, remote } => deps::update(&names, yes, remote),
             DepsCommand::Prune { yes } => deps::prune(yes),
         },
 
         Command::Init { name } => project::init(name),
         Command::Migrate { from, out, dry_run } => project::migrate(from, out, dry_run),
         Command::Dep { action } => project::dep(action),
-        Command::Build { product } => build::build(product),
+        Command::Build {
+            product,
+            watch,
+            analyze,
+        } => build::build(product, watch, analyze),
         Command::Sign {
             hap,
             local,
@@ -144,7 +214,7 @@ fn legacy(command: Command) {
             key_password,
             bundle,
         ),
-        Command::Pack { product } => pack::pack(product),
+        Command::Pack { product, tool } => pack::pack(product, *tool),
         Command::PackHap {
             module_build,
             out,
@@ -211,14 +281,12 @@ fn legacy(command: Command) {
             device,
             device_flag,
         } => deploy::run(device, device_flag),
-        Command::Screenshot {
-            out,
-            device,
-            device_pos,
-        } => device::screenshot(out, device.or(device_pos)),
         Command::Start { target, device } => device::start(target, device),
-        Command::Ui { action } => device::ui(action),
-        Command::Uninstall { bundle, device } => deploy::uninstall(bundle, device),
+        Command::Uninstall {
+            bundle,
+            yes,
+            device,
+        } => deploy::uninstall(bundle, yes, device),
         Command::Doctor { product } => project::doctor(product),
         Command::ExportReport { ts_root } => project::export_report(ts_root),
         Command::IndexDump { file } => project::index_dump(file),
@@ -227,9 +295,19 @@ fn legacy(command: Command) {
             package,
             size_limit,
             fmt,
+            tidy,
+            syscap,
+            filecheck,
             path,
-            json,
-        } => project::check(package, size_limit, fmt, path, json),
+        } => project::check(project::CheckArgs {
+            package,
+            size_limit,
+            fmt,
+            tidy,
+            syscap,
+            filecheck,
+            path,
+        }),
         Command::Clean => project::clean(),
         Command::Sdk { action } => sdk::sdk(action),
         Command::Agc { action } => agc::agc(action),

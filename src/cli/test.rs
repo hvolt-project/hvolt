@@ -26,7 +26,6 @@ pub(crate) struct TestArgs {
     pub(crate) allow_input: bool,
     pub(crate) max_ops: Option<u32>,
     pub(crate) max_duration: Option<u64>,
-    pub(crate) json: bool,
     pub(crate) out: Option<PathBuf>,
     pub(crate) device: Option<String>,
 }
@@ -36,25 +35,21 @@ const CONNECT_IDLE: Duration = Duration::from_secs(30);
 
 pub(crate) fn run(args: TestArgs) -> Result<(), Error> {
     if args.all && !args.suites.is_empty() {
-        return Err(fail(
-            args.json,
-            kit::usage("use either explicit suite names or --all, not both".to_string()),
-        ));
+        return Err(fail(kit::usage(
+            "use either explicit suite names or --all, not both".to_string(),
+        )));
     }
     let toml = Path::new("hvolt.toml");
     if !toml.is_file() {
-        return Err(fail(
-            args.json,
-            kit::usage(format!(
-                "{}: no project here (run hvolt test from the project root)",
-                toml.display()
-            )),
-        ));
+        return Err(fail(kit::usage(format!(
+            "{}: no project here (run hvolt test from the project root)",
+            toml.display()
+        ))));
     }
     let app = AppConfig::from_file(toml)
         .map_err(|error| kit::usage(format!("{}: {error}", toml.display())))
-        .map_err(|error| fail(args.json, error))?;
-    let declaration = config::load(toml).map_err(|error| fail(args.json, error))?;
+        .map_err(fail)?;
+    let declaration = config::load(toml).map_err(fail)?;
 
     // Planning runs first: this is where an injection step is refused, before any connection.
     let prepared = run::prepare(
@@ -63,7 +58,7 @@ pub(crate) fn run(args: TestArgs) -> Result<(), Error> {
         &app.app.bundle,
         args.allow_input,
     )
-    .map_err(|error| fail(args.json, error))?;
+    .map_err(fail)?;
 
     // A suite may name its device; a run has one connection, so disagreement must be explicit.
     let device = match args.device {
@@ -89,7 +84,7 @@ pub(crate) fn run(args: TestArgs) -> Result<(), Error> {
     };
     let addr = devtools::target_addr_for(device.as_deref())
         .map_err(|error| Error::new(kit::code("DEVICE.NOT_CONFIGURED"), error))
-        .map_err(|error| fail(args.json, error))?;
+        .map_err(fail)?;
     let identity = devtools::host_identity()
         .map_err(|error| {
             Error::new(
@@ -97,13 +92,13 @@ pub(crate) fn run(args: TestArgs) -> Result<(), Error> {
                 format!("device key: {error}"),
             )
         })
-        .map_err(|error| fail(args.json, error))?;
+        .map_err(fail)?;
     let mut conn = hdc_proto::open_session(&addr, "Ver: 3.2.0", &identity, CONNECT_IDLE)
         .map_err(|error| Error::new(kit::code("DEVICE.TRANSPORT"), format!("{addr}: {error}")))
-        .map_err(|error| fail(args.json, error))?;
+        .map_err(fail)?;
     let mut source = ConnSource { conn: &mut conn };
     let options = Options {
-        json: args.json,
+        json: crate::support::cli::json_requested(),
         out: args.out,
         device: Some(addr),
         allow_input: args.allow_input,
@@ -117,13 +112,11 @@ pub(crate) fn run(args: TestArgs) -> Result<(), Error> {
 
 /// Under `--json` a failure is still one JSON object on stdout: the same contract the device
 /// commands follow. The terminal `✗` line and the exit status stay main_entry's job.
-fn fail(json: bool, error: Error) -> Error {
+fn fail(error: Error) -> Error {
+    let json = crate::support::cli::json_requested();
     if json {
         let envelope = Envelope::new("test").fail(error.clone());
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&envelope).expect("envelope serialises")
-        );
+        crate::support::cli::emit(&envelope);
     }
     error
 }

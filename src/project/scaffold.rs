@@ -226,16 +226,14 @@ pub fn init(name: &str) {
     let root = Path::new(name);
 
     if root.exists() {
-        eprintln!("Error: directory '{}' already exists", name);
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("IO", format!("directory {name:?} already exists"));
     }
 
     // FS errors are reported, not surfaced as panics
     if let Err(e) = create_scaffold_files(root, &plan) {
-        eprintln!("✗ {}", e);
         // remove what was already written — no half-scaffold left behind
         let _ = fs::remove_dir_all(root);
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("IO", e);
     }
 
     // Print summary

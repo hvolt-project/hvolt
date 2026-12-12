@@ -330,6 +330,11 @@ impl Diagnostic {
         self.stage
     }
 
+    /// The repair advice, when the producer gave one.
+    pub fn repair_hint(&self) -> Option<&Hint> {
+        self.hint.as_ref()
+    }
+
     pub fn message(&self) -> &str {
         &self.message
     }

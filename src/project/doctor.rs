@@ -11,6 +11,46 @@ use crate::support::config::AppConfig;
 pub struct Report {
     issues: std::cell::Cell<usize>,
     warnings: std::cell::Cell<usize>,
+    findings: std::cell::RefCell<Vec<Finding>>,
+}
+
+/// One check that did not pass: the `--json` face of a ✗/⚠ line. The text face prints them as
+/// they happen; the payload keeps them so a consumer reads the same findings the operator saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub severity: &'static str,
+    pub section: String,
+    pub name: String,
+    pub detail: String,
+    /// Empty when the check has no fix command (the payload then omits the key).
+    pub fix: String,
+}
+
+/// The `doctor.data` payload: the error/warning counts, the overall verdict, and the findings
+/// that failed. `ok` is the command's own verdict (`errors == 0`, the status `finish` answers):
+/// a warning degrades the report but does not fail it.
+pub fn payload(errors: usize, warnings: usize, findings: &[Finding]) -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = findings
+        .iter()
+        .map(|finding| {
+            let mut row = serde_json::json!({
+                "severity": finding.severity,
+                "section": finding.section,
+                "name": finding.name,
+                "detail": finding.detail,
+            });
+            if !finding.fix.is_empty() {
+                row["fix"] = serde_json::json!(finding.fix);
+            }
+            row
+        })
+        .collect();
+    serde_json::json!({
+        "errors": errors,
+        "warnings": warnings,
+        "ok": errors == 0,
+        "findings": rows,
+    })
 }
 
 impl Report {
@@ -29,10 +69,28 @@ impl Report {
             } else {
                 self.issues.set(self.issues.get() + 1);
             }
+            self.findings.borrow_mut().push(Finding {
+                severity: if warn { "warning" } else { "error" },
+                section: section.to_string(),
+                name: name.to_string(),
+                detail: detail.to_string(),
+                fix: fix.to_string(),
+            });
             if !fix.is_empty() {
                 println!("      → {}", fix);
             }
         }
+    }
+
+    /// The finding counts `(errors, warnings)`. The CLI renders them as the `--json` payload:
+    /// the per-check lines are a human rendering, the counts are what a consumer reads.
+    pub fn counts(&self) -> (usize, usize) {
+        (self.issues.get(), self.warnings.get())
+    }
+
+    /// The findings in the order they were printed; a passing check is not a finding.
+    pub fn findings(&self) -> Vec<Finding> {
+        self.findings.borrow().clone()
     }
 
     pub fn finish(&self) -> i32 {
@@ -49,6 +107,32 @@ impl Report {
     }
 }
 
+/// A synthetic `doctor.data` for the registry's shape gate: a real run inspects the machine,
+/// so the gate validates this sample built from real [`Finding`] values instead.
+#[cfg(test)]
+pub fn sample_data() -> serde_json::Value {
+    payload(
+        1,
+        1,
+        &[
+            Finding {
+                severity: "error",
+                section: "sdk".to_string(),
+                name: "sdk-store".to_string(),
+                detail: "no SDK found".to_string(),
+                fix: "hvolt sdk set <PATH>".to_string(),
+            },
+            Finding {
+                severity: "warning",
+                section: "device".to_string(),
+                name: "device".to_string(),
+                detail: "no device over USB or TCP".to_string(),
+                fix: "hvolt device discover".to_string(),
+            },
+        ],
+    )
+}
+
 /// Run all checks. project_dir is the CWD; project-level checks only run
 /// when hvolt.toml exists there.
 ///
@@ -58,6 +142,7 @@ pub fn run(project_dir: &Path, product: Option<&str>) -> Report {
     let rep = Report {
         issues: std::cell::Cell::new(0),
         warnings: std::cell::Cell::new(0),
+        findings: std::cell::RefCell::new(Vec::new()),
     };
 
     println!("hvolt doctor");
@@ -739,6 +824,7 @@ mod product_check_tests {
         Report {
             issues: std::cell::Cell::new(0),
             warnings: std::cell::Cell::new(0),
+            findings: std::cell::RefCell::new(Vec::new()),
         }
     }
 

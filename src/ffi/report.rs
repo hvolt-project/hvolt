@@ -87,6 +87,22 @@ pub fn artifact(path: &str, bytes: u64) {
     with(|report| report.artifacts.push(Artifact::new(path, bytes)))
 }
 
+/// A copy of what the run recorded, without draining it.
+///
+/// The JSON envelope folds this copy; `take` stays the embedder's call so a command that
+/// answers `--json` inside a host process cannot empty the host's report.
+pub(crate) fn peek() -> Report {
+    let guard = REPORT.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(report) => Report {
+            stages: report.stages.clone(),
+            diagnostics: report.diagnostics.clone(),
+            artifacts: report.artifacts.clone(),
+        },
+        None => Report::default(),
+    }
+}
+
 /// Drain the record. `reset` at the entry point of a run is what keeps two runs apart.
 pub(crate) fn take() -> Report {
     let mut guard = REPORT.lock().unwrap_or_else(|e| e.into_inner());
