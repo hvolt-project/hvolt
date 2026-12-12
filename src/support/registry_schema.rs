@@ -79,6 +79,19 @@ pub fn all() -> Vec<(&'static str, Value)> {
 /// The schema face of one command: its rendered data schema (or `null`) and the rendered
 /// schema of every event it may emit. Unknown paths resolve to nothing.
 pub fn for_command(path: &str) -> Option<Value> {
+    // A flag mode is not a command, so it has no events and no `path` in the clap tree; what it
+    // does have is the payload shape its flag produces and the command it belongs to.
+    if let Some(mode) = registry::mode(path) {
+        let data = mode.data.and_then(shapes::shape).map(render);
+        return Some(json!({
+            "path": mode.path,
+            "command": mode.mode,
+            "about": registry::about_for(mode.path),
+            "support": mode.support.as_str(),
+            "data": data,
+            "events": [],
+        }));
+    }
     let row = registry::spec(path)?;
     let data = row.data.and_then(shapes::shape).map(render);
     let events: Vec<Value> = row
@@ -89,7 +102,7 @@ pub fn for_command(path: &str) -> Option<Value> {
         .collect();
     Some(json!({
         "path": row.path,
-        "about": row.about,
+        "about": registry::about_for(row.path),
         "support": row.support.as_str(),
         "data": data,
         "events": events,

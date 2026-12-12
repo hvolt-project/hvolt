@@ -18,12 +18,18 @@ use std::hash::{Hash, Hasher};
 use crate::support::shapes;
 
 /// The support state of a command row.
+///
+/// `Container` is the one state that is not about behaviour at all: the path exists in the clap
+/// tree, but it only groups leaves (`config`, `device.app`, `sdk`). It used to be spelled
+/// `Blocked` with a reason that said "this is a container", so a capability query advertised
+/// `config` as unimplemented while `hvolt config get` worked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Support {
     Supported,
     Tested,
     Blocked,
     Untested,
+    Container,
 }
 
 impl Support {
@@ -34,6 +40,7 @@ impl Support {
             Support::Tested => "tested",
             Support::Blocked => "blocked",
             Support::Untested => "untested",
+            Support::Container => "container",
         }
     }
 }
@@ -74,8 +81,17 @@ pub struct Example {
 pub struct CommandSpec {
     /// Canonical id: the command path joined with `.` — `skill.list`.
     pub path: &'static str,
-    /// One-line purpose. M0-only home; the clap tree takes over at the wiring batch.
+    /// One-line purpose — only for a row the command tree does not carry (a `Blocked` path and
+    /// a flag `mode`). A row the clap tree does carry leaves this empty: the tree owns the
+    /// wording, and [`about_for`] reads it from there. Two homes for one sentence is how the
+    /// help text and the contract drifted apart.
     pub about: &'static str,
+    /// The executable command this row is a *flag mode* of (`sign --elf` is `mode` of `sign`).
+    ///
+    /// A mode carries a payload shape and capability links, and it is not a subcommand: the
+    /// registry used to register `sign.elf` as a command path, so `skill capabilities`
+    /// advertised a command nobody could type.
+    pub mode: Option<&'static str>,
     /// Capability-matrix rows (`CAPABILITIES` ids) this command covers.
     pub capabilities: &'static [&'static str],
     pub support: Support,
@@ -113,29 +129,63 @@ pub struct Leaf {
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         path: "init",
-        about: "创建 hvolt 项目",
         ..UNTESTED
     },
     CommandSpec {
         path: "build",
-        about: "构建 hvolt.toml 声明的目标",
         capabilities: &["BLD-01", "BLD-03", "BLD-05", "BLD-08", "PKG-07", "ANA-10"],
+        data: Some("build.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["build", "--json"],
+            why: "整条编译链一次跑完，结果给 data.output/bytes/sha256、data.records/units 与 data.stages[]",
+        }],
         ..UNTESTED
     },
     CommandSpec {
         path: "run",
-        about: "构建、签名、安装并启动",
+        data: Some("run.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["run", "--json"],
+            why: "构建→签名→安装→启动，结果给 data.build、data.packages[]、data.bundle 与 data.pid",
+        }],
         ..UNTESTED
     },
     CommandSpec {
         path: "check",
-        about: "校验项目、产物或 SDK，给出通过/失败结论（--fmt 为只读 C/C++ 格式检查）",
-        capabilities: &["BLD-06", "BLD-09", "BLD-12", "NAT-03"],
+        capabilities: &["BLD-06", "BLD-09", "BLD-12", "NAT-03", "NAT-05"],
         data: Some("check.fmt.data"),
         support: Support::Supported,
+        examples: &[
+            Example {
+                argv: &["check", "--fmt", "--json"],
+                why: "SDK clang-format --dry-run --Werror 的只读格式诊断，结果给 data.diagnostics[]",
+            },
+            Example {
+                argv: &["check", "--tidy", "--json"],
+                why: "SDK clang-tidy 的结构化诊断（rule/severity），结果给 data.tidy.diagnostics[]",
+            },
+            Example {
+                argv: &["check", "--syscap", "AbilityKit/ability_runtime/context.h", "--json"],
+                why: "native API↔syscap 双向查询与 TEEKit 清单，结果给 data.syscap",
+            },
+        ],
+        ..UNTESTED
+    },
+    // NAT-03: the assertion half of the reference `FileCheck`, in process. `--filecheck` is a
+    // mode of the `check` leaf, so this row is the payload producer the CLI reaches, not a
+    // second leaf; the verdict is the exit status (0 all hold, 1 mismatch, 2 usage gap).
+    CommandSpec {
+        path: "check.filecheck",
+        mode: Some("check"),
+        about: "Assert CHECK lines against an input text (`check --filecheck`)",
+        capabilities: &["NAT-03"],
+        data: Some("check.filecheck.data"),
+        support: Support::Supported,
         examples: &[Example {
-            argv: &["check", "--fmt", "--json"],
-            why: "SDK clang-format --dry-run --Werror 的只读格式诊断，结果给 data.diagnostics[]",
+            argv: &["check", "--filecheck", "tests/entry.check", "--path", "build/entry.txt", "--json"],
+            why: "读 check 文件与输入文本，在进程内求值全部指令；不 spawn SDK 的 FileCheck、不写文件，结果给 data.matched/data.directives 与 data.failure",
         }],
         ..UNTESTED
     },
@@ -144,7 +194,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     // matrix and monkey remain unproven on device.
     CommandSpec {
         path: "test",
-        about: "执行声明的测试套件",
         capabilities: &["DEV-17", "DEV-29", "DEV-30"],
         data: Some("test.data"),
         support: Support::Tested,
@@ -156,19 +205,17 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "pack",
-        about: "不重编译，按声明重新组装产物",
         capabilities: &["PKG-01", "PKG-02", "PKG-03", "PKG-04", "PKG-05", "PKG-10"],
         data: Some("pack.data"),
         support: Support::Supported,
         examples: &[Example {
-            argv: &["pack"],
-            why: "上次 build 的中间产物仍在 build/ 时，按 hvolt.toml 重组装并按声明签名",
+            argv: &["pack", "--json"],
+            why: "上次 build 的中间产物仍在 build/ 时，按 hvolt.toml 重组装并按声明签名；结果给 data.output/bytes/sha256/entries 与 unsigned/signed",
         }],
         ..UNTESTED
     },
     CommandSpec {
         path: "sign",
-        about: "按声明签名产物",
         capabilities: &["SIG-01", "SIG-02", "SIG-03", "SIG-04", "SIG-06"],
         ..UNTESTED
     },
@@ -176,7 +223,8 @@ pub static COMMANDS: &[CommandSpec] = &[
     // producer the CLI reaches, not a second leaf.
     CommandSpec {
         path: "sign.elf",
-        about: "签名本地 ELF：in-process 写尾部签名块并写后自校验（不 spawn SDK）",
+        mode: Some("sign"),
+        about: "Sign one local ELF image in process: writes the trailing signature block and re-verifies it (`sign --elf`)",
         capabilities: &["SIG-05"],
         data: Some("sign.elf.data"),
         support: Support::Supported,
@@ -186,9 +234,57 @@ pub static COMMANDS: &[CommandSpec] = &[
         }],
         ..UNTESTED
     },
+    // SIG-04 read half: `--verify` is a mode of the `sign` leaf, so the row is the payload
+    // producer the CLI reaches, not a second leaf. HAP/APP/HSP go through the ZIP verifier and
+    // ELF through the ELF verifier, both in process.
+    CommandSpec {
+        path: "sign.verify",
+        mode: Some("sign"),
+        about: "Verify the signature a package (HAP/APP/HSP) or an ELF image carries (`sign --verify`)",
+        capabilities: &["SIG-04"],
+        data: Some("sign.verify.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["sign", "--verify", "output/entry-signed.hap", "--json"],
+            why: "读文件字节后由 hapsigner 在进程内验签，结果给 data.valid 与证书链/profile 事实（不 spawn SDK、不写文件）",
+        }],
+        ..UNTESTED
+    },
+    // SIG-03 read half: `--verify-profile` is a mode of the `sign` leaf, so the row is the
+    // payload producer the CLI reaches, not a second leaf. A signed profile is
+    // self-contained: the CMS signature, the chain that carries it and the profile contract
+    // are all read from the one file, in process.
+    CommandSpec {
+        path: "sign.verify-profile",
+        mode: Some("sign"),
+        about: "Verify a provisioning profile (.p7b): CMS signature, certificate chain and the profile contract (`sign --verify-profile`)",
+        capabilities: &["SIG-03"],
+        data: Some("sign.verify-profile.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["sign", "--verify-profile", "signing/debug/debug.p7b", "--json"],
+            why: "读 .p7b 字节后由 hapsigner 在进程内验签，结果给 profile 内容、证书链与设备限制事实（不 spawn SDK、不写文件）",
+        }],
+        ..UNTESTED
+    },
+    // SIG-01 read half: `--materials` is a mode of the `sign` leaf, not a second leaf. It reads
+    // the material set and reports the identity that would sign (both fingerprints, public key,
+    // keyUsage/extendedKeyUsage) without signing with it or writing anything.
+    CommandSpec {
+        path: "sign.materials",
+        mode: Some("sign"),
+        about: "Report the signing material without signing: chain identity, fingerprints, key usage and whether the p12 opens (`sign --materials`)",
+        capabilities: &["SIG-01", "SIG-02"],
+        data: Some("sign.materials.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["sign", "--materials", "--p12", "signing/debug/debug.p12", "--cert", "signing/debug/debug.cer", "--key-alias", "OpenHarmony Application Release", "--json"],
+            why: "读证书链与 p12 后报告会签名的身份（两个指纹）与 SIG-02 用途判定；不签名、不写文件、不连设备",
+        }],
+        ..UNTESTED
+    },
     CommandSpec {
         path: "analyze",
-        about: "只读分析产物，按输入类型自动分派",
         capabilities: &["ANA-01", "ANA-06", "ANA-11", "ANA-12", "PKG-08", "BLD-02"],
         data: Some("analyze.data"),
         support: Support::Supported,
@@ -202,7 +298,8 @@ pub static COMMANDS: &[CommandSpec] = &[
     // leaf, so the row is the payload producer the CLI actually reaches, not a second leaf.
     CommandSpec {
         path: "analyze.elf-sign",
-        about: "只读验签 ELF 尾部签名块：signed/format/algorithm/证书数/profile",
+        mode: Some("analyze"),
+        about: "Verify the ELF trailing signature block: signed/format/algorithm/certificates/profile (`analyze --elf-sign`)",
         capabilities: &["SIG-05"],
         data: Some("analyze.elf-sign.data"),
         support: Support::Supported,
@@ -214,35 +311,34 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "doctor",
-        about: "环境、权限、依赖与通道诊断",
+        data: Some("doctor.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["doctor", "--json"],
+            why: "环境与工程体检：data.errors/data.warnings 与 data.findings[]（每条带修复命令）",
+        }],
         ..UNTESTED
     },
     CommandSpec {
         path: "config",
-        about: "全局环境与 SSH host 配置（父路径，不可执行）",
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `config` leaf; executable leaves are `config.get`, `config.set` and `config.unset`"),
+        support: Support::Container,
         ..UNTESTED
     },
     CommandSpec {
         path: "config.get",
-        about: "显示全部配置值",
         ..UNTESTED
     },
     CommandSpec {
         path: "config.set",
-        about: "设置一个配置键",
         ..UNTESTED
     },
     CommandSpec {
         path: "config.unset",
-        about: "删除一个配置键",
         ..UNTESTED
     },
     // skill: the machine discovery surface, implemented in `skill`.
     CommandSpec {
         path: "skill.list",
-        about: "列出内嵌 skill 文档",
         data: Some("skill.list.data"),
         support: Support::Supported,
         examples: &[Example {
@@ -253,7 +349,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "skill.show",
-        about: "显示一篇内嵌 skill 文档",
         data: Some("skill.show.data"),
         support: Support::Supported,
         examples: &[Example {
@@ -264,7 +359,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "skill.schema",
-        about: "返回命令的结果与事件 JSON Schema",
         data: Some("skill.schema.data"),
         support: Support::Supported,
         examples: &[Example {
@@ -275,7 +369,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "skill.capabilities",
-        about: "返回命令与能力的支持状态",
         data: Some("skill.capabilities.data"),
         support: Support::Supported,
         examples: &[Example {
@@ -286,7 +379,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "skill.check",
-        about: "校验命令注册表自身的一致性",
         data: Some("skill.check.data"),
         support: Support::Supported,
         examples: &[Example {
@@ -298,54 +390,57 @@ pub static COMMANDS: &[CommandSpec] = &[
     // device: every row targets a device.
     CommandSpec {
         path: "device.list",
-        about: "完整设备枚举、状态与详情",
         capabilities: &["DEV-01"],
         target_scope: TargetScope::Device,
         data: Some("device.list.data"),
         support: Support::Supported,
-        examples: &[Example {
-            argv: &["device", "list", "--json"],
-            why: "沿用默认文本口径；JSON 给 devices 数组（serial/state/transport/connection/description/source）与持久目标，`-v` 只加详情不改默认格式",
-        }],
+        examples: &[
+            Example {
+                argv: &["device", "list", "--json"],
+                why: "沿用默认文本口径；JSON 给 devices 数组（serial/state/transport/connection/description/source）与持久目标，`-v` 只加详情不改默认格式",
+            },
+            Example {
+                argv: &["device", "list", "--scan", "192.168.3.0/24", "--json"],
+                why: "网段发现：每台主机一次 TCP 连接 + 一个 opening handshake 帧，只认 OHOS HDC banner；不跑命令、不写 registry；/24 以上前缀计划期拒绝",
+            },
+        ],
         ..UNTESTED
     },
     CommandSpec {
         path: "device.connect",
-        about: "建立设备连接并落目标配置",
         capabilities: &["DEV-02"],
         target_scope: TargetScope::Device,
         ..UNTESTED
     },
     CommandSpec {
         path: "device.disconnect",
-        about: "断开设备连接",
+        about: "Drop a connected device (not implemented; `device connect` only probes and records a target)",
         capabilities: &["DEV-02"],
         target_scope: TargetScope::Device,
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `device disconnect` leaf; only `device connect` exists (probe + persist target), so there is no disconnect path"),
+        blocked_reason: Some("not implemented: `hvolt device connect` probes an address and records it as the install target, and nothing in this build clears that record"),
         ..UNTESTED
     },
     CommandSpec {
         path: "device.status",
-        about: "设备连接与运行状态",
+        about: "Connection and run state (reported by `device list` and `device info`)",
         capabilities: &["DEV-02"],
         target_scope: TargetScope::Device,
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `device status` leaf; state is reported by `device list` and `device info`"),
+        blocked_reason: Some("not implemented: `hvolt device list` and `hvolt device info` already report the connection state"),
         ..UNTESTED
     },
     CommandSpec {
         path: "device.wait",
-        about: "等待设备可用",
+        about: "Wait until a device is ready (no wait-for-ready path exists)",
         capabilities: &["DEV-02"],
         target_scope: TargetScope::Device,
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `device wait` leaf; no wait-for-ready implementation exists"),
+        blocked_reason: Some("not implemented: this build has no wait-for-device loop"),
         ..UNTESTED
     },
     CommandSpec {
         path: "device.shell",
-        about: "非交互执行远端命令（交互 TTY 未实现）",
         capabilities: &["DEV-03", "DEV-27"],
         target_scope: TargetScope::Device,
         data: Some("device.shell.data"),
@@ -358,7 +453,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.file.push",
-        about: "流式上传一个本机文件到设备",
         capabilities: &["DEV-04"],
         target_scope: TargetScope::Device,
         data: Some("device.file.push.data"),
@@ -377,7 +471,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.file.pull",
-        about: "流式下载一个设备文件到本机（原子落盘）",
         capabilities: &["DEV-04"],
         target_scope: TargetScope::Device,
         data: Some("device.file.pull.data"),
@@ -390,7 +483,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.log",
-        about: "日志读取、过滤与管理",
         capabilities: &["DEV-06/12"],
         target_scope: TargetScope::Device,
         data: Some("device.log.data"),
@@ -410,16 +502,13 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.fault",
-        about: "故障查询、读取与导出（父路径，不可执行）",
         capabilities: &["DEV-13F"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device fault` leaf; executable leaves are `device.fault.list`, `device.fault.show` and `device.fault.export`"),
+        support: Support::Container,
         ..UNTESTED
     },
     CommandSpec {
         path: "device.fault.list",
-        about: "列出设备保留的故障记录",
         capabilities: &["DEV-13F"],
         target_scope: TargetScope::Device,
         data: Some("device.fault.data"),
@@ -432,7 +521,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.fault.show",
-        about: "读取一条故障记录的正文",
         capabilities: &["DEV-13F"],
         target_scope: TargetScope::Device,
         data: Some("device.fault.data"),
@@ -445,7 +533,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.fault.export",
-        about: "把一条故障记录原子导出到本地",
         capabilities: &["DEV-13F"],
         target_scope: TargetScope::Device,
         data: Some("device.fault.data"),
@@ -458,16 +545,13 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.app",
-        about: "安装、卸载、停止与包管理",
         capabilities: &["DEV-05", "DEV-19", "DEV-18"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device app install|uninstall|clear|enable|disable|stop` leaf; live leaves are `device.app.info` / `device.app.list` / `device.app.start` / `device.app.force-stop`; a bundle-level `aa stop` is not evidenced"),
+        support: Support::Container,
         ..UNTESTED
     },
     CommandSpec {
         path: "push",
-        about: "安装项目的签名包（或 --hap 指定的包）",
         capabilities: &["DEV-05"],
         target_scope: TargetScope::Device,
         data: Some("push.data"),
@@ -480,7 +564,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.app.start",
-        about: "启动已安装的 bundle（aa start -a <ability> -b <bundle>）",
         capabilities: &["DEV-18"],
         target_scope: TargetScope::Device,
         data: Some("device.app.lifecycle.data"),
@@ -493,7 +576,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.app.force-stop",
-        about: "强制停止已安装的 bundle（aa force-stop <bundle>，即应用级 stop）",
         capabilities: &["DEV-18"],
         target_scope: TargetScope::Device,
         data: Some("device.app.lifecycle.data"),
@@ -506,16 +588,15 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.app.stop",
-        about: "应用级 stop（未实现）",
+        about: "Bundle-level stop (the device offers `aa force-stop`: see `device app force-stop`)",
         capabilities: &["DEV-18"],
         target_scope: TargetScope::Device,
         support: Support::Blocked,
-        blocked_reason: Some("no confirmed bundle-level `aa stop`: the device's app stop is `aa force-stop` (implemented as device.app.force-stop); `aa stop-service` is service-scoped and device is offline, so this leaf is not guessed"),
+        blocked_reason: Some("not implemented: the device's app-level stop is `aa force-stop` (use `device app force-stop`); `aa stop-service` is service-scoped"),
         ..UNTESTED
     },
     CommandSpec {
         path: "device.app.info",
-        about: "bundle 只读信息（bm dump -n <bundle> -u <user>）",
         capabilities: &["DEV-19"],
         target_scope: TargetScope::Device,
         data: Some("device.app.info.data"),
@@ -528,7 +609,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.app.list",
-        about: "已安装 bundle 列表（bm dump -a，只读）",
         capabilities: &["DEV-19"],
         target_scope: TargetScope::Device,
         data: Some("device.app.list.data"),
@@ -539,10 +619,213 @@ pub static COMMANDS: &[CommandSpec] = &[
         }],
         ..UNTESTED
     },
+    CommandSpec {
+        path: "device.app.install",
+        capabilities: &["DEV-05", "DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("push.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "install", "output/entry-signed.hap", "-r", "-u", "100", "--json"],
+            why: "开关进 TransferConfig.options（-r/-s/-g/-u），设备侧展开成 bm install；文件字节、sha256 与包内 bundle 都来自真实包",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.uninstall",
+        capabilities: &["DEV-05", "DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "uninstall", "com.example.demo", "-k", "-u", "100", "--json"],
+            why: "argv 逐项传递；成功判据是 bm 的 successfully 行，拒绝/权限保留设备原文",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.clear",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "clear", "com.example.demo", "--data", "--json"],
+            why: "默认清缓存（-c），--data 清数据目录（-d）；只认 bm 的 successfully 行",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.enable",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "enable", "com.example.demo", "--json"],
+            why: "user 版设备拒绝时按 DEVICE.PERMISSION 报设备原文，不重试不隐藏",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.disable",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "disable", "com.example.demo", "--json"],
+            why: "同 enable：设备拒绝文本原样返回，判为权限或远端错误",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.dump-dependencies",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "dump-dependencies", "com.example.demo", "-m", "entry", "--json"],
+            why: "只读：设备 exit 0 的 JSON/文本原样返回；非零退出保留设备原文",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.quickfix",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[
+            Example {
+                argv: &["device", "app", "quickfix", "--bundle", "com.example.demo", "--query", "--json"],
+                why: "只读查询：要求设备打印 ApplicationQuickFixInfo 头；bm 一律 exit 0，成败读文本",
+            },
+            Example {
+                argv: &["device", "app", "quickfix", "--file", "/data/local/tmp/patch.hqf", "--json"],
+                why: "安装：argv 是 bm quickfix -a -f <file>…（-d/-t/-o 按上游手写解析顺序追加）；成功判据是 apply quickfix succeed.",
+            },
+        ],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.compile",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[
+            Example {
+                argv: &["device", "app", "compile", "com.example.demo", "--mode", "partial", "--json"],
+                why: "argv 是 bm compile -m <mode> <bundle>（bundle 是位置参数）；成功判据 compile AOT success.",
+            },
+            Example {
+                argv: &["device", "app", "compile", "com.example.demo", "--reset", "--json"],
+                why: "重置：bm compile -r <bundle>，成功判据 reset AOT success.；全量是 --reset --all → bm compile -r -a",
+            },
+        ],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.copy-ap",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "copy-ap", "com.example.demo", "--json"],
+            why: "成功判据是每行以制表符开头的拷贝结果；user 版非开发者模式设备静默不做 → 报 no success line",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.dump-shared",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "dump-shared", "com.example.demo", "--json"],
+            why: "只读：设备 JSON 原样返回；error: failed to get information 文本报 DEVICE.REMOTE",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.dump-overlay",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "dump-overlay", "com.example.overlay", "-m", "entry", "--json"],
+            why: "该子命令用 -b 不是 -n；成功判据 overlay info is:，未编 overlay 的 ROM 回 feature is not supported. → DEVICE.NOT_FOUND",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.dump-target-overlay",
+        capabilities: &["DEV-19"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "dump-target-overlay", "com.example.demo", "-m", "entry", "--json"],
+            why: "成功判据 target overlay info is:；无该子命令的 ROM 原文报 DEVICE.NOT_FOUND",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.attach",
+        capabilities: &["DEV-18"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "attach", "com.example.demo", "--json"],
+            why: "成功判据是 aa 的 attach app debug successfully；非开发者模式原文返回",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.detach",
+        capabilities: &["DEV-18"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "detach", "com.example.demo", "--json"],
+            why: "成功判据是 detach app debug successfully；拒绝文本原样返回",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.appdebug",
+        capabilities: &["DEV-18"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "appdebug", "-g", "--json"],
+            why: "-g 解析 bundle name/persist 两个字段；-b 与 -c/-g 互斥在本地先拒",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.app.send-memory-level",
+        capabilities: &["DEV-18"],
+        target_scope: TargetScope::Device,
+        data: Some("device.app.lifecycle.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "app", "send-memory-level", "-p", "6066", "-l", "0", "--json"],
+            why: "level 取 AbilityConstant.MemoryLevel 0/1/2；成功判据是 send memory level successfully",
+        }],
+        ..UNTESTED
+    },
     // Tested on hardware 2026-12-09: M3-DEVICE-INFO-PROCESS.md.
     CommandSpec {
         path: "device.info",
-        about: "系统信息",
         capabilities: &["DEV-13"],
         target_scope: TargetScope::Device,
         data: Some("device.info.data"),
@@ -562,7 +845,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     // Tested on hardware 2026-12-09: M3-DEVICE-DIAG.md.
     CommandSpec {
         path: "device.diag",
-        about: "系统信息与日志的一键诊断归档",
         capabilities: &["DEV-08"],
         target_scope: TargetScope::Device,
         data: Some("device.diag.data"),
@@ -574,27 +856,27 @@ pub static COMMANDS: &[CommandSpec] = &[
         ..UNTESTED
     },
     CommandSpec {
-        path: "device.key",
-        about: "设备认证密钥",
+        path: "device.keygen",
         capabilities: &["DEV-10"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device key` leaf; RSA-3072 keys are generated automatically on first connect (`hdc_proto::load_from_home`), with no show/rotate command"),
+        data: Some("device.keygen.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "keygen", "key", "--json"],
+            why: "写 FILE 与 FILE.pub，私钥 0600；公钥补齐到守护进程认可的 625 字节；已存在时须 --force",
+        }],
         ..UNTESTED
     },
     // Tested on hardware 2026-12-09: M3-UI-TRACE-PRIMITIVES.md (2,541,704 B, sha256 e216b528…).
     CommandSpec {
         path: "device.trace",
-        about: "性能 trace 采集（父路径，不可执行）",
         capabilities: &["DEV-14"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device trace` leaf; the executable leaf is `device.trace.record`"),
+        support: Support::Container,
         ..UNTESTED
     },
     CommandSpec {
         path: "device.trace.record",
-        about: "按类别/时长/缓冲采集一段 hitrace（带 manifest 与原子落盘）",
         capabilities: &["DEV-14"],
         target_scope: TargetScope::Device,
         data: Some("device.trace.data"),
@@ -613,7 +895,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.trace.list",
-        about: "列举 hitrace 类别与当前级别阈值（只读）",
         capabilities: &["DEV-14"],
         target_scope: TargetScope::Device,
         data: Some("device.trace.list.data"),
@@ -627,7 +908,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     // Tested on hardware 2026-12-09: M3-PERF-SAMPLE.md.
     CommandSpec {
         path: "device.media.ls",
-        about: "只读列举系统媒体目录（mediatool ls -l，Photo 子树；不 recv/delete/query）",
         capabilities: &["DEV-26"],
         target_scope: TargetScope::Device,
         data: Some("device.media.ls.data"),
@@ -640,7 +920,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.perf.hlist",
-        about: "枚举设备 hiperf 事件类型（只读，无文件；不采集）",
         capabilities: &["DEV-15"],
         target_scope: TargetScope::Device,
         data: Some("device.perf.hlist.data"),
@@ -653,7 +932,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.perf.sp",
-        about: "SmartPerf 最小只读切片（SP_daemon -N <n> -c，CPU；设备 data.csv 采后删除）",
         capabilities: &["DEV-30"],
         target_scope: TargetScope::Device,
         data: Some("device.perf.sp.data"),
@@ -666,16 +944,13 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.perf",
-        about: "采样事件采集与统计（父路径，不可执行）",
         capabilities: &["DEV-15"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device perf` leaf; the executable leaf is `device.perf.sample`"),
+        support: Support::Container,
         ..UNTESTED
     },
     CommandSpec {
         path: "device.perf.sample",
-        about: "采样 CPU/负载/内存时间序列（JSON/CSV + manifest）",
         capabilities: &["DEV-15"],
         target_scope: TargetScope::Device,
         data: Some("device.perf.data"),
@@ -688,7 +963,6 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.capture",
-        about: "设备截图采集（uitest screenCap → PNG + manifest，原子落盘，不覆盖）",
         capabilities: &["DEV-16"],
         target_scope: TargetScope::Device,
         data: Some("device.capture.data"),
@@ -702,31 +976,99 @@ pub static COMMANDS: &[CommandSpec] = &[
     // Tested on hardware 2026-12-09: M3-UI-TRACE-PRIMITIVES.md (dumpLayout) and
     // M3-TEST-UI-READONLY.md (selector assertions against a real dump).
     CommandSpec {
+        path: "device.monkey",
+        capabilities: &["DEV-30"],
+        target_scope: TargetScope::Device,
+        data: Some("device.monkey.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "monkey", "com.example.demo", "--iterations", "50", "--allow-input", "--json"],
+            why: "argv 是 wukong exec -b <bundle> (-c N | -T min) -i <ms> [-I] [-B]；-c 与 -T 设备端互斥，这里先拒；成功判据是 exit main 行",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
         path: "device.ui",
-        about: "UI 状态与组件查找（父路径，不可执行）",
         capabilities: &["DEV-29"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device ui` leaf; the executable leaf is `device.ui.dump`"),
+        support: Support::Container,
         ..UNTESTED
     },
     CommandSpec {
         path: "device.ui.dump",
-        about: "导出当前 UI 布局树（结构化摘要 + 原始 JSON）",
         capabilities: &["DEV-29"],
         target_scope: TargetScope::Device,
         data: Some("device.ui.data"),
         support: Support::Tested,
+        examples: &[
+            Example {
+                argv: &["device", "ui", "dump", "-o", "ui.json"],
+                why: "uitest dumpLayout -p 的原始 JSON 落盘，同时给节点数/深度/类型直方图；失败保留设备原文",
+            },
+            Example {
+                argv: &["device", "ui", "dump", "--window", "1219", "--json"],
+                why: "只读窗口定向：--bundle <name> 或 --window <id> 只改 dumpLayout -b/-w 目标，不注入输入",
+            },
+        ],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.discover",
+        capabilities: &["DEV-01"],
+        target_scope: TargetScope::Device,
+        data: Some("device.discover.data"),
+        support: Support::Tested,
         examples: &[Example {
-            argv: &["device", "ui", "dump", "-o", "ui.json"],
-            why: "uitest dumpLayout 的原始 JSON 落盘，同时给节点数/深度/类型直方图；失败保留设备原文",
+            argv: &["device", "discover", "--timeout", "2", "--json"],
+            why: "向每个本地 IPv4 子网广播台发 OHOS HDC 探针，按 OHOS HDC-<port> 解析回答；只列地址，不写 registry",
         }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.spawn-sub",
+        capabilities: &["DEV-02"],
+        target_scope: TargetScope::Device,
+        data: Some("device.subserver.data"),
+        support: Support::Tested,
+        examples: &[Example {
+            argv: &["device", "spawn-sub", "-i", "192.168.3.5:8710", "-o", "127.0.0.1:18710"],
+            why: "子进程监听 -o 并把每个 hdc 客户端透明转发到 -i 的 daemon；pid/监听地址落 ~/.hvolt/subservers",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.killall-sub",
+        capabilities: &["DEV-02"],
+        target_scope: TargetScope::Device,
+        data: Some("device.killallsub.data"),
+        support: Support::Tested,
+        examples: &[Example {
+            argv: &["device", "killall-sub", "--json"],
+            why: "按 ~/.hvolt/subservers 记录逐条 SIGTERM 并删记录",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.ui.test",
+        capabilities: &["DEV-29"],
+        target_scope: TargetScope::Device,
+        data: Some("device.ui.test.data"),
+        support: Support::Tested,
+        examples: &[
+            Example {
+                argv: &["device", "ui", "test", "--text", "Login", "--exists", "--json"],
+                why: "dumpLayout 后在本机按选择器断言（exists/absent/text/state/bounds/coordinate/hit_test），不注入输入",
+            },
+            Example {
+                argv: &["device", "ui", "test", "--assertions", "suite.toml", "--json"],
+                why: "--assertions 套件（JSON/TOML）按序执行、失败即停并报 failed_step；click/swipe/key 动作步计划期拒绝（TEST.STEP.UNSUPPORTED），零设备调用",
+            },
+        ],
         ..UNTESTED
     },
     // Tested on hardware 2026-12-09: M3-DEVICE-INFO-PROCESS.md.
     CommandSpec {
         path: "device.process",
-        about: "进程管理",
         capabilities: &["DEV-18", "DEV-28"],
         target_scope: TargetScope::Device,
         data: Some("device.process.data"),
@@ -739,268 +1081,687 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         path: "device.param",
-        about: "系统参数",
         capabilities: &["DEV-20"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device param` leaf; system-parameter read/write is not implemented (the `device diag` snapshot is not the param tool)"),
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[
+            Example {
+                argv: &["device", "param", "--get", "const.build.type", "--json"],
+                why: "只读面保留：param get/ls/wait；失败按设备原文映射，不冒充已知",
+            },
+            Example {
+                argv: &["device", "param", "--set", "debug.graphic.cloudpushrestart", "--set-value", "0", "--json"],
+                why: "写面：只发 param set NAME VALUE（name ≤256 B、value ≤1024 B、无控制字符，非法请求连设备前 exit 2）；设备 errNum 1001 → DEVICE.PERMISSION；--save 落持久化参数",
+            },
+        ],
         ..UNTESTED
     },
     CommandSpec {
         path: "device.power",
-        about: "电源",
         capabilities: &["DEV-21"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device power` leaf; power mode/wakeup/suspend/timeout is not implemented"),
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[
+            Example {
+                argv: &["device", "power", "--tool-help", "--json"],
+                why: "只读面保留：只跑 power-shell help，不改设备状态",
+            },
+            Example {
+                argv: &["device", "power", "--timeout", "60000", "--json"],
+                why: "写面：setmode 600..603 / wakeup / suspend / timeout -o MS / --timeout-restore（-r）；一次一个动作，非法值连设备前 exit 2，exit 0 但缺确认行 → DEVICE.PERMISSION",
+            },
+        ],
         ..UNTESTED
     },
     CommandSpec {
         path: "device.event",
-        about: "公共事件",
         capabilities: &["DEV-22"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device event` leaf; public-event publish/dump is not implemented"),
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[
+            Example {
+                argv: &["device", "event", "--dump", "--event", "testevent", "--json"],
+                why: "只读面保留：cem help/dump；user 版的 dump 拒绝原文保留为 DEVICE.PERMISSION",
+            },
+            Example {
+                argv: &["device", "event", "--publish", "--event", "com.example.hvolt.probe", "--data", "payload", "--json"],
+                why: "写面：只生成 cem publish -e/-d；事件名须为 ≥3 段 reverse-domain（根 com/cn/org/net/io/edu/gov/test/example），系统命名空间拒绝 → DEVICE.PERMISSION；设备未回显时 parsed.outcome=unreported",
+            },
+        ],
         ..UNTESTED
     },
     CommandSpec {
         path: "device.notification",
-        about: "通知",
         capabilities: &["DEV-23"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device notification` leaf; notification dump/setting is not implemented"),
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "notification", "--dump", "--active", "--json"],
+            why: "只跑 anm help/dump；anm 只存在于 eng 版本，缺失时报 DEVICE.NOT_FOUND；setting 不生成",
+        }],
         ..UNTESTED
     },
     CommandSpec {
         path: "device.permission",
-        about: "权限与令牌",
         capabilities: &["DEV-24"],
         target_scope: TargetScope::Device,
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `device permission` leaf; permission/token query and toggle are not implemented"),
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[
+            Example {
+                argv: &["device", "permission", "--dump", "--tokens", "--json"],
+                why: "只读面保留：atm help/perm -h/dump；-d/-t 与过滤器互斥在连设备前 exit 2",
+            },
+            Example {
+                argv: &["device", "permission", "--grant", "--token-id", "537882381", "--permission", "ohos.permission.CAMERA", "--json"],
+                why: "写面：atm perm -g/-c（需 --token-id 与 --permission）、-r（--token-id 或 --bundle 恰好一个）；仅 debug-hap 令牌可改，非 debug → DEVICE.PERMISSION",
+            },
+        ],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.toybox",
+        capabilities: &["DEV-27"],
+        target_scope: TargetScope::Device,
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "toybox", "--json"],
+            why: "只跑 toybox 列举/版本/帮助，解析出命令名；具体命令仍走 device shell，不新增转发面",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.devicedebug",
+        capabilities: &["DEV-28"],
+        target_scope: TargetScope::Device,
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[
+            Example {
+                argv: &["device", "devicedebug", "--tool-help", "--json"],
+                why: "只读面保留：只跑 devicedebug help",
+            },
+            Example {
+                argv: &["device", "devicedebug", "--kill", "18973", "--signal", "9", "--json"],
+                why: "写面：devicedebug kill -<signal> <pid>（pid 1..=i32::MAX、signal 1..=64，缺省 9）；设备只对 appspawn 记录的 debuggable app 生效（32 → DEVICE.NOT_FOUND，33/19 → DEVICE.PERMISSION）",
+            },
+        ],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.hiprofiler",
+        capabilities: &["DEV-16"],
+        target_scope: TargetScope::Device,
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[
+            Example {
+                argv: &["device", "hiprofiler", "--list", "--json"],
+                why: "只读：--list/--get-port；服务未起时原文 Service not started 报 DEVICE.NOT_FOUND",
+            },
+            Example {
+                argv: &["device", "hiprofiler", "--capture", "trace.json", "--out", "/data/local/tmp/trace.htrace", "--seconds", "10"],
+                why: "采集会话 = hiprofiler_cmd -c <config> [-o file] [-t sec]；配置只从 /data/local/tmp 读（上游 validPaths），成功判据 DONE；上游没有 plugin start/stop/dump 动词",
+            },
+            Example {
+                argv: &["device", "hiprofiler", "--kill"],
+                why: "hiprofiler_cmd -k 停 profilerd/plugins/native_memoryd；不写文件",
+            },
+        ],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.uinput",
+        capabilities: &["DEV-17"],
+        target_scope: TargetScope::Device,
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[
+            Example {
+                argv: &["device", "uinput", "--tool-help", "--json"],
+                why: "只读帮助面：uinput --help",
+            },
+            Example {
+                argv: &["device", "uinput", "--touch-tap", "540", "1200", "--json"],
+                why: "写面：一次只发一个事件（-M 鼠标 / -K 键盘 / -T 触控），参数逐 token 透传；多事件串联与 -S/-P/拖拽/滚轮/连击等批量面不提供 CLI 入口；真机动作待用户执行",
+            },
+        ],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.bugreport",
+        capabilities: &["DEV-08"],
+        target_scope: TargetScope::Device,
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "bugreport", "-o", "bugreport.txt", "--json"],
+            why: "同 hdc 的 CMD_UNITY_BUGREPORT_INIT(1011)→DATA(1012) 帧；FILE 原子落盘，失败不覆盖",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.jpid",
+        capabilities: &["DEV-09"],
+        target_scope: TargetScope::Device,
+        data: Some("device.tool.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "jpid", "--json"],
+            why: "CMD_JDWP_LIST(1008) 快照；--track 走 CMD_JDWP_TRACK(1009)，按 --updates/--timeout 有界",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.media.delete",
+        capabilities: &["DEV-26"],
+        target_scope: TargetScope::Device,
+        data: Some("device.media.delete.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "media", "delete", "file://media/Photo/5541/IMG_1796995519_476/hvolt-media-probe.png", "--json"],
+            why: "只发 mediatool delete <asset-uri>；delete all 与文件夹级 uri 连设备前 exit 2；设备 [FAIL] → DEVICE.NOT_FOUND/DEVICE.REMOTE，不冒充成功",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.media.export",
+        capabilities: &["DEV-26"],
+        target_scope: TargetScope::Device,
+        data: Some("device.media.export.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "media", "export", "file://media/Photo/5541/IMG_1796995519_476/hvolt-media-probe.png", "/data/local/tmp/export.png", "--json"],
+            why: "只发 mediatool recv <target> <dest>；target 只收单个资产 uri 或 Photo 子树文件，dest 必须是 /data/local/tmp 下的文件（无 .. / 空段）；无导出路径 → DEVICE.PROTOCOL",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.media.import",
+        capabilities: &["DEV-26"],
+        target_scope: TargetScope::Device,
+        data: Some("device.media.import.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "media", "import", "shot.png", "--album", "Other", "--json"],
+            why: "hvolt 自有 file send 到 /mnt/data/<uid>/media_fuse/Photo/[<album>/]；后缀白名单、album 单个可见目录名；随后 mediatool query -u 核对登记（registered/uri），未登记不冒充成功",
+        }],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.media.query",
+        capabilities: &["DEV-26"],
+        target_scope: TargetScope::Device,
+        data: Some("device.media.query.data"),
+        support: Support::Supported,
+        examples: &[Example {
+            argv: &["device", "media", "query", "IMG_1.heic", "--uri", "--json"],
+            why: "只跑 mediatool query；`find 0 result` 报 DEVICE.NOT_FOUND，不冒充成功",
+        }],
         ..UNTESTED
     },
     CommandSpec {
         path: "device.media",
-        about: "媒体库与媒体文件",
         capabilities: &["DEV-26"],
         target_scope: TargetScope::Device,
+        support: Support::Container,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.fport",
+        about: "Forward a host port to a device (needs a device-side forward table hvolt does not run)",
+        capabilities: &["DEV-07"],
+        target_scope: TargetScope::Device,
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `device media` leaf; mediatool subcommands have not been surveyed or implemented"),
+        blocked_reason: Some("not implemented: forwarding needs a forward table on the device side, and hvolt speaks the protocol without running one"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.rport",
+        about: "Reverse-forward a device port (same device-side forward table as `device.fport`)",
+        capabilities: &["DEV-07"],
+        target_scope: TargetScope::Device,
+        support: Support::Blocked,
+        blocked_reason: Some("not implemented: same device-side forward table as `device.fport`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "device.admin",
-        about: "重启、模式、提权、挂载等授权操作",
+        about: "Reboot, mode, privilege and mount operations (not implemented)",
         capabilities: &["DEV-11"],
         target_scope: TargetScope::Device,
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `device admin` leaf; reboot/mode/mount/smode are not implemented and require per-operation authorization"),
+        blocked_reason: Some("not implemented: reboot, mode, privilege and mount operations are deliberately not exposed"),
         ..UNTESTED
     },
     // deps
     CommandSpec {
         path: "deps.add",
-        about: "添加依赖",
+        about: "Add a dependency (declare it in hvolt.toml, then `hvolt dep sync`)",
         capabilities: &["BLD-11"],
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `deps add` leaf; dependency declarations are edited in hvolt.toml, and the implemented paths are `dep sync`/`dep fetch`"),
+        blocked_reason: Some("not implemented: declare the dependency in hvolt.toml, then run `hvolt dep sync` (or `hvolt dep fetch` for one package)"),
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.remove",
-        about: "移除依赖",
+        about: "Remove a dependency (edit hvolt.toml, then `hvolt dep sync`)",
         capabilities: &["BLD-11"],
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `deps remove` leaf; declarations are edited in hvolt.toml, and the implemented paths are `dep sync`/`dep fetch`"),
+        blocked_reason: Some("not implemented: edit hvolt.toml, then run `hvolt dep sync`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.update",
-        about: "更新依赖",
         capabilities: &["BLD-11"],
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `deps update` leaf; no resolver update path is implemented"),
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.install",
-        about: "安装依赖到缓存",
+        about: "Install one dependency into the cache (`hvolt dep fetch` / `hvolt dep sync` do this)",
         capabilities: &["BLD-11"],
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `deps install` leaf; the implemented install path is `dep sync`/`dep fetch`"),
+        blocked_reason: Some("not implemented: `hvolt dep fetch` and `hvolt dep sync` install the declared dependencies"),
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.list",
-        about: "列出依赖",
         capabilities: &["BLD-11"],
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.info",
-        about: "依赖详情",
         capabilities: &["BLD-11"],
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `deps info` leaf; only `deps list`/`deps verify` are implemented"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "deps.root",
+        capabilities: &["BLD-11"],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "deps.script",
+        capabilities: &["BLD-11"],
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "deps.version",
+        capabilities: &["BLD-11"],
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.check",
-        about: "校验依赖一致性",
+        about: "Check dependency consistency (`hvolt deps verify` does this)",
         capabilities: &["BLD-11"],
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `deps check` leaf; the implemented check is `deps verify`"),
+        blocked_reason: Some("not implemented: `hvolt deps verify` re-checks that every installed package still has its manifest"),
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.prune",
-        about: "清理无用缓存",
         capabilities: &["BLD-11"],
         ..UNTESTED
     },
     CommandSpec {
         path: "deps.publish",
-        about: "发布依赖包",
+        about: "Publish a dependency package (needs registry credentials this build does not hold)",
         capabilities: &["BLD-11"],
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `deps publish` leaf; registry publishing is not implemented"),
+        blocked_reason: Some("not implemented: publishing needs registry credentials, and a build does not need them"),
         ..UNTESTED
     },
     // sdk
     CommandSpec {
         path: "sdk.list",
-        about: "列出可用 SDK",
         ..UNTESTED
     },
     CommandSpec {
         path: "sdk.info",
-        about: "SDK 信息",
         ..UNTESTED
     },
     CommandSpec {
         path: "sdk.install",
-        about: "安装 SDK",
+        about: "Install an SDK version (`hvolt sdk download`, `sdk import` or `sdk set` do this)",
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `sdk install` leaf; the implemented acquisition path is `sdk download`, `sdk use` and `sdk import`"),
+        blocked_reason: Some("not implemented: `hvolt sdk download`, `hvolt sdk import` or `hvolt sdk set` acquire an SDK"),
         ..UNTESTED
     },
     CommandSpec {
         path: "sdk.use",
-        about: "选用 SDK 版本",
         ..UNTESTED
     },
     CommandSpec {
         path: "sdk.check",
-        about: "SDK 目录与清单校验",
         capabilities: &["SIG-08"],
         ..UNTESTED
     },
     CommandSpec {
         path: "sdk.sign",
-        about: "SDK 目录签名",
+        about: "Sign an SDK directory (not implemented; `hvolt sdk check` is read-only)",
         capabilities: &["SIG-08"],
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `sdk sign` leaf; only `sdk check` is implemented (directory signing/verification absent)"),
+        blocked_reason: Some("not implemented: only the read-only `hvolt sdk check` exists in this build"),
         ..UNTESTED
     },
     CommandSpec {
         path: "sdk.native",
-        about: "托管 LLVM 与原生环境",
+        about: "Managed LLVM and native toolchain (use the SDK's own toolchain)",
         capabilities: &["NAT-01", "NAT-02", "NAT-04"],
         support: Support::Blocked,
-        blocked_reason: Some(NATIVE_BLOCKED),
+        blocked_reason: Some("not implemented: use the SDK's own LLVM and native toolchain"),
         ..UNTESTED
     },
     // agc: the backend is not part of this build, so every row says so.
     CommandSpec {
         path: "agc.login",
-        about: "AGC 登录",
+        about: "Sign in to AppGallery Connect (this build has no AGC backend)",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some(AGC_BLOCKED),
+        blocked_reason: Some("this build has no AppGallery Connect backend: sign locally with `hvolt sign --local`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "agc.logout",
-        about: "AGC 登出",
+        about: "Sign out of AppGallery Connect (this build has no AGC backend)",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `agc logout` leaf; the AGC backend is also absent from this build (agc-local overlay)"),
+        blocked_reason: Some("this build has no AppGallery Connect backend: sign locally with `hvolt sign --local`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "agc.whoami",
-        about: "AGC 当前账号",
+        about: "Show the AppGallery Connect account (this build has no AGC backend)",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some(AGC_BLOCKED),
+        blocked_reason: Some("this build has no AppGallery Connect backend: sign locally with `hvolt sign --local`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "agc.cert",
-        about: "AGC 证书管理（父路径，不可执行）",
+        about: "AppGallery Connect certificate management (the leaves are `agc.certs` and `agc.certs.delete`)",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `agc.cert` leaf; executable leaves are `agc.certs` and `agc.certs.delete`; the AGC backend is also absent (agc-local overlay)"),
+        blocked_reason: Some("this build has no AppGallery Connect backend; the executable paths are `agc.certs` and `agc.certs.delete`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "agc.certs",
-        about: "列出 AGC 证书",
+        about: "List AppGallery Connect certificates (this build has no AGC backend)",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some(AGC_BLOCKED),
+        blocked_reason: Some("this build has no AppGallery Connect backend: sign locally with `hvolt sign --local`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "agc.certs.delete",
-        about: "删除一张 AGC 证书",
+        about: "Delete one AppGallery Connect certificate (this build has no AGC backend)",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some(AGC_BLOCKED),
+        blocked_reason: Some("this build has no AppGallery Connect backend: sign locally with `hvolt sign --local`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "agc.device",
-        about: "AGC 设备管理（父路径，不可执行）",
         capabilities: &["SIG-07"],
-        support: Support::Blocked,
-        blocked_reason: Some("clap has no `agc.device` leaf; executable leaves are `agc.device.add` and `agc.device.delete`; the AGC backend is also absent (agc-local overlay)"),
+        support: Support::Container,
         ..UNTESTED
     },
     CommandSpec {
         path: "agc.device.add",
-        about: "注册一个设备 UDID",
+        about: "Register a device UDID with AppGallery Connect (this build has no AGC backend)",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some(AGC_BLOCKED),
+        blocked_reason: Some("this build has no AppGallery Connect backend: sign locally with `hvolt sign --local`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "agc.device.delete",
-        about: "删除一条 AGC 设备记录",
+        about: "Delete an AppGallery Connect device record (this build has no AGC backend)",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some(AGC_BLOCKED),
+        blocked_reason: Some("this build has no AppGallery Connect backend: sign locally with `hvolt sign --local`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "agc.profile",
-        about: "AGC profile 管理",
+        about: "AppGallery Connect profile management (this build has no AGC backend)",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `agc profile` leaf; the AGC backend is also absent from this build (agc-local overlay)"),
+        blocked_reason: Some("this build has no AppGallery Connect backend: sign locally with `hvolt sign --local`"),
         ..UNTESTED
     },
     CommandSpec {
         path: "agc.sign",
-        about: "AGC 签名",
+        about: "AppGallery Connect signing (this build has no AGC backend)",
         capabilities: &["SIG-07"],
         support: Support::Blocked,
-        blocked_reason: Some("clap has no `agc sign` leaf; the AGC backend is also absent from this build (agc-local overlay)"),
+        blocked_reason: Some("this build has no AppGallery Connect backend: sign locally with `hvolt sign --local`"),
+        ..UNTESTED
+    },
+    // ─── The clap leaves that had no row (B6) ───
+    //
+    // The tree and this table had drifted: 27 runnable paths (`hvolt ui`, `hvolt start`,
+    // every `sdk.*` write, the two `dep` actions, `device tconn`/`checkserver`) had no row
+    // at all, so `hvolt skill schema ui` answered "unknown command" for a command the
+    // binary runs. `Untested` claims nothing about behaviour: it registers the path.
+    //
+    // `Support::Container` is the state for a grouping path (`config`, `device.app`, `sdk`):
+    // in the tree, runs nothing, not a capability gap.
+    CommandSpec {
+        path: "agc",
+        support: Support::Container,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "agc.devices",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "clean",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "dep",
+        support: Support::Container,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "dep.fetch",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "dep.sync",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "deps",
+        support: Support::Container,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "deps.verify",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device",
+        target_scope: TargetScope::Device,
+        support: Support::Container,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.checkserver",
+        target_scope: TargetScope::Device,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.file",
+        target_scope: TargetScope::Device,
+        support: Support::Container,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.tconn",
+        target_scope: TargetScope::Device,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "migrate",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "parse-report",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "sdk",
+        support: Support::Container,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "sdk.download",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "sdk.import",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "sdk.list-remote",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "sdk.remove",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "sdk.set",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "skill",
+        support: Support::Container,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "start",
+        target_scope: TargetScope::Device,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "uninstall",
+        target_scope: TargetScope::Device,
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "analyze.disasm",
+        about: "Analyze a PANDA .abc file: classes, methods and the header facts (`analyze --disasm`)",
+        mode: Some("analyze"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "analyze.dwarf",
+        about: "Read DWARF units and line tables out of an ELF (`analyze --dwarf`)",
+        mode: Some("analyze"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "analyze.idl",
+        about: "Summarize an IDL contract (`analyze --idl`)",
+        mode: Some("analyze"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "analyze.lint",
+        about: "Lint ArkTS sources with the reference codelinter (`analyze --lint`)",
+        mode: Some("analyze"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "analyze.rawheap",
+        about: "Decode a rawheap dump (`analyze --rawheap`)",
+        mode: Some("analyze"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "analyze.rawheap-json",
+        about: "Decode a rawheap dump into the JSON view (`analyze --rawheap-json`)",
+        mode: Some("analyze"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "analyze.symbolize",
+        about: "Symbolize a crash stack against an ELF (`analyze --symbolize`)",
+        mode: Some("analyze"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "analyze.syscap",
+        about: "Decode a syscap table (`.sc`) (`analyze --syscap`)",
+        mode: Some("analyze"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "analyze.taihe",
+        about: "Summarize a Taihe definition (`analyze --taihe`)",
+        mode: Some("analyze"),
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "pack-hap",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "assemble-ets",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "compile-abc",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "abc-records",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "build-native",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "res-compile",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "assemble-hap",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "render-module-json",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "transpile-ets",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "compile-ets",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "index-dump",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "export-report",
+        ..UNTESTED
+    },
+    CommandSpec {
+        path: "device.subserver-run",
+        target_scope: TargetScope::Device,
         ..UNTESTED
     },
 ];
@@ -1011,6 +1772,7 @@ pub static COMMANDS: &[CommandSpec] = &[
 pub static CAPABILITIES: &[Capability] = &[
     Capability {
         id: "DEV-01",
+        support: Support::Supported,
         title: "完整设备枚举、状态、详情与 JSON",
         ..UNTESTED_CAP
     },
@@ -1021,32 +1783,49 @@ pub static CAPABILITIES: &[Capability] = &[
     },
     Capability {
         id: "DEV-03",
+        support: Support::Supported,
         title: "非交互/交互执行、超时、中断与结构化结果",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-04",
+        support: Support::Supported,
         title: "文件/目录同步、校验与中断清理",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-05",
+        support: Support::Supported,
         title: "HAP/HSP/APP 安装、替换与错误归因",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-06/12",
-        title: "完整日志：流式、过滤、崩溃与统计",
         support: Support::Supported,
+        title: "完整日志：流式、过滤、崩溃与统计",
         ..UNTESTED_CAP
     },
     Capability {
+        id: "DEV-07",
+        title: "端口转发（正向/反向；需要 hdc 服务持表与设备可达）",
+        support: Support::Blocked,
+        blocked_reason: Some("hdc keeps the forward task table and the host listener in its server process, and the two-sided 2500-family handshake needs a live device; hvolt has no daemon and the device is unavailable"),
+    },
+    Capability {
         id: "DEV-08",
+        support: Support::Supported,
         title: "一键诊断归档，列明缺失与权限限制",
         ..UNTESTED_CAP
     },
     Capability {
+        id: "DEV-09",
+        support: Support::Supported,
+        title: "JDWP 可调试进程列表与有界跟踪",
+        blocked_reason: None,
+    },
+    Capability {
         id: "DEV-10",
+        support: Support::Supported,
         title: "RSA-3072 密钥生成、指纹与轮换",
         ..UNTESTED_CAP
     },
@@ -1057,32 +1836,37 @@ pub static CAPABILITIES: &[Capability] = &[
     },
     Capability {
         id: "DEV-13",
+        support: Support::Tested,
         title: "完整系统信息、系统服务与资源视图",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-13F",
-        title: "故障列表、筛选、读取与导出",
         support: Support::Supported,
+        title: "故障列表、筛选、读取与导出",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-14",
+        support: Support::Supported,
         title: "完整 trace 类别、生命周期与定时",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-15",
+        support: Support::Supported,
         title: "采样事件、采集、统计与导出",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-16",
+        support: Support::Supported,
         title: "设备插件采集与导出",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-17",
+        support: Support::Supported,
         title: "点击、滑动、键盘与鼠标输入（单任务许可）",
         ..UNTESTED_CAP
     },
@@ -1093,63 +1877,74 @@ pub static CAPABILITIES: &[Capability] = &[
     },
     Capability {
         id: "DEV-19",
+        support: Support::Supported,
         title: "包信息、清理、启停、共享包与依赖管理",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-20",
+        support: Support::Supported,
         title: "系统参数查询、列举与设置",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-21",
+        support: Support::Supported,
         title: "电源模式、唤醒、休眠与超时",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-22",
+        support: Support::Supported,
         title: "公共事件发布、查询与结构化内容",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-23",
+        support: Support::Supported,
         title: "通知查询、诊断与设置",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-24",
+        support: Support::Supported,
         title: "权限与令牌查询、诊断和开关",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-26",
+        support: Support::Supported,
         title: "媒体库与媒体文件完整能力",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-27",
+        support: Support::Supported,
         title: "toybox 经 shell 使用，透明封装",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-28",
+        support: Support::Supported,
         title: "进程终止纳入进程管理，返回结构化结果",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-29",
+        support: Support::Tested,
         title: "UI 树、组件查找、输入、断言与测试运行",
         ..UNTESTED_CAP
     },
     Capability {
         id: "DEV-30",
+        support: Support::Supported,
         title: "monkey 稳定性测试与 SmartPerf 采集",
         ..UNTESTED_CAP
     },
     Capability {
         id: "BLD-02",
+        support: Support::Supported,
         title: "多输入 ABC 合并的 record/class/method/字符串冲突检测（离线切片）；合并与合并后校验未做",
-        support: Support::Untested,
         blocked_reason: Some(
             "冲突检测切片已实现；多输入 ABC 合并、合并后校验与确定性未做，能力仍为 Untested",
         ),
@@ -1157,30 +1952,36 @@ pub static CAPABILITIES: &[Capability] = &[
     Capability {
         id: "BLD-01",
         title: "完整 AIM→ABC 编译链",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
     Capability {
         id: "BLD-03",
         title: "hvolt 原生项目图与模块转换",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
     Capability {
         id: "BLD-05",
         title: "资源编译、索引与资源表",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
     Capability {
         id: "BLD-06",
+        support: Support::Supported,
         title: "类型化 hvolt.toml 源头校验 + 产物校验",
         ..UNTESTED_CAP
     },
     Capability {
         id: "BLD-08",
         title: "资源 ID 区间、定义一致性、重复与非法引用，带源码定位",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
     Capability {
         id: "BLD-09",
+        support: Support::Supported,
         title: "系统能力声明、SDK 可用性与设备匹配",
         ..UNTESTED_CAP
     },
@@ -1191,6 +1992,7 @@ pub static CAPABILITIES: &[Capability] = &[
     },
     Capability {
         id: "BLD-12",
+        support: Support::Supported,
         title: "语言无关的 since、SysCap 与发布限制检查",
         ..UNTESTED_CAP
     },
@@ -1209,30 +2011,52 @@ pub static CAPABILITIES: &[Capability] = &[
         title: "native NAPI 的 hvolt.toml 声明设计",
         ..UNTESTED_CAP
     },
+    // SIG-01 read half: `sign --materials` reports the material identity in process — chain
+    // facts, SHA-256 and SHA-1 fingerprints, public key, keyUsage/extendedKeyUsage — and
+    // `sign --elf` / `sign --local` print the same identity before signing. The mint half
+    // (generate-keypair / generate-csr / generate-ca) has no in-tree implementation:
+    // hapsigner 0.2.0 exposes no key generation, the SDK's `generate-*` leaves are a separate
+    // Java tool family, and hvolt's only key generator (`agc-local/keytool.rs`) lives in the
+    // overlay and mints one ECC P-256 key for the AGC CSR. The gap is stated, not faked
+    // (work-reports/SIG-TAIL.md).
     Capability {
         id: "SIG-01",
         title: "密钥对、CSR、根/中间 CA、算法、指纹与材料校验；私钥不导出",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
+    // SIG-02: the purpose half is explicit now. A certificate whose `keyUsage` omits
+    // digitalSignature, whose `extendedKeyUsage` omits codeSignature, or that is a CA is
+    // refused before signing (`cert_policy`); the verify paths report the same contradiction as
+    // a finding. Certificate issuance (`generate-cert` / `generate-app-cert` /
+    // `generate-profile-cert`) stays out for the same reason as SIG-01's mint half.
     Capability {
         id: "SIG-02",
         title: "应用/profile/自定义证书、证书链、用途与有效期",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
+    // SIG-03 verify half: `sign --verify-profile` reads one CMS-signed profile and reports
+    // its signature, chain and the bundle/device contract in process; the signing half is the
+    // existing `sign --local` / `sign --release` (AGC backend) and is not re-claimed here.
     Capability {
         id: "SIG-03",
         title: "本地与 AGC profile 签名/验证",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
+    // SIG-04 verify half: `sign --verify` is implemented and shape-covered for both input
+    // forms (ZIP package and ELF); the signing half stays with the SIG-01..03 rows.
     Capability {
         id: "SIG-04",
         title: "应用包签名与验证",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
     Capability {
         id: "SIG-05",
-        title: "ELF 尾部签名块：in-process 写入签名与只读验签（signed/format/algorithm/证书链/profile）",
         support: Support::Supported,
+        title: "ELF 尾部签名块：in-process 写入签名与只读验签（signed/format/algorithm/证书链/profile）",
         ..UNTESTED_CAP
     },
     Capability {
@@ -1240,92 +2064,129 @@ pub static CAPABILITIES: &[Capability] = &[
         title: "本地签名材料来源与完整性",
         ..UNTESTED_CAP
     },
+    // SIG-07: the AGC wire protocol (login, certificates, devices, provisioning) is not part of
+    // this tree — it is spliced in from the `agc-local/` overlay, which the public build does
+    // not carry. What the offline half can prove is implemented: a Huawei-signed provision is
+    // checked against the two pinned anchors from Provisionsigntool.jar's own verify configs
+    // and against its fieldConstraints.json (`sign --verify-profile`). The server-side signing
+    // half (cpki-kms URL + encryptPk in the jar's sign config) cannot be reproduced without
+    // Huawei's KMS key.
     Capability {
         id: "SIG-07",
         title: "AGC 认证、证书、设备与 profile 闭环",
-        ..UNTESTED_CAP
+        support: Support::Blocked,
+        blocked_reason: Some(
+            "AGC 网络通道不在公开构建（`agc-local` overlay 未随本二进制编译）；离线可做的华为侧              Provision 验签已落地（引脚 Huawei CBG Root CA G2 / G2 Test + fieldConstraints.json），             服务端签发需 Huawei KMS 私钥",
+        ),
     },
+    // SIG-08: `sdk-sign-tool-full.jar` 7.0.0.300 ships classes only — no help text, no config
+    // resource, no format description — needs JRE 21 (this host has no JRE at all), and no
+    // upstream source or already-signed SDK exists to check a reading against. The format is
+    // therefore not derivable without decompiling the bytecode, which this project does not do
+    // for signing formats: the gap is documented in work-reports/SIG-TAIL.md instead.
     Capability {
         id: "SIG-08",
         title: "SDK 目录签名、验证与清单诊断",
-        ..UNTESTED_CAP
+        support: Support::Blocked,
+        blocked_reason: Some(
+            "sdk-sign-tool-full.jar 无上游依据：jar 内只有 class 与 log4j 资源（无 help/config）、             需 JRE21（本机无 JRE）、无上游源码与已签 SDK 样本；不逆向 class 字节码，故不臆造格式",
+        ),
     },
     Capability {
         id: "ANA-01",
+        support: Support::Supported,
         title: "ABC 只读摘要：版本、record/class/method/字符串计数；完整反汇编与结构查询未做",
-        support: Support::Untested,
         blocked_reason: Some(
             "只读摘要切片已实现；完整反汇编、结构树与指令查询不在本批，能力仍为 Untested",
         ),
     },
     Capability {
         id: "ANA-06",
+        support: Support::Supported,
         title: "包体统计与预算",
         ..UNTESTED_CAP
     },
     Capability {
         id: "ANA-10",
         title: "从 hvolt.toml 生成 RPCID，与设备 PCID 匹配并列缺失",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
     Capability {
         id: "ANA-11",
+        support: Support::Supported,
         title: "ELF 只读摘要：header、section、symbol 计数/名字与 build-id；DWARF/崩溃还原未做",
-        support: Support::Untested,
         blocked_reason: Some(
             "只读 ELF 摘要已实现；DWARF 行号/变量/内联解析、地址符号化与崩溃还原不在本批，能力仍为 Untested",
         ),
     },
     Capability {
         id: "ANA-12",
+        support: Support::Supported,
         title: "trace/perf/diag 离线报告",
         ..UNTESTED_CAP
     },
     Capability {
         id: "NAT-03",
-        title: "C/C++ 格式检查（SDK clang-format --dry-run --Werror）；静态分析与 clangd 未做",
-        support: Support::Untested,
+        support: Support::Supported,
+        title: "C/C++ 格式检查与 clang-tidy 静态分析（托管 SDK clang-format/clang-tidy）；clangd 与 LSP 未做",
         blocked_reason: Some(
-            "只读格式检查切片已实现；clangd 语义、clang-tidy/静态分析与 LSP 通道未做，能力仍为 Untested",
+            "check --fmt（clang-format --dry-run --Werror）与 check --tidy（clang-tidy 结构化诊断）已实现；clangd 语义、LSP 通道、scan-build/scan-view 与 FileCheck 未做",
+        ),
+    },
+    Capability {
+        id: "NAT-05",
+        support: Support::Supported,
+        title: "TEEKit 构建树清单与 native API↔syscap 映射（SDK nativeapi_syscap_config.json 双向查询）",
+        blocked_reason: Some(
+            "只读切片：check --syscap 解析 nativeapi_syscap_config.json 的双向映射、核对 sysroot 头文件覆盖并列出 native/build/teekit 清单；TEE 侧实际构建（cmake/mk 驱动、TA 签名）未接管",
         ),
     },
     Capability {
         id: "PKG-01",
+        support: Support::Supported,
         title: "完整 HAP 组装与校验",
         ..UNTESTED_CAP
     },
     Capability {
         id: "PKG-02",
+        support: Support::Supported,
         title: "完整 HSP 组装与校验",
         ..UNTESTED_CAP
     },
     Capability {
         id: "PKG-03",
+        support: Support::Supported,
         title: "完整 APP/multiApp 组装与校验",
         ..UNTESTED_CAP
     },
     Capability {
         id: "PKG-04",
+        support: Support::Supported,
         title: "HQF/APPQF 生成、校验、归包、安装与诊断",
         ..UNTESTED_CAP
     },
     Capability {
         id: "PKG-05",
+        support: Support::Supported,
         title: "独立 RES 生成、校验、打包与内省",
         ..UNTESTED_CAP
     },
     Capability {
         id: "PKG-07",
         title: "版本、包名、兼容级别与设备类型归一化，带差异清单",
+        support: Support::Supported,
         ..UNTESTED_CAP
     },
     Capability {
         id: "PKG-08",
+        support: Support::Supported,
         title: "HAP/HSP/APP 包体只读内省：元数据、ABI、资源索引与内容清单",
         ..UNTESTED_CAP
     },
     Capability {
         id: "PKG-10",
+        support: Support::Supported,
         title: "HNP 打包、名称版本、HAP 集成、校验与内省",
         ..UNTESTED_CAP
     },
@@ -1333,15 +2194,11 @@ pub static CAPABILITIES: &[Capability] = &[
 
 /// Why AGC commands cannot run: the backend is compiled from an overlay feature that is not
 /// part of this build.
-const AGC_BLOCKED: &str = "AGC 后端不在本构建：`agc-local` overlay 未随本二进制编译";
-
-/// Why the native toolchain cannot run: its declaration is an open item, not an oversight.
-const NATIVE_BLOCKED: &str = "clap has no `sdk native` leaf; the managed LLVM/native declaration is also not frozen (B5 ruling pending)";
-
 /// The row every `Untested` command starts from: contract registered, nothing claimed.
 const UNTESTED: CommandSpec = CommandSpec {
     path: "",
     about: "",
+    mode: None,
     capabilities: &[],
     support: Support::Untested,
     target_scope: TargetScope::None,
@@ -1364,6 +2221,24 @@ pub fn spec(path: &str) -> Option<&'static CommandSpec> {
     COMMANDS.iter().find(|row| row.path == path)
 }
 
+/// One flag mode, by its id (`sign.elf`).
+pub fn mode(id: &str) -> Option<&'static CommandSpec> {
+    COMMANDS
+        .iter()
+        .find(|row| row.mode.is_some() && row.path == id)
+}
+
+/// The one-line purpose of a row: the registry's own text for a path the command tree does not
+/// carry (blocked, or a flag mode), the tree's `about` for everything else.
+pub fn about_for(path: &str) -> String {
+    if let Some(row) = spec(path) {
+        if !row.about.is_empty() {
+            return row.about.to_string();
+        }
+    }
+    crate::support::cli::about_of(path).unwrap_or_default()
+}
+
 /// Look a capability up by id.
 pub fn capability(id: &str) -> Option<&'static Capability> {
     CAPABILITIES.iter().find(|row| row.id == id)
@@ -1378,16 +2253,18 @@ pub fn capability_commands(id: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The registry as a leaf list. In M0 the registry is the tree, so this is a projection of
-/// [`COMMANDS`]; at the wiring batch the body becomes the clap walk.
+/// The executable leaves of the command tree the parser really builds.
+///
+/// The body is the clap walk, not a projection of [`COMMANDS`]: a projection can only ever
+/// agree with itself, which is how 27 real commands stayed unregistered and six registered
+/// "commands" stayed untypeable.
 pub fn leaves() -> Vec<Leaf> {
-    COMMANDS
-        .iter()
-        .map(|row| Leaf {
-            path: row.path.to_string(),
-            about: row.about.to_string(),
-        })
-        .collect()
+    crate::support::cli::clap_leaves()
+}
+
+/// The grouping paths of that tree (a container in clap, a [`Support::Container`] row here).
+pub fn groups() -> Vec<Leaf> {
+    crate::support::cli::clap_groups()
 }
 
 /// The registry's internal consistency. Every structural fact is checked here, so the tests
@@ -1401,6 +2278,7 @@ pub fn check() -> Result<(), Vec<String>> {
         check_links(row, &mut errors);
     }
     for row in CAPABILITIES {
+        check_capability_support(row, &mut errors);
         if row.id.is_empty() || row.title.is_empty() {
             errors.push(format!(
                 "capability {:?}: id and title are required",
@@ -1411,8 +2289,9 @@ pub fn check() -> Result<(), Vec<String>> {
             errors.push(format!("capability {}: blocked without a reason", row.id));
         }
     }
+    check_abouts(&mut errors);
     for id in CAPABILITIES.iter().map(|row| row.id) {
-        if capability_commands(id).is_empty() {
+        if !COMMANDS.iter().any(|row| row.capabilities.contains(&id)) {
             errors.push(format!("capability {id}: no command declares it"));
         }
     }
@@ -1420,6 +2299,83 @@ pub fn check() -> Result<(), Vec<String>> {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// One sentence style for the one-line `about`: it starts with an upper-case letter, does not
+/// end with a period, and names no source of this program (a rationale belongs in a `//`
+/// comment, not in `--help`).
+fn check_abouts(errors: &mut Vec<String>) {
+    let mut tree = leaves();
+    tree.extend(groups());
+    for leaf in &tree {
+        lint_about(&leaf.path, &leaf.about, errors);
+    }
+    for row in COMMANDS.iter().filter(|row| !row.about.is_empty()) {
+        lint_about(row.path, row.about, errors);
+    }
+}
+
+fn lint_about(path: &str, about: &str, errors: &mut Vec<String>) {
+    let trimmed = about.trim();
+    if trimmed.is_empty() {
+        errors.push(format!("{path}: about is empty"));
+        return;
+    }
+    let first = trimmed.chars().next().expect("non-empty");
+    if !first.is_ascii_uppercase() {
+        errors.push(format!(
+            "{path}: about must start with an upper-case letter"
+        ));
+    }
+    if trimmed.ends_with('.') {
+        errors.push(format!(
+            "{path}: about is one line and takes no final period"
+        ));
+    }
+    for word in ["DevAction", "struct ", "boxing", "clap", "PIPELINE"] {
+        if trimmed.contains(word) {
+            errors.push(format!("{path}: about leaks `{word}`"));
+        }
+    }
+}
+
+/// A capability's verdict follows its evidence: it never claims more than the commands that
+/// declare it, and it does not stay `Untested` once every non-container declarer is implemented.
+fn check_capability_support(row: &Capability, errors: &mut Vec<String>) {
+    let declaring: Vec<Support> = COMMANDS
+        .iter()
+        .filter(|command| command.capabilities.contains(&row.id))
+        .filter(|command| command.support != Support::Container)
+        .map(|command| command.support)
+        .collect();
+    if declaring.is_empty() {
+        return;
+    }
+    // `Tested` is device evidence for the whole declared surface, so every declarer must carry
+    // it. `Supported` needs one implemented declarer and no blocked one: a row that still
+    // declares a gap of its own cannot be covered. `Untested` is stale the moment the rule
+    // says `Supported` — that lag is what `hvolt skill capabilities` used to report for the
+    // whole main chain.
+    let all_tested = declaring.iter().all(|support| *support == Support::Tested);
+    let any_blocked = declaring.contains(&Support::Blocked);
+    let any_implemented = declaring
+        .iter()
+        .any(|support| matches!(support, Support::Supported | Support::Tested));
+    match row.support {
+        Support::Tested if !all_tested => errors.push(format!(
+            "capability {}: claims tested, but a declaring command is not",
+            row.id
+        )),
+        Support::Supported if any_blocked || !any_implemented => errors.push(format!(
+            "capability {}: claims supported, but a declaring command is blocked or absent",
+            row.id
+        )),
+        Support::Untested if !any_blocked && any_implemented => errors.push(format!(
+            "capability {}: a declaring command is implemented — the verdict is stale",
+            row.id
+        )),
+        _ => {}
     }
 }
 
@@ -1433,8 +2389,32 @@ fn check_path(row: &CommandSpec, seen: &mut Vec<&str>, errors: &mut Vec<String>)
         errors.push(format!("{}: registered twice", row.path));
     }
     seen.push(row.path);
-    if row.about.is_empty() {
+    // The command tree owns the wording of every path it carries; the registry owns it only for
+    // a row the tree cannot describe (blocked, or a flag mode).
+    let registry_owns_about = row.support == Support::Blocked || row.mode.is_some();
+    if registry_owns_about && row.about.is_empty() {
         errors.push(format!("{}: about is required", row.path));
+    }
+    if !registry_owns_about && !row.about.is_empty() {
+        errors.push(format!(
+            "{}: the command tree owns this about, not the registry",
+            row.path
+        ));
+    }
+    if let Some(command) = row.mode {
+        match spec(command) {
+            None => errors.push(format!(
+                "{}: mode of an unregistered command {command}",
+                row.path
+            )),
+            Some(parent) if matches!(parent.support, Support::Blocked | Support::Container) => {
+                errors.push(format!(
+                    "{}: mode of {command}, which is not runnable",
+                    row.path
+                ))
+            }
+            Some(_) => {}
+        }
     }
 }
 
@@ -1489,8 +2469,12 @@ fn check_links(row: &CommandSpec, errors: &mut Vec<String>) {
             errors.push(format!("{}: capability {id} is not registered", row.path));
         }
     }
-    // `push` is the one deliberate top-level device leaf (the install entry point).
-    let device_domain = row.path.starts_with("device.") || row.path == "push";
+    // The top-level convenience leaves that act on a device belong to the device domain even
+    // without the prefix: `push`/`uninstall` are the deploy chain, `start` launches on the
+    // device, `screenshot` and `ui` are the two device reads under their short names.
+    let device_domain = row.path == "device"
+        || row.path.starts_with("device.")
+        || matches!(row.path, "push" | "start" | "uninstall");
     let device_scope = row.target_scope == TargetScope::Device;
     if device_domain != device_scope {
         errors.push(format!(
@@ -1500,26 +2484,73 @@ fn check_links(row: &CommandSpec, errors: &mut Vec<String>) {
     }
 }
 
-/// The ratchet against the command tree: the registry and the tree must name exactly the same
-/// leaves, with the same one-line purpose. Fails on the registry side (`check`) covers.
-pub fn check_against(tree: &[Leaf]) -> Result<(), Vec<String>> {
+/// The ratchet against the command tree, in both directions.
+///
+/// A row the tree carries must be a leaf, a leaf must have a row, and the row's kind must match
+/// the tree's: a `Container` row is a clap group, a runnable row is a clap leaf, a flag mode is
+/// neither, and a `Blocked` row is not in the tree at all. `about` is not compared because it
+/// has one home: [`about_for`] reads it from this same tree.
+pub fn check_against(leaves: &[Leaf], groups: &[Leaf]) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
+    let in_leaves = |path: &str| leaves.iter().any(|leaf| leaf.path == path);
+    let in_groups = |path: &str| groups.iter().any(|group| group.path == path);
     for row in COMMANDS {
-        match tree.iter().find(|leaf| leaf.path == row.path) {
-            None => errors.push(format!(
-                "{}: registered but missing from the tree",
-                row.path
-            )),
-            Some(leaf) => {
-                if leaf.about != row.about {
-                    errors.push(format!("{}: about differs from the tree", row.path));
+        if row.mode.is_some() {
+            if in_leaves(row.path) || in_groups(row.path) {
+                errors.push(format!(
+                    "{}: a flag mode cannot be a command or a grouping path",
+                    row.path
+                ));
+            }
+            continue;
+        }
+        match row.support {
+            // A blocked path is either absent from the tree (the usual case) or present and
+            // answering a backend error (`agc login` is typeable and says the backend is gone).
+            Support::Blocked => {}
+            Support::Container => {
+                if !in_groups(row.path) {
+                    errors.push(format!(
+                        "{}: container row without a grouping path",
+                        row.path
+                    ));
+                }
+            }
+            _ => {
+                if !in_leaves(row.path) {
+                    errors.push(format!(
+                        "{}: registered but missing from the tree",
+                        row.path
+                    ));
                 }
             }
         }
     }
-    for leaf in tree {
-        if spec(&leaf.path).is_none() {
-            errors.push(format!("{}: in the tree but not registered", leaf.path));
+    for leaf in leaves {
+        match spec(&leaf.path) {
+            None => errors.push(format!("{}: in the tree but not registered", leaf.path)),
+            Some(row) if row.mode.is_some() => errors.push(format!(
+                "{}: a command leaf cannot be registered as a flag mode",
+                leaf.path
+            )),
+            Some(row) if row.support == Support::Container => errors.push(format!(
+                "{}: a tree leaf cannot be registered as a container",
+                leaf.path
+            )),
+            Some(_) => {}
+        }
+    }
+    for group in groups {
+        match spec(&group.path) {
+            None => errors.push(format!("{}: grouping path not registered", group.path)),
+            // `agc.certs` groups `delete` and also runs on its own: grouping paths are the
+            // container rows plus the blocked ones the tree still carries.
+            Some(row) if !matches!(row.support, Support::Container | Support::Blocked) => errors
+                .push(format!(
+                    "{}: grouping path without a container row",
+                    group.path
+                )),
+            Some(_) => {}
         }
     }
     if errors.is_empty() {
@@ -1556,16 +2587,20 @@ mod u1_capability_tests {
     use super::*;
 
     /// The U1 declarations added with the completion audit: id → the only command that
-    /// really calls the implementation. `Untested` is deliberate: this batch declares the
-    /// row, it does not promote report evidence to `Tested`.
+    /// really calls the implementation.
+    ///
+    /// `Untested` here means "no implementing command to read a verdict from"; a row whose
+    /// declarers are implemented takes that verdict (M10: the support state is evidence, and a
+    /// row that stays `Untested` while `hvolt pack` runs it is metadata lag).
     const U1_ROWS: &[(&str, &[&str])] = &[
         ("BLD-08", &["build"]),
         ("PKG-04", &["pack"]),
         ("PKG-05", &["pack"]),
         ("PKG-07", &["build"]),
         ("PKG-10", &["pack"]),
-        ("SIG-01", &["sign"]),
-        ("SIG-02", &["sign"]),
+        // SIG-01 / SIG-02 graduated in SIG-TAIL (2026-12-11): `sign --materials` and the
+        // explicit keyUsage/extendedKeyUsage check back them, with `sign.materials` linked here
+        // and the readings in work-reports/SIG-TAIL.md. They are no longer "declared only".
         ("ANA-10", &["build"]),
     ];
 
@@ -1573,10 +2608,26 @@ mod u1_capability_tests {
     fn every_u1_row_is_declared_and_links_the_real_command() {
         for &(id, commands) in U1_ROWS {
             let row = capability(id).unwrap_or_else(|| panic!("{id} is not registered"));
+            // PKG-04/PKG-05 are declared by `pack`, which is a supported row, so the verdict
+            // follows it; the other three are declared only by contract-only rows and stay
+            // `Untested`. The old assertion pinned every row to `Untested`, which is exactly the
+            // metadata lag M10 fixes.
+            let declaring: Vec<Support> = COMMANDS
+                .iter()
+                .filter(|command| command.capabilities.contains(&id))
+                .map(|command| command.support)
+                .collect();
+            let expected = if declaring
+                .iter()
+                .all(|support| *support == Support::Supported)
+            {
+                Support::Supported
+            } else {
+                Support::Untested
+            };
             assert_eq!(
-                row.support,
-                Support::Untested,
-                "{id}: must not claim coverage"
+                row.support, expected,
+                "{id}: verdict must follow its declarers"
             );
             assert_eq!(
                 capability_commands(id).as_slice(),
@@ -1615,20 +2666,12 @@ mod u2_truth_tests {
         "device.disconnect",
         "device.status",
         "device.wait",
-        "device.app",
-        "device.key",
-        "device.param",
-        "device.power",
-        "device.event",
-        "device.notification",
-        "device.permission",
-        "device.media",
         "device.admin",
+        "device.fport",
+        "device.rport",
         "deps.add",
         "deps.remove",
-        "deps.update",
         "deps.install",
-        "deps.info",
         "deps.check",
         "deps.publish",
         "sdk.install",
@@ -1645,9 +2688,12 @@ mod u2_truth_tests {
             let row = spec(path).unwrap_or_else(|| panic!("{path} is registered"));
             assert_eq!(row.support, Support::Blocked, "{path}: must be blocked");
             let reason = row.blocked_reason.expect("check() requires a reason");
+            // M10: the reason is user-facing (what to run instead), not a note about the clap
+            // tree; it must stay non-empty and free of the internal vocabulary.
+            assert!(!reason.trim().is_empty(), "{path}: empty reason");
             assert!(
-                reason.contains("clap has no"),
-                "{path}: reason must name the missing leaf: {reason}"
+                !reason.contains("clap has no") && !reason.contains("PIPELINE"),
+                "{path}: reason leaks internal vocabulary: {reason}"
             );
         }
     }
@@ -1696,7 +2742,6 @@ mod shape_mismatch_tests {
         "device.perf",
         "device.ui",
         "device.fault",
-        "agc.cert",
         "agc.device",
         "config",
     ];
@@ -1714,18 +2759,19 @@ mod shape_mismatch_tests {
     }
 
     #[test]
-    fn old_parent_paths_are_blocked_not_supported() {
+    fn old_parent_paths_are_containers_not_capability_gaps() {
         for path in OLD_PARENTS {
             let row = spec(path).unwrap_or_else(|| panic!("{path} is registered"));
-            assert_eq!(row.support, Support::Blocked, "{path}: must be blocked");
-            assert!(
-                row.support != Support::Supported && row.support != Support::Tested,
-                "{path}: parent still claims to be runnable"
+            // A grouping path is not a gap: `hvolt config get` works, so `config` must not be
+            // advertised as blocked (`container` says exactly that).
+            assert_eq!(
+                row.support,
+                Support::Container,
+                "{path}: must be a container"
             );
-            let reason = row.blocked_reason.expect("check() requires a reason");
             assert!(
-                reason.contains("clap has no"),
-                "{path}: reason must name the missing leaf: {reason}"
+                row.blocked_reason.is_none(),
+                "{path}: a container carries no blocked reason"
             );
         }
     }

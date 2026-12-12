@@ -95,11 +95,10 @@ pub fn print_list_plain() {
 /// Machine-readable listing: the list payload, rendered. One definition serves the payload and
 /// the output, so the JSON an agent reads is the JSON the tests validate.
 pub fn print_list_json() {
-    let payload = list_payload();
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&payload).expect("list payload serialises")
-    );
+    // The list is a command payload like any other, so it answers with the contract envelope
+    // instead of a second, bare schema an agent has to special-case.
+    let envelope = crate::support::result::Envelope::new("skill.list").with_data(list_payload());
+    crate::support::cli::emit(&envelope);
 }
 
 /// Print one embedded skill. Returns `false` when the id is unknown.
@@ -156,8 +155,12 @@ pub fn schema_payload(scope: Option<&str>) -> Option<Value> {
             .filter_map(|row| registry_schema::for_command(row.path))
             .collect(),
         Some(path) => {
-            let row = registry::spec(path)?;
-            vec![registry_schema::for_command(row.path).expect("registered row has a face")]
+            // A scope may name a flag mode (`sign.elf`): the face explains the flag, the
+            // command it belongs to, and the payload that flag produces.
+            if registry::spec(path).is_none() && registry::mode(path).is_none() {
+                return None;
+            }
+            vec![registry_schema::for_command(path).expect("registered row has a face")]
         }
     };
     Some(json!({
@@ -351,7 +354,11 @@ mod payload_tests {
                     output: "ls: /data/local/tmp: No such file or directory\n"
                         .as_bytes()
                         .to_vec(),
+                    stderr: Vec::new(),
                     trailing_after_exit: false,
+                    split: false,
+                    sandbox: None,
+                    sandbox_failed: false,
                 }),
                 "device.file.push" => crate::cli::device::push_data(
                     "out/x.hap",
@@ -370,7 +377,13 @@ mod payload_tests {
                     signed: Some(std::path::PathBuf::from("output/entry-signed.hap")),
                     bytes: 2698717,
                     sha256: DIGEST.to_string(),
+                    entries: Some(66),
                 }),
+                // The main-chain payloads: a real build/run/doctor needs a project (and, for
+                // run, a device), so each command's producer sample is what the shape gate sees.
+                "build" => crate::cli::build::sample_data(),
+                "run" => crate::cli::deploy::sample_data(),
+                "doctor" => crate::project::doctor::sample_data(),
                 "device.file.pull" => crate::cli::device::pull_data(
                     "/data/local/tmp/x.bin",
                     "./x.bin",
@@ -397,6 +410,15 @@ mod payload_tests {
                 "device.trace" => crate::cli::device::trace_data(&sample_trace_record()),
                 "device.perf" => crate::cli::device::perf_data(&sample_perf()),
                 "device.media.ls" => crate::device::media_ls::data(&sample_media_ls()),
+                "device.media.delete" => {
+                    crate::device::media_ops::delete_data(&sample_media_delete())
+                }
+                "device.media.export" => {
+                    crate::device::media_ops::export_data(&sample_media_export())
+                }
+                "device.media.import" => {
+                    crate::device::media_ops::import_data(&sample_media_import())
+                }
                 "device.perf.hlist" => crate::device::perf_hlist::data(&sample_hlist()),
                 "device.perf.sp" => crate::cli::device::perf_sp_data(&sample_perf_sp()),
                 "device.capture" => crate::cli::device::capture_data(&sample_capture()),
@@ -415,15 +437,89 @@ mod payload_tests {
                     &sample_push_packages(),
                 ),
                 "device.app.list" => crate::cli::device::app_list_data(&sample_app_list()),
+                "device.app.install" => crate::cli::deploy::push_data(
+                    true,
+                    Some("3DK0124929000096"),
+                    &sample_push_packages(),
+                ),
+                "device.app.uninstall"
+                | "device.app.clear"
+                | "device.app.enable"
+                | "device.app.disable"
+                | "device.app.dump-dependencies"
+                | "device.app.attach"
+                | "device.app.detach"
+                | "device.app.appdebug"
+                | "device.app.send-memory-level"
+                | "device.app.quickfix"
+                | "device.app.compile"
+                | "device.app.copy-ap"
+                | "device.app.dump-shared"
+                | "device.app.dump-overlay"
+                | "device.app.dump-target-overlay" => {
+                    crate::cli::device::app_lifecycle_data(&sample_lifecycle_start())
+                }
+                "device.monkey" => crate::cli::device::sample_monkey_data(),
                 "test" => crate::cli::test::sample_data(),
                 "check" => crate::cli::project::sample_fmt_data(),
+                "check.filecheck" => crate::cli::project::sample_filecheck_data(),
                 "analyze" => crate::cli::analyze::sample_data(),
                 "analyze.elf-sign" => crate::cli::analyze::sample_elf_sign_data(),
                 "sign.elf" => crate::cli::sign::sample_sign_elf_data(),
+                "sign.verify" => crate::cli::sign::sample_sign_verify_data(),
+                "sign.verify-profile" => crate::sign::verify_profile::sample_payload(),
+                "sign.materials" => crate::sign::materials::sample_payload(),
+                "device.bugreport" => crate::device::bugreport::data(&sample_bugreport()),
+                "device.jpid" => crate::cli::device::jpid_data(&sample_jpid()),
+                "device.keygen" => crate::device::keygen::data(&sample_keygen()),
+                "device.param"
+                | "device.power"
+                | "device.event"
+                | "device.notification"
+                | "device.permission"
+                | "device.toybox"
+                | "device.devicedebug"
+                | "device.hiprofiler"
+                | "device.uinput" => crate::cli::device::tool_sample_data("hvolt.tool/v1"),
+                "device.media.query" => crate::cli::device::media_query_sample_data(),
                 other => panic!("{other}: a supported command without a payload builder"),
             };
             registry_schema::validate(&payload, &registry_schema::render(shape))
                 .unwrap_or_else(|problems| panic!("{}: {problems:?}", row.path));
+        }
+    }
+
+    fn sample_bugreport() -> crate::device::bugreport::BugreportRun {
+        crate::device::bugreport::BugreportRun {
+            text: "-------------------------------[base]-------------------------------\nBuildId: xxx\n"
+                .to_string(),
+            bytes: 70,
+            path: None,
+            sha256: None,
+        }
+    }
+
+    fn sample_jpid() -> crate::device::jdwp::JpidList {
+        crate::device::jdwp::JpidList {
+            pids: vec![1234],
+            entries: vec![crate::device::jdwp::JpidEntry {
+                pid: 1234,
+                process: "com.example.hello".to_string(),
+                tag: Some("debug".to_string()),
+            }],
+            raw: "1234 com.example.hello\n".to_string(),
+        }
+    }
+
+    fn sample_keygen() -> crate::device::keygen::KeyPairReport {
+        crate::device::keygen::KeyPairReport {
+            path: "key".to_string(),
+            public_path: "key.pub".to_string(),
+            algorithm: "RSA".to_string(),
+            bits: 3072,
+            private_bytes: 2484,
+            public_bytes: 625,
+            public_pem_len: 625,
         }
     }
 
@@ -615,6 +711,56 @@ mod payload_tests {
         }
     }
 
+    /// One deleted media asset.
+    fn sample_media_delete() -> crate::device::media_ops::MediaDelete {
+        crate::device::media_ops::MediaDelete {
+            uri: "file://media/Photo/5541/IMG_1796995519_476/hvolt-media-probe.png".to_string(),
+            argv: vec![
+                "mediatool".to_string(),
+                "delete".to_string(),
+                "file://media/Photo/5541/IMG_1796995519_476/hvolt-media-probe.png".to_string(),
+            ],
+            answer: "[SUCCESS] delete success.".to_string(),
+            raw_text: "[SUCCESS] delete success.".to_string(),
+        }
+    }
+
+    /// One exported media asset.
+    fn sample_media_export() -> crate::device::media_ops::MediaExport {
+        crate::device::media_ops::MediaExport {
+            target: "file://media/Photo/5541/IMG_1796995519_476/hvolt-media-probe.png".to_string(),
+            dest: "/data/local/tmp/hvolt-media-probe-export.png".to_string(),
+            argv: vec![
+                "mediatool".to_string(),
+                "recv".to_string(),
+                "file://media/Photo/5541/IMG_1796995519_476/hvolt-media-probe.png".to_string(),
+                "/data/local/tmp/hvolt-media-probe-export.png".to_string(),
+            ],
+            tables: vec!["Photos".to_string()],
+            files: vec!["/data/local/tmp/hvolt-media-probe-export.png".to_string()],
+            raw_text: "Table Name: Photos\n/data/local/tmp/hvolt-media-probe-export.png\n"
+                .to_string(),
+        }
+    }
+
+    /// One imported media asset whose registration was confirmed.
+    fn sample_media_import() -> crate::device::media_ops::MediaImport {
+        crate::device::media_ops::MediaImport {
+            local: "out/hvolt-media-probe.png".to_string(),
+            filename: "hvolt-media-probe.png".to_string(),
+            album: Some("Other".to_string()),
+            root: "/mnt/data/100/media_fuse/Photo".to_string(),
+            remote: "/mnt/data/100/media_fuse/Photo/Other/hvolt-media-probe.png".to_string(),
+            bytes: 238,
+            sha256: DIGEST.to_string(),
+            registered: true,
+            uri: Some(
+                "file://media/Photo/5541/IMG_1796995519_476/hvolt-media-probe.png".to_string(),
+            ),
+            query_note: None,
+        }
+    }
+
     /// One `hiperf list` capture: two categories plus one unsupported notice.
     fn sample_hlist() -> crate::device::perf_hlist::HlistReport {
         use crate::device::perf_hlist::{HlistCategory, HlistReport};
@@ -705,6 +851,9 @@ mod payload_tests {
                 "com.example.demo".to_string(),
             ],
             output: "start ability successfully.".to_string(),
+            pid: None,
+            level: None,
+            debug_state: None,
         }
     }
 
@@ -721,6 +870,9 @@ mod payload_tests {
                 "com.example.demo".to_string(),
             ],
             output: String::new(),
+            pid: None,
+            level: None,
+            debug_state: None,
         }
     }
 
@@ -1041,20 +1193,12 @@ mod payload_tests {
             "device.disconnect",
             "device.status",
             "device.wait",
-            "device.app",
-            "device.key",
-            "device.param",
-            "device.power",
-            "device.event",
-            "device.notification",
-            "device.permission",
-            "device.media",
             "device.admin",
+            "device.fport",
+            "device.rport",
             "deps.add",
             "deps.remove",
-            "deps.update",
             "deps.install",
-            "deps.info",
             "deps.check",
             "deps.publish",
             "sdk.install",
