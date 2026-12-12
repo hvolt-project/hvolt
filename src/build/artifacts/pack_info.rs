@@ -160,6 +160,7 @@ mod tests {
 
     fn module() -> ModuleConfig {
         ModuleConfig {
+            native: None,
             module: ModuleInfo {
                 extra: Default::default(),
                 router_map: Vec::new(),

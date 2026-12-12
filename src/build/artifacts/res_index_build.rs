@@ -33,8 +33,10 @@ pub(crate) struct Input<'a> {
 
 /// One resource found in a staged tree.
 struct Found {
-    /// Directory the resource came from, matched against `Input::sources`.
-    sources: String,
+    /// Position in `inputs`. Two scopes can share one record prefix (`applicationResource`
+    /// and the module both record `<module>/resources`), so the allocator groups by this
+    /// position, not by `sources`.
+    input_index: usize,
     qualifiers: Vec<Qualifier>,
     kind: ResourceType,
     name: String,
@@ -46,15 +48,25 @@ struct Found {
 /// This is the whole compile minus the file write, so `res_compile` can replace restool with
 /// one call. `preset` carries `ids_map/id_defined.json` so an incremental build keeps the ids
 /// it already handed out.
+///
+/// `start_id` is restool's `-e/--startId` mask the compile starts from (0x01000000 when the
+/// option is absent). The compiled module's rank moves from there, so every id in this file is
+/// `start_id + (module_id - 1) << 24 | counter`; see [`super::res_ids::assign_with`] for the
+/// measured evidence.
 pub(crate) fn compile(
     version: &str,
     module_id: u32,
     inputs: &[Input<'_>],
     preset: &std::collections::BTreeSet<(u32, String, u32)>,
+    start_id: u32,
 ) -> Result<ResourceIndex, String> {
     let mut found: Vec<Found> = Vec::new();
-    for input in inputs {
+    for (index, input) in inputs.iter().enumerate() {
+        let before = found.len();
         collect(input, &mut found)?;
+        for entry in &mut found[before..] {
+            entry.input_index = index;
+        }
     }
     // Group by input directory for the allocator: restool numbers directories in
     // `applicationResource -> moduleResources -> dependencies` order.
@@ -72,12 +84,9 @@ pub(crate) fn compile(
     for entry in &only {
         let _ = entry;
     }
-    let assigned = super::res_ids::assign_with(
-        module_id,
-        &groups_of(&only, inputs),
-        preset,
-        module_id << 24,
-    );
+    // restool's `-e` names the first module's mask; a later module's rank moves from there.
+    let base = start_id.saturating_add((module_id.saturating_sub(1)) << 24);
+    let assigned = super::res_ids::assign_with(module_id, &groups_of(&only, inputs), preset, base);
     let mut ids: std::collections::BTreeMap<(u32, String), u32> = Default::default();
     for (kind, name, id) in &assigned {
         ids.insert((kind.code(), name.clone()), *id);
@@ -92,10 +101,11 @@ fn groups_of(
 ) -> Vec<(GroupKind, Vec<(ResourceType, String)>)> {
     inputs
         .iter()
-        .map(|input| {
+        .enumerate()
+        .map(|(index, input)| {
             let mut items: Vec<(ResourceType, String)> = found
                 .iter()
-                .filter(|entry| entry.sources == input.sources)
+                .filter(|entry| entry.input_index == index)
                 .map(|entry| (entry.kind, entry.name.clone()))
                 .collect();
             items.sort_by_key(|(kind, name)| (kind.code(), name.clone()));
@@ -271,7 +281,7 @@ fn collect_elements(
                     continue;
                 };
                 out.push(Found {
-                    sources: input.sources.clone(),
+                    input_index: 0,
                     qualifiers: qualifiers.to_vec(),
                     kind,
                     name: name.to_string(),
@@ -372,7 +382,7 @@ fn collect_files(
         let mut bytes = value.into_bytes();
         bytes.push(0);
         out.push(Found {
-            sources: input.sources.clone(),
+            input_index: 0,
             qualifiers: qualifiers.to_vec(),
             kind,
             name: stem.to_string(),
@@ -461,6 +471,101 @@ pub(crate) fn type_named(name: &str) -> Option<ResourceType> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The app scope is numbered first, so the layered icon lands at 0x01000003.
+    #[test]
+    fn the_app_scope_is_numbered_before_the_module() {
+        let root = std::env::temp_dir().join(format!("hvolt-res-order-{}", std::process::id()));
+        let app = root.join("app-stage");
+        let module = root.join("res-stage");
+        std::fs::create_dir_all(app.join("base/media")).unwrap();
+        std::fs::create_dir_all(app.join("base/element")).unwrap();
+        std::fs::create_dir_all(module.join("base/media")).unwrap();
+        std::fs::create_dir_all(module.join("base/element")).unwrap();
+        for name in ["background.png", "foreground.png"] {
+            std::fs::write(app.join("base/media").join(name), b"png").unwrap();
+        }
+        std::fs::write(
+            app.join("base/media/layered_image.json"),
+            br#"{"layered-image":{"background":"$media:background","foreground":"$media:foreground"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("base/element/string.json"),
+            br#"{"string":[{"name":"app_name","value":"app"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(module.join("base/media/startIcon.png"), b"png").unwrap();
+        std::fs::write(
+            module.join("base/element/string.json"),
+            br#"{"string":[{"name":"EntryAbility_label","value":"entry"}]}"#,
+        )
+        .unwrap();
+        let inputs = [
+            Input {
+                kind: GroupKind::ApplicationResource,
+                dir: &app,
+                sources: "src/resources".into(),
+            },
+            Input {
+                kind: GroupKind::ModuleResources,
+                dir: &module,
+                sources: "src/resources".into(),
+            },
+        ];
+        let index = compile(
+            "Restool 6.1.0.003",
+            1,
+            &inputs,
+            &std::collections::BTreeSet::new(),
+            0x0100_0000,
+        )
+        .expect("compile");
+        let icon = index
+            .configs
+            .iter()
+            .flat_map(|c| c.entries.iter())
+            .find(|e| e.name == "layered_image")
+            .expect("layered_image");
+        assert_eq!(icon.id, 0x01000003);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `start_id` is restool's `-e`: the first module's ids start at that mask. Measured
+    /// 2026-12-11 with `RestoolV2 6.1.0.003`: `startId = 0x02000000` moved every id of the
+    /// paintboard compile from 0x01xxxxxx to 0x02xxxxxx, one for one.
+    #[test]
+    fn a_start_id_moves_the_first_module_base() {
+        let root = std::env::temp_dir().join(format!("hvolt-res-start-{}", std::process::id()));
+        let module = root.join("res-stage");
+        std::fs::create_dir_all(module.join("base/element")).unwrap();
+        std::fs::write(
+            module.join("base/element/string.json"),
+            br#"{"string":[{"name":"app_name","value":"app"}]}"#,
+        )
+        .unwrap();
+        let inputs = [Input {
+            kind: GroupKind::ModuleResources,
+            dir: &module,
+            sources: "src/resources".into(),
+        }];
+        let index = compile(
+            "Restool 6.1.0.003",
+            1,
+            &inputs,
+            &std::collections::BTreeSet::new(),
+            0x0200_0000,
+        )
+        .expect("compile");
+        let entry = index
+            .configs
+            .iter()
+            .flat_map(|config| config.entries.iter())
+            .find(|entry| entry.name == "app_name")
+            .expect("app_name");
+        assert_eq!(entry.id, 0x0200_0000);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Compare a generated index with restool's for the same compile.
     ///

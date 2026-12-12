@@ -250,6 +250,7 @@ mod tests {
             NativeModuleConfig {
                 name: name.into(),
                 module_type: "native".into(),
+                native: None,
                 types: types.into(),
                 version: "1.0.0".into(),
                 version_code: 0,

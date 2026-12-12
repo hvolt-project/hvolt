@@ -6,27 +6,196 @@ use std::path::{Path, PathBuf};
 
 /// Create a Windows directory junction (no admin rights needed, unlike
 /// symlinks). Used to alias SDK version directories (`default` → `vX.Y.Z`).
+///
+/// A junction is an NTFS reparse point (`IO_REPARSE_TAG_MOUNT_POINT`) whose
+/// substitute name is `\??\<absolute target>`. It is installed in-process with
+/// `FSCTL_SET_REPARSE_POINT` on a handle to the link directory — no external
+/// process, no shell and no temporary file.
 #[cfg(windows)]
 #[allow(dead_code)] // Windows-only link helper, kept for the remote deploy path
 pub fn junction(link: &Path, target: &Path) -> Result<(), String> {
-    let out = std::process::Command::new("cmd")
-        .args([
-            "/C",
-            "mklink",
-            "/J",
-            &link.to_string_lossy(),
-            &target.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| format!("mklink spawn: {e}"))?;
-    if !out.status.success() {
+    let (substitute, print) = junction_names(target)?;
+    if std::fs::symlink_metadata(link).is_ok() {
         return Err(format!(
-            "junction {}: {}",
-            link.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            "junction {}: link path already exists",
+            link.display()
         ));
     }
-    Ok(())
+    // A reparse point is a property of a directory, so the link directory has
+    // to exist first; callers have already cleared the path.
+    std::fs::create_dir(link).map_err(|e| format!("junction {}: mkdir: {e}", link.display()))?;
+    match set_mount_point(link, &substitute, &print) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // A half-built attempt must not leave an empty directory behind.
+            let _ = std::fs::remove_dir(link);
+            Err(e)
+        }
+    }
+}
+
+/// The two UTF-16 names a mount-point reparse point stores: the substitute
+/// name (`\??\` + target), which is what the object manager follows, and the
+/// print name a shell shows. Only an absolute *local* path qualifies: a
+/// junction cannot point at a network share (Windows refuses one as well).
+#[cfg(windows)]
+fn junction_names(target: &Path) -> Result<(Vec<u16>, Vec<u16>), String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    fn units(bytes: &[u8]) -> Vec<u16> {
+        bytes.iter().map(|b| u16::from(*b)).collect()
+    }
+
+    let mut wide: Vec<u16> = target.as_os_str().encode_wide().collect();
+    for unit in wide.iter_mut() {
+        if *unit == u16::from(b"/"[0]) {
+            *unit = u16::from(b"\\"[0]);
+        }
+    }
+    // `\\?\C:\...` is a legal absolute spelling, but the reparse point stores
+    // the plain form (`\??\C:\...`), so drop the verbatim prefix first.
+    let verbatim = units(b"\\\\?\\");
+    if wide.starts_with(&verbatim) {
+        wide.drain(..verbatim.len());
+    }
+    let unc = units(b"\\\\");
+    if wide.starts_with(&unc) {
+        return Err(format!(
+            "junction target must be a local absolute path (a junction cannot point at a \
+             network share): {}",
+            target.display()
+        ));
+    }
+    // Absolute and drive-rooted: `C:\...` or `C:\`. Drive-relative `C:x`,
+    // rooted-without-drive `\x` and device paths are not junction targets.
+    let drive_rooted = wide.len() >= 3
+        && char::from_u32(u32::from(wide[0])).is_some_and(|c| c.is_ascii_alphabetic())
+        && wide[1] == u16::from(b":"[0])
+        && wide[2] == u16::from(b"\\"[0]);
+    if !drive_rooted {
+        return Err(format!(
+            "junction target must be an absolute path such as C:\\sdk\\v5: {}",
+            target.display()
+        ));
+    }
+    // `\??\` is the NT object-manager prefix for the target object namespace.
+    let mut substitute = units(b"\\??\\");
+    substitute.extend_from_slice(&wide);
+    Ok((substitute, wide))
+}
+
+/// Install the mount-point reparse point on the (fresh, empty) link directory.
+#[cfg(windows)]
+#[allow(unsafe_code)] // CreateFileW / DeviceIoControl / CloseHandle
+fn set_mount_point(link: &Path, substitute: &[u16], print: &[u16]) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+    use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    // REPARSE_DATA_BUFFER is an 8-byte header followed by the 8-byte
+    // MOUNTMNT_REPARSE_BUFFER header (four u16 offsets/lengths) and one UTF-16
+    // path buffer holding the substitute name, a NUL, the print name and a NUL.
+    const REPARSE_HEADER: usize = 8;
+    const MOUNT_POINT_HEADER: usize = 8;
+    let substitute_bytes = substitute.len() * 2;
+    let print_bytes = print.len() * 2;
+    let data_bytes = MOUNT_POINT_HEADER + substitute_bytes + 2 + print_bytes + 2;
+    let total_bytes = REPARSE_HEADER + data_bytes;
+    if total_bytes > MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize {
+        return Err(format!(
+            "junction {}: target path too long for a reparse point ({total_bytes} > \
+             {MAXIMUM_REPARSE_DATA_BUFFER_SIZE} bytes)",
+            link.display()
+        ));
+    }
+    // Every length fits a u16: the whole buffer is at most 16 KiB.
+    let mut buffer = Vec::with_capacity(total_bytes);
+    buffer.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buffer.extend_from_slice(&(data_bytes as u16).to_le_bytes());
+    buffer.extend_from_slice(&0u16.to_le_bytes()); // Reserved
+    buffer.extend_from_slice(&0u16.to_le_bytes()); // SubstituteNameOffset
+    buffer.extend_from_slice(&(substitute_bytes as u16).to_le_bytes());
+    buffer.extend_from_slice(&((substitute_bytes + 2) as u16).to_le_bytes()); // PrintNameOffset
+    buffer.extend_from_slice(&(print_bytes as u16).to_le_bytes());
+    for unit in substitute {
+        buffer.extend_from_slice(&unit.to_le_bytes());
+    }
+    buffer.extend_from_slice(&0u16.to_le_bytes());
+    for unit in print {
+        buffer.extend_from_slice(&unit.to_le_bytes());
+    }
+    buffer.extend_from_slice(&0u16.to_le_bytes());
+    debug_assert_eq!(buffer.len(), total_bytes);
+
+    let mut path: Vec<u16> = link.as_os_str().encode_wide().collect();
+    path.push(0);
+    // SAFETY: `path` is a NUL-terminated UTF-16 string; a null security
+    // descriptor and template handle are the documented CreateFileW defaults.
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            0,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "junction {}: open link directory: {}",
+            link.display(),
+            win32_error()
+        ));
+    }
+    let mut returned = 0u32;
+    // SAFETY: `handle` is the live directory handle opened above, `buffer` is a
+    // live `buffer.len()`-byte buffer, and `returned` is a live u32.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            FSCTL_SET_REPARSE_POINT,
+            buffer.as_ptr() as *const core::ffi::c_void,
+            buffer.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    // Read GetLastError before CloseHandle can overwrite it.
+    let failure = (ok == 0).then(win32_error);
+    // SAFETY: `handle` came from CreateFileW above and is closed exactly once.
+    let _ = unsafe { CloseHandle(handle) };
+    match failure {
+        Some(e) => Err(format!(
+            "junction {}: set reparse point: {e}",
+            link.display()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The last Win32 error on the calling thread: its code plus the message std renders
+/// from that code (no FormatMessage call of our own needed).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn win32_error() -> String {
+    // SAFETY: GetLastError has no preconditions; it reads thread state and must
+    // be called before the next Win32 call on this thread overwrites it.
+    let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    format!(
+        "{} (error {})",
+        std::io::Error::from_raw_os_error(code as i32),
+        code
+    )
 }
 
 /// Non-Windows fallback: a plain symlink serves the same aliasing purpose.
@@ -42,7 +211,9 @@ pub fn is_windows() -> bool {
     cfg!(windows)
 }
 
-/// True on macOS. Symmetric with [`is_windows`] so callers never spell out `cfg!` themselves.
+/// True on macOS. Test-only after the emulator/LSP removal (no production caller).
+/// Symmetric with [`is_windows`] so callers never spell out `cfg!` themselves.
+#[cfg(test)]
 pub fn is_macos() -> bool {
     cfg!(target_os = "macos")
 }
@@ -122,6 +293,7 @@ pub fn exe_names(base: &str) -> Vec<String> {
 }
 
 /// Find `<dir>/<name>(.exe)` under one or more candidate dirs.
+#[cfg(test)]
 pub fn find_in_dirs(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     for dir in dirs {
         for n in exe_names(name) {
@@ -286,8 +458,8 @@ mod tests {
         assert_eq!(n, 1);
         assert!(outdir.join("pkg/bin/tool").is_file());
         // unix exec bit preserved where applicable
-        if is_windows() { /* no unix modes */
-        } else {
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::PermissionsExt;
             let m = std::fs::metadata(outdir.join("pkg/bin/tool"))
                 .unwrap()
@@ -339,6 +511,34 @@ mod tests {
     #[test]
     fn home_dir_nonempty() {
         assert!(!home_dir().to_string_lossy().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_resolves_to_target() {
+        let root = std::env::temp_dir().join(format!("hvolt-junction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("target");
+        let link = root.join("link");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("marker.txt"), "ok").unwrap();
+        junction(&link, &target).unwrap();
+        // Contents resolve through the reparse point; removing the link removes
+        // only the junction, never the target.
+        assert!(link.is_dir());
+        assert!(link.join("marker.txt").is_file());
+        std::fs::remove_dir(&link).unwrap();
+        assert!(target.join("marker.txt").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_rejects_relative_and_share_targets() {
+        let link = std::env::temp_dir().join(format!("hvolt-junction-bad-{}", std::process::id()));
+        assert!(junction(&link, Path::new("relative\\dir")).is_err());
+        assert!(junction(&link, Path::new("\\\\server\\share\\dir")).is_err());
+        assert!(!link.exists(), "a rejected target must not create the link");
     }
 }
 

@@ -129,12 +129,20 @@ pub fn plan(name: &str) -> ScaffoldPlan {
         .replace("\"HelloWorld\"", &format!("\"{}\"", app_name))
         .replace("\"label\"", &format!("\"{}\"", app_name));
 
-    let res_base = format!("{}/resources/base", name);
+    // AppScope is the app-level resource scope (app label/icon); the module keeps its own
+    // resources. Putting both in the project root makes restool see only one scope, so
+    // `app.labelId`/`app.iconId` point at module ids and the launcher falls back to the
+    // generic puzzle/no-name entry.
+    let app_res_base = format!("{}/AppScope/resources/base", name);
+    let mod_res_base = format!("{}/src/resources/base", name);
+    let (app_strings, module_strings) = split_strings(&strings_json);
 
     let dirs = vec![
         format!("{}/pages", src),
-        format!("{}/element", res_base),
-        format!("{}/media", res_base),
+        format!("{}/element", app_res_base),
+        format!("{}/media", app_res_base),
+        format!("{}/element", mod_res_base),
+        format!("{}/media", mod_res_base),
     ];
 
     let files: Vec<(String, Vec<u8>)> = vec![
@@ -148,32 +156,33 @@ pub fn plan(name: &str) -> ScaffoldPlan {
             format!("{}/pages/Index.ets", src),
             INDEX_ETS.as_bytes().to_vec(),
         ),
+        (format!("{}/element/string.json", app_res_base), app_strings),
         (
-            format!("{}/element/string.json", res_base),
-            strings_json.into_bytes(),
-        ),
-        (
-            format!("{}/element/color.json", res_base),
-            COLORS_JSON.as_bytes().to_vec(),
-        ),
-        (
-            format!("{}/element/float.json", res_base),
-            FLOATS_JSON.as_bytes().to_vec(),
-        ),
-        (
-            format!("{}/media/layered_image.json", res_base),
+            format!("{}/media/layered_image.json", app_res_base),
             LAYERED_IMAGE_JSON.as_bytes().to_vec(),
         ),
         (
-            format!("{}/media/foreground.png", res_base),
+            format!("{}/media/foreground.png", app_res_base),
             FOREGROUND_PNG.to_vec(),
         ),
         (
-            format!("{}/media/background.png", res_base),
+            format!("{}/media/background.png", app_res_base),
             BACKGROUND_PNG.to_vec(),
         ),
         (
-            format!("{}/media/startIcon.png", res_base),
+            format!("{}/element/string.json", mod_res_base),
+            module_strings,
+        ),
+        (
+            format!("{}/element/color.json", mod_res_base),
+            COLORS_JSON.as_bytes().to_vec(),
+        ),
+        (
+            format!("{}/element/float.json", mod_res_base),
+            FLOATS_JSON.as_bytes().to_vec(),
+        ),
+        (
+            format!("{}/media/startIcon.png", mod_res_base),
             START_ICON_PNG.to_vec(),
         ),
         (
@@ -185,22 +194,46 @@ pub fn plan(name: &str) -> ScaffoldPlan {
     ScaffoldPlan { dirs, files }
 }
 
+/// Split the scaffold string table into the app scope (`app_name`) and the module's own
+/// strings. The two scopes are compiled separately; keeping `app_name` in the module table is
+/// what made the launcher miss the app label even though `module.json` carried a label id.
+fn split_strings(json: &str) -> (Vec<u8>, Vec<u8>) {
+    let value: serde_json::Value = serde_json::from_str(json).expect("scaffold strings JSON");
+    let mut app = Vec::new();
+    let mut module = Vec::new();
+    for entry in value
+        .get("string")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        if entry.get("name").and_then(|v| v.as_str()) == Some("app_name") {
+            app.push(entry);
+        } else {
+            module.push(entry);
+        }
+    }
+    let render = |entries: Vec<serde_json::Value>| {
+        serde_json::to_vec_pretty(&serde_json::json!({ "string": entries }))
+            .expect("serialize scaffold strings")
+    };
+    (render(app), render(module))
+}
+
 /// Execute the plan on disk.
 pub fn init(name: &str) {
     let plan = plan(name);
     let root = Path::new(name);
 
     if root.exists() {
-        eprintln!("Error: directory '{}' already exists", name);
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("IO", format!("directory {name:?} already exists"));
     }
 
     // FS errors are reported, not surfaced as panics
     if let Err(e) = create_scaffold_files(root, &plan) {
-        eprintln!("✗ {}", e);
         // remove what was already written — no half-scaffold left behind
         let _ = fs::remove_dir_all(root);
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("IO", e);
     }
 
     // Print summary
@@ -275,16 +308,16 @@ mod tests {
     #[test]
     fn plan_propagates_project_name_into_strings() {
         let p = plan("demo");
-        let s = file_content(&p, "element/string.json");
+        let app = file_content(&p, "AppScope/resources/base/element/string.json");
+        let module = file_content(&p, "src/resources/base/element/string.json");
         // regression: placeholders "HelloWorld"/"label" used to ship verbatim
-        assert!(
-            !s.contains("HelloWorld"),
-            "app_name placeholder leaked: {}",
-            s
-        );
-        assert!(!s.contains("\"label\""), "label placeholder leaked: {}", s);
-        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
-        let find = |name: &str| {
+        for s in [&app, &module] {
+            assert!(!s.contains("HelloWorld"), "placeholder leaked: {}", s);
+            assert!(!s.contains("\"label\""), "placeholder leaked: {}", s);
+        }
+        let app_v: serde_json::Value = serde_json::from_str(&app).unwrap();
+        let module_v: serde_json::Value = serde_json::from_str(&module).unwrap();
+        let find = |v: &serde_json::Value, name: &str| {
             v["string"]
                 .as_array()
                 .unwrap()
@@ -295,18 +328,28 @@ mod tests {
                 .unwrap()
                 .to_string()
         };
-        assert_eq!(find("app_name"), "demo");
-        assert_eq!(find("EntryAbility_label"), "demo");
+        assert_eq!(find(&app_v, "app_name"), "demo");
+        assert!(
+            !app.contains("EntryAbility_label"),
+            "module label leaked into AppScope: {}",
+            app
+        );
+        assert_eq!(find(&module_v, "EntryAbility_label"), "demo");
+        assert!(
+            !module.contains("app_name"),
+            "app_name must live in AppScope: {}",
+            module
+        );
     }
 
     #[test]
     fn plan_uses_basename_for_nested_name() {
         let p = plan("examples/my-app");
-        let s = file_content(&p, "element/string.json");
+        let app = file_content(&p, "AppScope/resources/base/element/string.json");
         assert!(
-            s.contains("\"my-app\""),
+            app.contains("\"my-app\""),
             "nested name not propagated: {}",
-            s
+            app
         );
         assert!(file_content(&p, "hvolt.toml").contains("name = \"my-app\""));
     }

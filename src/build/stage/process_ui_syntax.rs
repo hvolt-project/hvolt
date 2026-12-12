@@ -3070,11 +3070,17 @@ mod mask_source_gate {
     /// Every corpus file, both entries, byte-for-byte the same text.
     #[test]
     fn the_text_only_entry_answers_the_masked_text() {
+        let paths = ets_files();
         let mut files = 0usize;
         let mut differing: Vec<String> = Vec::new();
-        for path in ets_files() {
-            let Ok(source) = std::fs::read_to_string(&path) else {
-                continue;
+        let mut unreadable: Vec<String> = Vec::new();
+        for path in &paths {
+            let source = match std::fs::read_to_string(path) {
+                Ok(source) => source,
+                Err(error) => {
+                    unreadable.push(format!("{}: {error}", path.display()));
+                    continue;
+                }
             };
             files += 1;
             let with_tables = super::mask_builder_decorators_with_locals(&source).source;
@@ -3088,12 +3094,31 @@ mod mask_source_gate {
             }
         }
         println!("MASK-SOURCE files={files} differences={}", differing.len());
+        // A file the gate cannot read is a hole in the corpus, not a file to skip: name every
+        // one so a permission or encoding problem cannot shrink the measured set silently.
+        assert!(
+            unreadable.is_empty(),
+            "{} of {} corpus files could not be read: {unreadable:?}",
+            unreadable.len(),
+            paths.len()
+        );
         assert!(
             differing.is_empty(),
             "{} of {files} files differ: {differing:?}",
             differing.len()
         );
-        assert_eq!(files, 1759, "the corpus is the one the other gates measure");
+        assert_eq!(
+            files,
+            paths.len(),
+            "every scanned .ets must be read: {files} of {}",
+            paths.len()
+        );
+        // The corpus grows with new fixtures; that is an input change, not a regression. The
+        // lower bound is the one `typed_base_gate` uses to prove the scan reached the corpus.
+        assert!(
+            files > 1500,
+            "the corpus holds only {files} .ets files — the scan did not reach it"
+        );
     }
 }
 

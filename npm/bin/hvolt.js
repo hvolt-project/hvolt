@@ -4,7 +4,6 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
-const path = require("node:path");
 
 const SUPPORTED = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64"];
 
@@ -31,14 +30,7 @@ function binaryPath(key) {
   }
 }
 
-const key = platformKey();
-// The language server bundle ships in this (platform-independent) package; the
-// binary looks it up through HVOLT_LSP_SERVER.
-if (!process.env.HVOLT_LSP_SERVER) {
-  const bundled = path.join(__dirname, "..", "lsp", "dist", "server.cjs");
-  if (require("node:fs").existsSync(bundled)) process.env.HVOLT_LSP_SERVER = bundled;
-}
-const child = spawn(binaryPath(key), process.argv.slice(2), { stdio: "inherit" });
+const child = spawn(binaryPath(platformKey()), process.argv.slice(2), { stdio: "inherit" });
 
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(sig, () => {

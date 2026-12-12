@@ -30,5 +30,21 @@ pub fn main_entry() {
     support::platform::install_pipe_quiet_exit();
 
     let args = support::cli::parse();
-    cli::dispatch(args.command);
+    let json = support::cli::json_requested();
+    // Under `--json` the answer is one JSON object on stdout: human lines (from this command or
+    // any code below it) go to stderr, and a command that published no payload of its own still
+    // answers with the empty contract envelope at the end.
+    if json {
+        support::cli::divert_human_output();
+    }
+    match cli::dispatch(args.command) {
+        Ok(()) => {
+            if json && !support::cli::json_emitted() {
+                support::cli::emit(&support::result::Envelope::new(support::cli::command_id()));
+            }
+        }
+        // The terminal render for every failure: the embedder receives the same verdict inside
+        // the envelope, so the process status and the JSON can never disagree.
+        Err(error) => support::cli::report_and_exit(error),
+    }
 }

@@ -77,6 +77,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "2", default-features = false, features = ["tls", "gzip", "json"] }
 sha2 = "0.10"
+sha1 = "0.10"
 base64 = "0.22"
 rand = "0.8"
 # hdc wire protocol: RSA-3072 challenge-response, PKCS#1 v1.5 over SHA-256.
@@ -107,8 +108,31 @@ peg = { version = "0.8.5", optional = true }
 char-classes = { version = "0.3.4", optional = true }
 rowan-peg-utils = { version = "0.2.4", optional = true }
 
+# In-process SSH/SFTP for the cross-machine device-host transport. The old
+# path shelled out to `ssh`/`scp`; `src/device/target.rs` now speaks the wire
+# protocol itself so host-key policy, key/agent auth and chunked SFTP are
+# under our control. `ring` is already in the dependency graph via rustls, so
+# it is cheaper than the default aws-lc-rs backend; `rsa` keeps id_rsa usable.
+# MSRV stays at 1.85 (russh 0.62.x / russh-sftp 2.4.x).
+russh = { version = "0.62.7", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = "2.4.0"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Directory junctions are reparse points, so the Windows branch talks to
+# kernel32 directly (CreateFileW + FSCTL_SET_REPARSE_POINT) instead of spawning
+# `cmd /C mklink`. The features are exactly what those calls use.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_SystemServices",
+] }
 
 # ─── Code cleanliness gate (see CONTRIBUTING.md) ───
 # These hold for the whole crate; `cargo clippy --all-targets -- -D warnings`

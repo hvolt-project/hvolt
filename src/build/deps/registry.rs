@@ -137,6 +137,24 @@ pub fn ensure(registry: &str, name: &str, version: &str) -> Result<PathBuf, Stri
     Ok(dir)
 }
 
+/// The registry's metadata document for one package.
+///
+/// `deps info --remote` and `deps update --remote` read the same document `resolve_version`
+/// already reads; this is the one door onto it, so the network path stays in this module.
+pub(crate) fn document(registry: &str, name: &str) -> Result<serde_json::Value, String> {
+    metadata(registry, name)
+}
+
+/// A release's version parts, when it parses as one.
+pub(crate) fn parsed_version(text: &str) -> Option<Vec<u32>> {
+    parse_version(text)
+}
+
+/// Whether a release satisfies a range, with the same range grammar a manifest writes.
+pub(crate) fn range_satisfied(version: &str, range: &str) -> bool {
+    parse_version(version).is_some_and(|parsed| satisfies(&parsed, range))
+}
+
 /// Whether a version names one release rather than a range.
 fn is_exact(version: &str) -> bool {
     !version.is_empty()

@@ -360,6 +360,12 @@ impl crate::device::hdc_proto::Transport for UsbTransport {
         Ok(())
     }
 
+    /// No short polling slices: a bulk transfer that times out half way through its envelope
+    /// has already consumed those bytes, so callers use one read bounded by their own budget.
+    fn poll_slice(&self) -> Option<Duration> {
+        None
+    }
+
     fn set_session_id(&mut self, session_id: u32) {
         self.session_id = session_id;
     }

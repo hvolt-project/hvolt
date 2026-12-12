@@ -24,101 +24,279 @@ fn print_usb_detail(serial: &str) {
     }
 }
 
-pub fn list() {
-    // Native USB enumeration (nusb): HDCD interfaces over bulk endpoints.
-    // No external hdc is spawned.
-    #[cfg(feature = "usb")]
-    {
-        let usb = crate::device::usb::enumerate_hdcd();
-        if usb.is_empty() {
-            println!("(no device over USB)");
-        } else {
-            for d in &usb {
-                if std::env::var("HVOLT_USB_DEBUG").is_ok() {
-                    print_usb_detail(&d.serial);
-                }
-                println!("{}\t\tUSB\tConnected\tlocalhost", d.serial);
-            }
+/// One device row: enumerated over USB or taken from the persisted install target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeviceEntry {
+    pub serial: String,
+    /// `Connected` for a live USB device, `Configured` for a persisted target nobody probed.
+    pub state: String,
+    /// `USB` or `TCP`.
+    pub transport: String,
+    /// The legacy text column: `localhost` for USB, `target` for a configured address.
+    pub connection: String,
+    pub description: String,
+    /// `usb` or `config`.
+    pub source: String,
+}
+
+/// The whole answer of `device list`: rows plus the persisted target (if any).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DeviceList {
+    pub devices: Vec<DeviceEntry>,
+    pub target: Option<String>,
+}
+
+/// Pure assembly so the CLI and the tests share one rule: a configured target appears as a
+/// `Configured` row unless the same serial was already enumerated.
+///
+/// TCP rows come from the connected-target registry (see [`crate::device::tcp`]); they follow
+/// the USB rows and are deduplicated against them and against the configured target, so one
+/// address appears exactly once no matter which source knows it.
+pub(crate) fn assemble_full(
+    usb: Vec<DeviceEntry>,
+    target: Option<&str>,
+    tcp: Vec<DeviceEntry>,
+) -> DeviceList {
+    let target = target.map(str::to_string).filter(|text| !text.is_empty());
+    let mut devices = usb;
+    for entry in tcp {
+        if !devices.iter().any(|device| device.serial == entry.serial) {
+            devices.push(entry);
         }
     }
-    // Embedder build (ohos): the IDE reaches its own hdcd over TCP and there is no USB host
-    // stack to enumerate on, so the list starts from the persisted target.
-    #[cfg(not(feature = "usb"))]
-    println!("(USB transport not built in; targets come from ~/.hvolt/config.json)");
+    if let Some(addr) = &target {
+        if !devices.iter().any(|device| &device.serial == addr) {
+            devices.push(DeviceEntry {
+                serial: addr.clone(),
+                state: "Configured".to_string(),
+                transport: if addr.contains(':') { "TCP" } else { "USB" }.to_string(),
+                connection: "target".to_string(),
+                description: "persisted install target (not probed)".to_string(),
+                source: "config".to_string(),
+            });
+        }
+    }
+    DeviceList { devices, target }
+}
+
+/// USB rows plus the persisted target: the listing shape before TCP discovery existed.
+/// Only the tests name the two-source form; production always goes through `assemble_full`.
+#[cfg(test)]
+pub(crate) fn assemble(usb: Vec<DeviceEntry>, target: Option<&str>) -> DeviceList {
+    assemble_full(usb, target, Vec::new())
+}
+
+#[cfg(feature = "usb")]
+fn enumerate_entries() -> Vec<DeviceEntry> {
+    crate::device::usb::enumerate_hdcd()
+        .into_iter()
+        .map(|device| DeviceEntry {
+            serial: device.serial,
+            state: "Connected".to_string(),
+            transport: "USB".to_string(),
+            connection: "localhost".to_string(),
+            description: "HDCD USB device".to_string(),
+            source: "usb".to_string(),
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "usb"))]
+fn enumerate_entries() -> Vec<DeviceEntry> {
+    Vec::new()
+}
+
+/// Enumerate the USB bus, probe the TCP registry, and fold in the persisted target.
+///
+/// `device list` passes `probe = true`; `--no-probe` passes `false`, which lists the registry
+/// without contacting it.
+pub(crate) fn list_state_with_probe(probe: bool) -> DeviceList {
     let cfg = crate::sdk::manage::load_global_config();
-    if !cfg.device_target.is_empty() {
+    assemble_full(
+        enumerate_entries(),
+        Some(cfg.device_target.as_str()).filter(|text| !text.is_empty()),
+        crate::device::tcp::discover(probe),
+    )
+}
+
+/// Extra `-v` lines: one per row plus the target; the default text output is unchanged.
+pub(crate) fn verbose_lines(list: &DeviceList) -> Vec<String> {
+    let mut lines = Vec::new();
+    for device in &list.devices {
+        lines.push(format!(
+            "  {}\ttransport={} state={} connection={} source={} ({})",
+            device.serial,
+            device.transport,
+            device.state,
+            device.connection,
+            device.source,
+            device.description
+        ));
+    }
+    lines.push(match &list.target {
+        Some(target) => format!("  install target: {target}"),
+        None => "  install target: (none set)".to_string(),
+    });
+    lines
+}
+
+/// Print one listing: USB rows first, then the TCP registry rows, then the install target.
+/// A configured target that is not a live device stays JSON-only (it was never in the text
+/// listing); the rows printed here are devices some transport reports.
+pub(crate) fn list_text(list: &DeviceList) {
+    let usb: Vec<&DeviceEntry> = list
+        .devices
+        .iter()
+        .filter(|device| device.source == "usb")
+        .collect();
+    // Only when there is no device at all: an empty USB set with a TCP device listed is not
+    // "no device", and the line read as noise.
+    if list.devices.is_empty() {
+        println!("(no device)");
+    }
+    for device in usb {
+        if std::env::var("HVOLT_USB_DEBUG").is_ok() {
+            print_usb_detail(&device.serial);
+        }
         println!(
-            "install target: {} (from ~/.hvolt/config.json)",
-            cfg.device_target
+            "{}\t\tUSB\t{}\t{}",
+            device.serial, device.state, device.connection
         );
-    } else {
-        println!("install target: (none set — run `hvolt device connect <serial|ip:port>`)");
+    }
+    for device in list.devices.iter().filter(|device| device.source == "tcp") {
+        println!(
+            "{}\t\tTCP\t{}\t{}",
+            device.serial, device.state, device.connection
+        );
+    }
+    match &list.target {
+        Some(target) => println!("install target: {target} (from ~/.hvolt/config.json)"),
+        None => {
+            println!("install target: (none set — run `hvolt device connect <serial|ip:port>`)")
+        }
     }
 }
 
-/// TCP connect and/or record serial as the persistent install target.
+/// `device connect`: the `tconn` path (real session, registry record, install target).
 pub fn connect(addr: &str) {
-    crate::device::target::connect_and_save(addr).unwrap_or_else(|e| {
-        eprintln!("✗ Failed to connect: {}", e);
-        crate::support::cli_exit(1);
-    });
+    match crate::device::tcp::tconn(Some(addr), None, false) {
+        Ok(report) => {
+            println!("✓ connected {}", report.addr);
+            if !report.version.is_empty() {
+                println!("  daemon: {}", report.version);
+            }
+            if let Some(target) = report.target {
+                println!("  install target: {target}");
+            }
+        }
+        Err(e) => crate::support::cli::fail("DEVICE.TRANSPORT", e),
+    }
 }
 
-/// Register a cross-machine install target: build host ships HAP via scp and
-/// drives the device through the device host's hdc.
-pub fn set_remote(host: &str, serial: &str, hdc: &str) {
-    // ensure hvolt's dedicated channel key exists (never silently generated before)
-    let key = crate::device::target::device_key_path();
-    if !key.exists() {
-        std::process::Command::new("ssh-keygen")
-            .args([
-                "-t",
-                "ed25519",
-                "-f",
-                &key.to_string_lossy(),
-                "-N",
-                "",
-                "-C",
-                "hvolt-device-channel",
-                "-q",
-            ])
-            .status()
-            .ok();
-    }
-    // connectivity precheck: fail early with a specific error
-    let out = crate::device::target::ssh_run(host, "echo hvolt-ok");
-    match out {
-        Ok(o) if o.status.success() && String::from_utf8_lossy(&o.stdout).contains("hvolt-ok") => {}
-        Ok(o) => {
-            eprintln!(
-                "✗ ssh {} unreachable: {}",
-                host,
-                String::from_utf8_lossy(&o.stderr).trim()
-            );
-            eprintln!(
-                "  1) enable Remote Login on the device host (System Settings → General → Sharing)"
-            );
-            eprintln!("  2) trust this channel public key on the device host:");
-            if let Ok(pubk) = std::fs::read_to_string(format!("{}.pub", key.display())) {
-                eprintln!("     echo '{}' >> ~/.ssh/authorized_keys", pubk.trim());
-            }
-            crate::support::cli_exit(1);
-        }
-        Err(e) => {
-            eprintln!("✗ ssh probe failed: {}", e);
-            crate::support::cli_exit(1);
+// `hvolt device remote` retired with the CLI migration: the cross-machine ssh/scp deploy
+// helpers in `target.rs` stay `#![allow(dead_code)]` for the topology they document.
+
+#[cfg(test)]
+mod list_tests {
+    use super::{assemble, assemble_full, verbose_lines, DeviceEntry, DeviceList};
+
+    fn usb(serial: &str) -> DeviceEntry {
+        DeviceEntry {
+            serial: serial.to_string(),
+            state: "Connected".to_string(),
+            transport: "USB".to_string(),
+            connection: "localhost".to_string(),
+            description: "HDCD USB device".to_string(),
+            source: "usb".to_string(),
         }
     }
-    let mut cfg = crate::sdk::manage::load_global_config();
-    cfg.device_host = host.to_string();
-    cfg.device_target = serial.to_string();
-    cfg.device_hdc = hdc.to_string();
-    crate::sdk::manage::save_global_config(&cfg).unwrap_or_else(|e| {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(1);
-    });
-    println!(
-        "✓ Remote install target set: {} serial={} hdc={}",
-        host, serial, hdc
-    );
+
+    #[test]
+    fn no_devices_and_no_target_is_an_empty_list() {
+        let list = assemble(Vec::new(), None);
+        assert_eq!(list, DeviceList::default());
+        assert!(verbose_lines(&list)
+            .iter()
+            .any(|line| line.contains("(none set)")));
+    }
+
+    #[test]
+    fn an_empty_target_string_is_treated_as_no_target() {
+        let list = assemble(vec![usb("A")], Some(""));
+        assert_eq!(list.devices.len(), 1);
+        assert_eq!(list.target, None);
+    }
+
+    #[test]
+    fn a_configured_tcp_target_appears_as_its_own_row() {
+        let list = assemble(vec![usb("3DK")], Some("127.0.0.1:5555"));
+        assert_eq!(list.devices.len(), 2);
+        let row = &list.devices[1];
+        assert_eq!(row.serial, "127.0.0.1:5555");
+        assert_eq!(row.state, "Configured");
+        assert_eq!(row.transport, "TCP");
+        assert_eq!(row.connection, "target");
+        assert_eq!(row.source, "config");
+        assert_eq!(list.target.as_deref(), Some("127.0.0.1:5555"));
+        let lines = verbose_lines(&list);
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("transport=TCP") && line.contains("state=Configured")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("install target: 127.0.0.1:5555")));
+    }
+
+    #[test]
+    fn a_target_that_is_already_enumerated_is_not_duplicated() {
+        let list = assemble(vec![usb("3DK0124929000096")], Some("3DK0124929000096"));
+        assert_eq!(list.devices.len(), 1);
+        assert_eq!(list.devices[0].state, "Connected");
+        assert_eq!(list.devices[0].source, "usb");
+    }
+
+    fn tcp(addr: &str, state: &str) -> DeviceEntry {
+        DeviceEntry {
+            serial: addr.to_string(),
+            state: state.to_string(),
+            transport: "TCP".to_string(),
+            connection: addr.to_string(),
+            description: "registered TCP connection".to_string(),
+            source: "tcp".to_string(),
+        }
+    }
+
+    #[test]
+    fn tcp_rows_follow_usb_rows() {
+        let list = assemble_full(
+            vec![usb("3DK")],
+            None,
+            vec![tcp("10.0.0.2:8710", "Connected")],
+        );
+        assert_eq!(list.devices.len(), 2);
+        assert_eq!(list.devices[0].source, "usb");
+        assert_eq!(list.devices[1].source, "tcp");
+        assert_eq!(list.devices[1].transport, "TCP");
+        assert_eq!(list.devices[1].state, "Connected");
+    }
+
+    #[test]
+    fn a_probed_tcp_row_wins_over_the_config_row() {
+        let list = assemble_full(
+            Vec::new(),
+            Some("10.0.0.2:8710"),
+            vec![tcp("10.0.0.2:8710", "Connected")],
+        );
+        assert_eq!(list.devices.len(), 1, "one address, one row");
+        assert_eq!(list.devices[0].state, "Connected");
+        assert_eq!(list.devices[0].source, "tcp");
+        assert_eq!(list.target.as_deref(), Some("10.0.0.2:8710"));
+    }
+
+    #[test]
+    fn a_serial_named_by_both_usb_and_tcp_appears_once() {
+        let list = assemble_full(vec![usb("3DK")], None, vec![tcp("3DK", "Connected")]);
+        assert_eq!(list.devices.len(), 1);
+        assert_eq!(list.devices[0].source, "usb");
+    }
 }

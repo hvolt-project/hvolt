@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::sdk::manage::SdkEnv;
-use crate::support::config::{AppConfig, ModuleConfig};
+use crate::support::config::{AppConfig, ModuleConfig, NativeOptions};
 
 /// Module-relative sources the reference compiles the entry module from: every page route,
 /// every ability and the module's own entry. `loader.json`'s `compileEntry` (pages and
@@ -132,24 +132,44 @@ fn collect_prebuilt_libs(
 fn build_module_native(
     sdk_root: &Path,
     project_dir: &Path,
-    name: &str,
+    dir: &str,
+    module_name: &str,
+    native: Option<&NativeOptions>,
+    build_type: &str,
     out_dir: &Path,
 ) -> Result<Vec<std::path::PathBuf>, String> {
+    let module_root = project_dir.join(dir);
+    let build_dir = out_dir
+        .parent()
+        .unwrap_or(out_dir)
+        .join(format!(".native-build-{dir}"));
+
+    // A declared `[native]` owns the whole native step: direct by default, explicit CMake
+    // when `cmake` is present. This is not a second production path; it replaces the
+    // legacy `<module>/cpp/CMakeLists.txt` convention for that module.
+    if native.is_some() {
+        return crate::build::artifacts::native_compile::build_one(
+            sdk_root,
+            module_name,
+            &module_root,
+            native,
+            &build_dir,
+            build_type,
+            out_dir,
+        );
+    }
+
     let libs = out_dir.join("arm64-v8a");
     std::fs::create_dir_all(&libs).map_err(|e| format!("mkdir {}: {e}", libs.display()))?;
     let mut produced = Vec::new();
-    let module_dir = std::path::absolute(project_dir.join(name).join("cpp"))
-        .map_err(|e| format!("absolute {name}: {e}"))?;
+    let module_dir =
+        std::path::absolute(module_root.join("cpp")).map_err(|e| format!("absolute {dir}: {e}"))?;
     if module_dir.join("CMakeLists.txt").exists() {
-        let build_dir = out_dir
-            .parent()
-            .unwrap_or(out_dir)
-            .join(format!(".native-build-{name}"));
         let built = crate::build::artifacts::native_compile::build(
             sdk_root,
             &module_dir,
             &build_dir,
-            "Debug",
+            build_type,
         )?;
         if let Err(e) = crate::build::artifacts::native_compile::strip(sdk_root, &built) {
             println!("  (strip skipped: {e})");
@@ -187,6 +207,8 @@ struct PlannedPackage {
     out_dir: std::path::PathBuf,
     /// The staged module trees whose sources go into this package's abc.
     abc_modules: Vec<String>,
+    /// The module's `[native]` declaration; None = the legacy `<module>/cpp/CMakeLists.txt`.
+    native: Option<NativeOptions>,
 }
 
 impl PlannedPackage {
@@ -201,6 +223,7 @@ impl PlannedPackage {
 }
 
 fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig, SdkEnv), String> {
+    crate::build::diagnostics::reset();
     let root_toml = project_dir.join("hvolt.toml");
     // `from_file` returns the file as written; the product's overrides are resolved here, once,
     // so every stage below reads one effective config.
@@ -223,6 +246,17 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     let out_root = project_dir.join("build/hvolt-out");
     let sdk_root =
         crate::sdk::manage::sdk_root().ok_or_else(|| "no SDK root resolved".to_string())?;
+    // The SDK's since/syscap hooks run over the sources this build is about to compile: a
+    // finding is a warning about the package, and the run needs nothing the compiler produces.
+    // The reference reads the same two documents during its TypeScript pass (`ets-loader`'s
+    // `fast_build/system_api/`); hvolt reads them here, once per build, and reports only when
+    // `HVOLT_TS_CHECKER` asks for it (see `ts_checker::REPORT_ENV`).
+    crate::build::deps::ts_checker::report_build(
+        project_dir,
+        &sdk_env.ohos_sdk,
+        &app_config,
+        &modules,
+    );
 
     // 1) one package per module type.
     //
@@ -309,6 +343,7 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
                 out_root.join(&cfg.module.name)
             },
             abc_modules,
+            native: cfg.native.clone(),
         });
     }
     if planned.is_empty() {
@@ -319,25 +354,32 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     }
 
     // A native module lives where its `[dependencies]` entry says (`path = "mylib"`), not at
-    // a fixed `libs/<name>`; `hvolt import` writes the former.
-    let native_names: Vec<(String, std::path::PathBuf)> = native
+    // a fixed `libs/<name>`; `hvolt import` writes the former. The parsed `[native]` block is
+    // carried through so a direct target does not fall back to the legacy CMake convention.
+    let native_build_type = if app_config.app.build_mode.eq_ignore_ascii_case("release") {
+        "Release"
+    } else {
+        "Debug"
+    };
+    let native_modules: Vec<(String, std::path::PathBuf, Option<NativeOptions>)> = native
         .iter()
-        .map(|(name, _)| {
+        .map(|(name, cfg)| {
             let dir = app_config
                 .dependencies
                 .get(name)
                 .and_then(|dep| dep.path.as_deref())
                 .map(|path| project_dir.join(path))
                 .unwrap_or_else(|| project_dir.join("libs").join(name));
-            (name.clone(), dir)
+            (cfg.name.clone(), dir, cfg.native.clone())
         })
         .collect();
     let primary_out = planned[0].out_dir.clone();
     let produced = crate::ffi::report::timed("native", || {
-        crate::build::artifacts::native_compile::build_all(
+        crate::build::artifacts::native_compile::build_all_with(
             &sdk_root,
-            &native_names,
+            &native_modules,
             &primary_out.join("libs"),
+            native_build_type,
         )
     })?;
     if !produced.is_empty() {
@@ -349,13 +391,30 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     let mut libs_by_out: std::collections::BTreeMap<std::path::PathBuf, Vec<std::path::PathBuf>> =
         std::collections::BTreeMap::new();
     libs_by_out.insert(primary_out.clone(), produced.clone());
+    // Standalone native deps all land in the primary package; remember whether any of them
+    // needs the shared C++ runtime before deciding to inject `libc++_shared.so`.
+    let standalone_shared_stl = native.iter().any(|(_, cfg)| {
+        cfg.native
+            .as_ref()
+            .map(|o| o.uses_shared_stl())
+            .unwrap_or(true)
+    });
+
     // 2) native libs, per package: a package carries only the `.so` files its own module ships,
     //    so a project without native code produces no `libs/` at all
     //    (`.scratch/multi-module/truth/entry/contents.txt` has none, while hvolt 26.0.0-9
     //    injected `libs/arm64-v8a/libc++_shared.so` into every package).
     for (index, package) in planned.iter().enumerate() {
         let libs_dir = package.out_dir.join("libs");
-        let built = build_module_native(&sdk_root, project_dir, &package.dir, &libs_dir)?;
+        let built = build_module_native(
+            &sdk_root,
+            project_dir,
+            &package.dir,
+            &package.name,
+            package.native.as_ref(),
+            native_build_type,
+            &libs_dir,
+        )?;
         let prebuilt = collect_prebuilt_libs(project_dir, &package.dir, &libs_dir)?;
         if !built.is_empty() {
             println!("✓ native lib(s) from <module>/cpp: {}", built.len());
@@ -387,8 +446,10 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
         // not: the plain ArkTS project's `entry-default-unsigned.hap` carries no `.so`. The legacy
         // chain injected the C++ runtime unconditionally and the hello-world baseline recorded
         // it; that baseline belongs to the old behaviour, not to the reference.
+        let package_had_built = !built.is_empty();
+        let package_had_prebuilt = !prebuilt.is_empty();
         let has_native =
-            !built.is_empty() || !prebuilt.is_empty() || (index == 0 && !produced.is_empty());
+            package_had_built || package_had_prebuilt || (index == 0 && !produced.is_empty());
         let mut files = libs_by_out.remove(&package.out_dir).unwrap_or_default();
         files.extend(built);
         files.extend(prebuilt);
@@ -398,14 +459,26 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
         let already_carries_runtime = files
             .iter()
             .any(|f| f.file_name().is_some_and(|n| n == "libc++_shared.so"));
-        if has_native && !already_carries_runtime {
-            if let Some(runtime) = crate::build::artifacts::native_compile::cxx_runtime(&sdk_root) {
-                let abi_dir = libs_dir.join("arm64-v8a");
-                std::fs::create_dir_all(&abi_dir)
-                    .map_err(|e| format!("mkdir {}: {e}", abi_dir.display()))?;
-                let dest = abi_dir.join("libc++_shared.so");
-                std::fs::copy(&runtime, &dest)
-                    .map_err(|e| format!("copy {}: {e}", runtime.display()))?;
+        // A `stl = "c++_static"` or `"none"` module must not pull `libc++_shared.so` into
+        // the package. The legacy/CMake path has no `[native]` declaration and keeps the
+        // historical shared default.
+        let inline_shared_stl = package.native.as_ref().map(|o| o.uses_shared_stl());
+        let standalone_contributes = index == 0 && !produced.is_empty();
+        let needs_shared_stl = match inline_shared_stl {
+            Some(shared) => shared || (standalone_contributes && standalone_shared_stl),
+            // No `[native]` on this package: a legacy inline CMake target or a prebuilt
+            // tree keeps the shared default, while a standalone `stl = "none"` module
+            // does not. A mix needs the runtime for the legacy/prebuilt part.
+            None => {
+                package_had_built
+                    || package_had_prebuilt
+                    || (standalone_contributes && standalone_shared_stl)
+            }
+        };
+        if has_native && needs_shared_stl && !already_carries_runtime {
+            if let Some(dest) = crate::build::artifacts::native_compile::inject_shared_runtime(
+                &sdk_root, &libs_dir,
+            )? {
                 files.push(dest);
             }
         }
@@ -628,6 +701,18 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
     // cleared first.
     let _ = std::fs::remove_dir_all(&ts_root);
     std::fs::create_dir_all(&ts_root).map_err(|e| format!("mkdir {}: {}", ts_root.display(), e))?;
+    // Clean the staging tree on every exit path (success or `?`), not only on the next run:
+    // an empty `hvolt-ets-<pid>` left under the process temp dir accumulates. `HVOLT_KEEP_TS`
+    // keeps the old debugging behaviour.
+    struct TempEtsRoot(std::path::PathBuf);
+    impl Drop for TempEtsRoot {
+        fn drop(&mut self) {
+            if std::env::var_os("HVOLT_KEEP_TS").is_none() {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+    let _temp_ets_root = TempEtsRoot(ts_root.clone());
     // One abc per package, at each package's own `ets/modules.abc`.
     let mut abc_paths: Vec<std::path::PathBuf> = Vec::new();
     for package in &planned {
@@ -753,6 +838,12 @@ fn native_build(project_dir: &Path, product: Option<&str>) -> Result<(AppConfig,
         crate::ffi::report::timed("pack", || {
             crate::build::artifacts::hap_pack::pack(&inputs, &unsigned)
         })?;
+        // The package this stage wrote is evidence a caller can act on, so the envelope names
+        // it instead of leaving `artifacts` empty.
+        crate::ffi::report::artifact(
+            &unsigned.display().to_string(),
+            unsigned.metadata().map(|meta| meta.len()).unwrap_or(0),
+        );
         println!("✓ packed {}", unsigned.display());
     }
 
@@ -931,19 +1022,26 @@ pub fn build_and_sign(project_dir: &Path, product: Option<&str>) -> Result<(), S
 /// package or an absent device fails before that, and appending "check the certificate chain"
 /// to those sends the reader down the wrong path.
 pub(crate) fn report_push_failure(e: String) -> ! {
-    eprintln!("✗ {}", e);
-    if e.contains("INSTALL_") || e.contains("failed to install") {
-        eprintln!(
-            "  → order to check: signature trust (is the chain preinstalled on this device) \
-             → bundle identity (does the installed version share this signature) → profile \
-             validity → device constraints (space / disabled package manager)"
-        );
-        eprintln!(
-            "    runtime permission failures are not in this list — they come from the API, \
-             module declarations or ACL, not from re-signing"
-        );
-    }
-    crate::support::cli_exit(1);
+    // The wording of the device's own answer is the one signal that an install got that far,
+    // and it selects the hint only — never the code: every failure that reaches here involved
+    // the device.
+    let install_side = e.contains("INSTALL_") || e.contains("failed to install");
+    let error = crate::support::result::Error::new(
+        crate::support::result::Code::new("DEVICE.REMOTE")
+            .unwrap_or_else(|_| crate::support::result::Code::internal()),
+        e,
+    );
+    let error = if install_side {
+        error.hint(crate::support::result::Hint::suggestion(
+            "order to check: signature trust (is the chain preinstalled on this device) → bundle \
+             identity (does the installed version share this signature) → profile validity → \
+             device constraints (space / disabled package manager). Runtime permission failures \
+             are not in this list — they come from the API, module declarations or ACL.",
+        ))
+    } else {
+        error
+    };
+    crate::support::cli::report_and_exit(error)
 }
 
 pub fn run(project_dir: &Path, device: Option<&str>) {
@@ -969,27 +1067,15 @@ pub fn run(project_dir: &Path, device: Option<&str>) {
                 launch(device, &bundle, "EntryAbility");
                 return;
             }
-            Err(error) => {
-                eprintln!("✗ {error}");
-                if cfg!(feature = "agc-local") {
-                    eprintln!("  → run `hvolt build`, `hvolt sign`, then `hvolt push`.");
-                } else {
-                    // Name the whole chain: the reader may be at any step of it.
-                    eprintln!(
-                        "  → this build has no AppGallery Connect backend: `hvolt build`, \
-                         `hvolt sign --local`, then `hvolt push` (development boards and \
-                         emulators only), or add an [app.signing] table to hvolt.toml."
-                    );
-                }
-                crate::support::cli_exit(1);
-            }
+            // Nothing signed on this tree and no signing config to make one: the failure is a
+            // precondition of the deployment, not a device answer. The message already names
+            // the fix (`hvolt build`, then `hvolt sign --local`), so no second hint.
+            Err(error) => crate::support::cli::fail("SIGN.MATERIAL.MISSING", error),
         }
     }
 
-    let (app_config, sdk_env) = native_build(project_dir, None).unwrap_or_else(|e| {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(1);
-    });
+    let (app_config, sdk_env) = native_build(project_dir, None)
+        .unwrap_or_else(|e| crate::support::cli::fail("BUILD.FAILED", e));
     let product_name = app_config
         .resolved
         .as_ref()
@@ -1009,25 +1095,17 @@ pub fn run(project_dir: &Path, device: Option<&str>) {
                 install_packages(&packages, device).unwrap_or_else(|e| report_push_failure(e));
                 return;
             }
-            Err(error) => eprintln!("✗ {error}"),
+            // Same local precondition: the package `sign --local` writes is missing or predates
+            // the build, and no device has been contacted yet.
+            Err(error) => crate::support::cli::fail("SIGN.MATERIAL.MISSING", error),
         }
-        if cfg!(feature = "agc-local") {
-            eprintln!("  → run `hvolt build`, `hvolt sign`, then `hvolt push`.");
-        } else {
-            eprintln!(
-                "  → this build has no AppGallery Connect backend: `hvolt build`, \
-                 `hvolt sign --local`, then `hvolt push` (development boards and emulators \
-                 only), or add an [app.signing] table to hvolt.toml."
-            );
-        }
-        crate::support::cli_exit(1);
     };
     if signing.passwords_look_encoded() {
-        eprintln!(
-            "✗ Signing password looks DevEco-encoded (hex), not plaintext — `hvolt run` needs a \
-             signed package. Replace store_password/key_password in hvolt.toml."
+        crate::support::cli::fail(
+            "SIGN.MATERIAL",
+            "Signing password looks DevEco-encoded (hex), not plaintext — `hvolt run` needs a \
+             signed package. Replace store_password/key_password in hvolt.toml.",
         );
-        crate::support::cli_exit(1);
     }
     if let Err(e) = crate::sign::package::sign_app(
         &sdk_env,
@@ -1041,8 +1119,7 @@ pub fn run(project_dir: &Path, device: Option<&str>) {
         &signing.profile,
         &signing.sign_alg,
     ) {
-        eprintln!("✗ Sign failed: {}", e);
-        crate::support::cli_exit(1);
+        crate::support::cli::fail("SIGN.MATERIAL", format!("Sign failed: {e}"));
     }
 
     if let Err(e) = push_app(project_dir, device) {
@@ -1172,37 +1249,18 @@ fn install_package(package: &Path, device: Option<&str>) -> Result<(), String> {
 fn launch(device: Option<&str>, bundle: &str, entry: &str) {
     let target = match crate::device::target::resolve_target(device) {
         Ok(t) => t,
-        Err(e) => {
-            eprintln!("✗ {e}");
-            crate::support::cli_exit(1);
-        }
+        Err(e) => crate::support::cli::fail("DEVICE.NOT_CONFIGURED", e),
     };
     let command = format!("aa start -a {entry} -b {bundle}");
-    let identity = match crate::device::hdc_proto::HostIdentity::load_from_home() {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("✗ {e}");
-            crate::support::cli_exit(1);
-        }
-    };
-    match crate::device::hdc_proto::shell(
-        &target,
-        "Ver: 3.2.0",
-        &identity,
-        &command,
-        std::time::Duration::from_secs(60),
-    ) {
+    match crate::device::devtools::sh_line_at(&target, &command, std::time::Duration::from_secs(60))
+    {
         Ok(text) if !text.to_lowercase().contains("error") => {
             println!("✓ App launched: {}.{}", bundle, entry);
         }
         Ok(text) => {
-            eprintln!("✗ Launch failed: {}", text.trim());
-            crate::support::cli_exit(1);
+            crate::support::cli::fail("DEVICE.REMOTE", format!("Launch failed: {}", text.trim()))
         }
-        Err(e) => {
-            eprintln!("✗ Launch failed: {e}");
-            crate::support::cli_exit(1);
-        }
+        Err(e) => crate::support::cli::fail("DEVICE.REMOTE", format!("Launch failed: {e}")),
     }
 }
 
@@ -1412,7 +1470,7 @@ pub fn find_signed_packages(
     Ok(packages)
 }
 
-/// The newest signed HAP, for callers that inspect one package (`hvolt hap info`, localSign
+/// The newest signed HAP, for callers that inspect one package (localSign
 /// verification) and never install a bundle.
 pub fn find_signed_hap(project_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let mut packages = find_signed_packages(project_dir)?;

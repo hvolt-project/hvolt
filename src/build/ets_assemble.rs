@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::build::diagnostics::{self, BuildDiagnostic, Cause, Code, Group, Severity, Stage};
 use crate::build::lower::ets_transpile::TranspileOptions;
 use crate::build::stage::process_import::load_kit_configs;
 use crate::build::stage::trace::Switch;
@@ -1480,6 +1481,7 @@ pub fn assemble_packages(
     packages_out: &[AbcPackage<'_>],
     opts: &AssembleOptions<'_>,
 ) -> Result<Vec<std::path::PathBuf>, String> {
+    diagnostics::reset();
     let AssembleOptions {
         bundle,
         version,
@@ -2721,6 +2723,10 @@ pub fn assemble_packages(
             .cloned()
             .collect();
         write_source_maps(package.out_abc, package.entry_module, version, &entries)?;
+        // The reference stops here, before the package's abc exists. Keeping the check at this
+        // point preserves what a failed build leaves on disk: the maps and manifests, no abc.
+        fail_on_undefined()?;
+        fail_on_types()?;
         // A byte-code HAR's prebuilt `ets/modules.abc` used to be handed to the external merge
         // (`--enable-abc-input`). The in-tree writer has no abc-input merge, so such a build is
         // refused with the reason instead of writing an abc that silently lacks the package's
@@ -6736,8 +6742,6 @@ fn write_source_maps(
     std::fs::create_dir_all(&packaged).map_err(|e| format!("mkdir {}: {e}", packaged.display()))?;
     std::fs::write(packaged.join("sourceMaps.map"), &text)
         .map_err(|e| format!("write packaged sourceMaps.map: {e}"))?;
-    fail_on_undefined();
-    fail_on_types();
     Ok(())
 }
 
@@ -6880,8 +6884,19 @@ fn check_lowered(rel: &std::path::Path, source: &str, text: &str) {
             Some(position) => position,
             None => (diagnostic.line, diagnostic.column),
         };
-        eprintln!("ERROR 10505001 {file}:{line}:{column} Cannot find name '{bare}'.");
-        undefined_identifiers::bump();
+        let message = format!("Cannot find name '{bare}'.");
+        eprintln!("ERROR 10505001 {file}:{line}:{column} {message}");
+        diagnostics::record(
+            BuildDiagnostic::new(
+                Code::Arkts("10505001".to_string()),
+                Severity::Error,
+                Stage::Compile,
+                Group::Undefined,
+                message,
+            )
+            .at(file.clone(), line as u32, column as u32)
+            .cause(Cause::upstream("10505001")),
+        );
     }
 }
 
@@ -6917,27 +6932,17 @@ fn source_position(source: &str, name: &str, near_line: usize) -> Option<(usize,
         .min_by_key(|(at, _)| at.abs_diff(near_line))
 }
 
-mod undefined_identifiers {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static COUNT: AtomicUsize = AtomicUsize::new(0);
-
-    pub(super) fn bump() {
-        COUNT.fetch_add(1, Ordering::SeqCst);
+/// Fails the build if any file reported an undefined identifier. The count is the number of
+/// records the lowered pass wrote, so no counter can drift from what was reported.
+fn fail_on_undefined() -> Result<(), String> {
+    let total = diagnostics::count(Group::Undefined);
+    if total == 0 {
+        return Ok(());
     }
-
-    pub(super) fn total() -> usize {
-        COUNT.load(Ordering::SeqCst)
-    }
-}
-
-/// Fails the build if any file reported an undefined identifier.
-fn fail_on_undefined() {
-    let total = undefined_identifiers::total();
-    if total > 0 {
-        eprintln!("✗ {total} undefined identifier(s)");
-        crate::support::cli_exit(1);
-    }
+    Err(diagnostics::fail(
+        Stage::Compile,
+        format!("{total} undefined identifier(s)"),
+    ))
 }
 
 /// Reports the diagnostics the type pass proves, in the reference's console shape.
@@ -6966,16 +6971,19 @@ fn visual_pass(page: &std::path::Path, ets_root: &std::path::Path, source: &str)
             .to_string_lossy()
             .replace('\\', "/")
     );
-    let (spliced, diagnostics) = crate::build::stage::process_visual::apply(&file, source, &visual);
-    for line in &diagnostics {
-        eprintln!("{line}");
-    }
-    if !diagnostics.is_empty() {
-        // Both messages stop the reference's compile before it emits a tree, so they stop this
-        // one at the same place: `fail_on_types` reports and exits.
-        for _ in &diagnostics {
-            type_errors::bump();
-        }
+    let (spliced, findings) = crate::build::stage::process_visual::apply(&file, source, &visual);
+    for finding in &findings {
+        eprintln!("{finding}");
+        diagnostics::record(
+            BuildDiagnostic::new(
+                Code::ArktsFile,
+                Severity::Error,
+                Stage::Compile,
+                Group::TypeCheck,
+                finding.message,
+            )
+            .at(finding.file.clone(), 0, 0),
+        );
     }
     spliced
 }
@@ -7137,60 +7145,59 @@ fn check_types(rel: &std::path::Path, source: &str, dir: Option<&std::path::Path
     // 逐文件的三张表（T3 索引、被 import 的返回类型、被 import 的 `extends` 子句）加工程级模型
     // 合成一个 `FileModel`：入口只剩三个参数（ADR §2.1.2 的 `check_with_imports(file, source,
     // &model)`）。原来在这里分三步取表，现在三步都进了 `FileModel::for_source`，读法一行没改。
-    let diagnostics = crate::build::stage::program::current(|program| {
+    let findings = crate::build::stage::program::current(|program| {
         let model = crate::build::stage::program::FileModel::for_source(program, dir, source);
         crate::build::stage::ets_checker::check_with_imports(&file, source, &model)
     });
-    for diagnostic in diagnostics {
+    for diagnostic in findings {
+        let code = Code::arkts(diagnostic.code);
+        let severity = if diagnostic.severity == "ERROR" {
+            Severity::Error
+        } else {
+            Severity::Warning
+        };
+        let mut finding = BuildDiagnostic::new(
+            code.clone(),
+            severity,
+            Stage::Compile,
+            Group::TypeCheck,
+            diagnostic.message.clone(),
+        )
+        .at(
+            file.clone(),
+            diagnostic.line as u32,
+            diagnostic.column as u32,
+        );
+        if let Code::Arkts(native) = &code {
+            finding = finding.cause(Cause::upstream(native));
+        }
+        diagnostics::record(finding);
         eprintln!("{}", diagnostic.line());
-        if diagnostic.severity == "ERROR" {
-            type_errors::bump();
-        }
-        // The reference's FAQ line is printed by the ArkTS linter, not by every failing build:
-        // `fixtures/type-error` (one `arkts-*` rule) has it, `fixtures/kit-import-errors` (two
-        // type-level errors, no rule) does not — `COMPILE RESULT:FAIL {ERROR:3}` with no WARN.
-        // 有些 linter 规则的消息里没有 `(arkts-` 后缀（`10605999` 的「没有初始化器」），
-        // 参考侧仍打出 FAQ 行（`fixtures/ui-state-no-init`）。
-        if diagnostic.message.contains("(arkts-") || diagnostic.code == "10605999" {
-            type_errors::bump_linter();
-        }
-    }
-}
-
-mod type_errors {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static COUNT: AtomicUsize = AtomicUsize::new(0);
-    static LINTER: AtomicUsize = AtomicUsize::new(0);
-
-    pub(super) fn bump() {
-        COUNT.fetch_add(1, Ordering::SeqCst);
-    }
-
-    pub(super) fn bump_linter() {
-        LINTER.fetch_add(1, Ordering::SeqCst);
-    }
-
-    pub(super) fn total() -> usize {
-        COUNT.load(Ordering::SeqCst)
-    }
-
-    pub(super) fn linter_total() -> usize {
-        LINTER.load(Ordering::SeqCst)
     }
 }
 
 /// Fails the build if any file carried a diagnostic, and prints the reference's own summary
-/// warning once — it prints it whenever the linter reported anything.
-fn fail_on_types() {
-    let total = type_errors::total();
-    if total > 0 {
-        if type_errors::linter_total() > 0 {
-            eprintln!("WARN - -:-:- For details about ArkTS syntax errors, see FAQs");
-        }
-        eprintln!("✗ {total} type error(s)");
-        crate::support::cli_exit(1);
+/// warning once — it prints it whenever the linter reported anything. Both the count and the
+/// FAQ condition read the records the checker wrote.
+fn fail_on_types() -> Result<(), String> {
+    let total = diagnostics::count(Group::TypeCheck);
+    if total == 0 {
+        return Ok(());
     }
+    if diagnostics::linter_seen() {
+        eprintln!("WARN - -:-:- For details about ArkTS syntax errors, see FAQs");
+        diagnostics::record(BuildDiagnostic::new(
+            Code::ArktsFaq,
+            Severity::Warning,
+            Stage::Compile,
+            Group::Summary,
+            "For details about ArkTS syntax errors, see FAQs",
+        ));
+    }
+    Err(diagnostics::fail(
+        Stage::Compile,
+        format!("{total} type error(s)"),
+    ))
 }
 
 /// Pins that the synthesized modules' nodes are the ones the staged text used to produce.

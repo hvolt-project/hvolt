@@ -86,7 +86,7 @@ hvolt 不只是构建工具，它**定义**工程格式：`hvolt.toml` 加源码
 | `src/project/hap.rs` | HAP 内省（bundle/版本/权限） | `hap_info()` |
 | `src/project/doctor.rs` | 环境/SDK/设备/凭据一致性预检 | `run()` |
 | `src/device/registry.rs` | 设备枚举与管理 | `list()`, `connect()` |
-| `src/device/devtools.rs` | 设备侧操作（日志/截图/布局/文件/卸载），走原生设备协议 | `log()`, `screenshot()`, `file_send()`, `file_recv()`, `uninstall()` |
+| `src/device/{log,fault,file,file_dir,shell}.rs` | 设备侧操作（日志/故障/文件/远端命令），走原生设备协议 | `log::run/follow`, `fault::list/show/export`, `file::push/pull`, `shell::run` |
 | `src/device/usb.rs` | USB 传输层（nusb + USBHead 信封） | `UsbTransport::open()` |
 | `src/sign/sign_local.rs` | 本地签名链（开发板/模拟器） | — |
 
@@ -258,13 +258,14 @@ cargo test
 | `hvolt init <name>` | 生成新项目脚手架 |
 | `hvolt migrate [--from <dir>] [--out <dir>] [--dry-run]` | DevEco 工程 → hvolt 布局（只留 `hvolt.toml`）；同时列出表达不了的项 |
 | `hvolt build` | 编译（自建 ArkTS 链）、打包与签名（不依赖外部构建工具 / 包管理器 / JDK） |
-| `hvolt lsp --stdio` | 语言服务器（LSP over stdio），供编辑器/agent 集成 |
+| `hvolt pack` | 不重编译，从 build/ 中间产物按 hvolt.toml 重组装声明的 HAP（与 build 同一 pack/sign 实现） |
 | `hvolt skill list \| show <id>` | 列出/打印内嵌文档（hvolt-skill、clean-code、harmony-device-flow） |
 | `hvolt run` | 推送并启动当前包；配了 `[app.signing]` 时先 build + sign |
 | `hvolt clean` | 清理构建产物 |
 | `hvolt doctor` | 环境/SDK/工具/设备/凭据一致性预检（exit≠0 表示存在 ✗ 项） |
-| `hvolt log` | 设备 hilog：`--level/--bundle/-T tag/-D domain/-k 关键词/--crash/--follow/--tail`（bundle 过滤只有长选项 `--bundle`） |
-| `hvolt file send·recv` | 设备文件传输（完成判据 `FileTransfer finish`） |
+| `hvolt device log` | 设备 hilog：`--level/--bundle/-T tag/-D domain/-k 关键词/--crash/--follow/--tail/--out`（原始流与结构化事件并存；`--follow` 用流式跟随） |
+| `hvolt device fault list\|show\|export` | 故障记录：列表 / 读取正文 / 原子导出（`hidumper -e` 或 Faultlogger 双后端探测） |
+| `hvolt device file push·pull` | 设备文件传输（完成判据 `FileTransfer finish`；push 边读边发，pull `.part`+rename 原子落盘） |
 | `hvolt uninstall [bundle]` | 卸载（bundle 缺省取 hvolt.toml） |
 
 ### SDK 命令
@@ -285,7 +286,6 @@ cargo test
 | 命令 | 说明 |
 |---|---|
 | `hvolt check [PATH]` | 包侧质量门：重复文件、超大文件、后缀统计（缺省取最新 signed 包） |
-| `hvolt hap info [PATH]` | 读出 HAP 的 module.json / 条目数 / 大小 |
 | `hvolt clean` | 清掉 `build/` |
 
 ### 配置命令
@@ -301,7 +301,6 @@ cargo test
 | 命令 | 说明 |
 |---|---|
 | `hvolt check [--size-limit 2M]` | 包侧质量检查（直接读归档目录） |
-| `hvolt hap info` | HAP 内省（bundle/版本/权限） |
 
 ### 签名 / 部署 / 设备
 
@@ -311,10 +310,8 @@ cargo test
 | `hvolt sign --local [HAP]` | 官方公开测试链本地签名（**仅开发板/模拟器**；零售机装不上）。给了 `HAP` 时签该裸包，行为同上；**已带签名的包会被拒绝**（按包内 `META-INF` 判，不看文件名） |
 | `hvolt push [-d serial] [--hap FILE]` | 推送 newest `output/*-signed.hap` 并安装；`--hap` 指定任意位置的包文件，**未签名的包直接报错**而不是丢给设备 |
 | `hvolt screenshot -o x.jpeg [-d serial]` | 设备截图（设备侧输出 jpeg；`-o` 写 `.png` 也不会转码，落盘仍是 JPEG） |
-| `hvolt exec <addr> --shell '<cmd>'` | 在设备上执行一条 shell 命令，走设备链路不调 hdc 二进制。用于启动已装包：`aa start -a <ability> -b <bundle>`；`hvolt run` 会重读 hvolt.toml 重新构建，不能拿来启动已装包 |
 | `hvolt ui dump` | ArkUI 布局树 dump（uitest dumpLayout） |
-| `hvolt device list \| connect <host:port> \| remote` | 设备列表 / TCP 连接（tconn）/ 登记跨机安装目标 |
-| `hvolt emulator list\|start\|stop\|create\|delete\|images\|license` | 模拟器与系统镜像（**二进制与镜像随 DevEco Studio 分发**，仅 Windows/macOS；Linux 无官方二进制） |
+| `hvolt device list \| connect <host:port>` | 设备列表 / TCP 连接（tconn） |
 
 ### AGC
 
@@ -330,7 +327,6 @@ cargo test
 ```rust
 pub struct SdkEnv {
     pub ohos_sdk: PathBuf,          // SDK 根目录
-    pub emulator: Option<PathBuf>,  // 模拟器
 }
 ```
 

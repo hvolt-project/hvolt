@@ -405,6 +405,14 @@ pub fn sign(project_dir: &Path, apl: &str, kind: ProfileKind) -> Result<(), Stri
     }
 
     let chain = test_chain(&bundle, apl, kind)?;
+    // SIG-01: the identity the localSign chain carries, with its fingerprints, before signing.
+    let (identity, policy) = crate::sign::cert_policy::describe_certificate_file(
+        &chain.app_pem,
+        crate::sign::cert_policy::Purpose::CodeSigning,
+    );
+    for line in identity.iter().chain(policy.iter()) {
+        println!("  {line}");
+    }
     crate::sign::package::sign_app(
         &chain.env,
         project_dir,
@@ -420,6 +428,10 @@ pub fn sign(project_dir: &Path, apl: &str, kind: ProfileKind) -> Result<(), Stri
 
     // acceptance: verify the FINAL package, not the logs (skill discipline)
     let signed = crate::build::deps::pipeline::find_signed_hap(project_dir)?;
+    crate::ffi::report::artifact(
+        &signed.display().to_string(),
+        signed.metadata().map(|meta| meta.len()).unwrap_or(0),
+    );
     verify_package(&chain.env, &signed)
 }
 
@@ -451,6 +463,13 @@ pub fn sign_external(
     );
 
     let chain = test_chain(&bundle, apl, kind)?;
+    let (identity, policy) = crate::sign::cert_policy::describe_certificate_file(
+        &chain.app_pem,
+        crate::sign::cert_policy::Purpose::CodeSigning,
+    );
+    for line in identity.iter().chain(policy.iter()) {
+        println!("  {line}");
+    }
     let materials = crate::sign::package::Materials {
         store_file: &chain.p12,
         store_password: TEST_P12_PWD,
@@ -461,6 +480,10 @@ pub fn sign_external(
         sign_alg: crate::sign::package::DEFAULT_SIGN_ALG,
     };
     let out = crate::sign::package::sign_file(&chain.env, hap, &materials)?;
+    crate::ffi::report::artifact(
+        &out.display().to_string(),
+        out.metadata().map(|meta| meta.len()).unwrap_or(0),
+    );
 
     verify_package(&chain.env, &out)
 }

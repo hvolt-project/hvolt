@@ -102,18 +102,37 @@ pub fn discover_modules(root: &Path, app_config: &AppConfig) -> Result<ModuleSet
         }
         let toml = dep_dir.join("hvolt.toml");
         if !toml.exists() {
-            errors.push(format!(
+            let message = format!(
                 "dependency '{}' declared but no hvolt.toml at {}",
                 dep_name,
                 dep_dir.display()
-            ));
+            );
+            crate::build::diagnostics::dependency_failure(
+                root,
+                dep_name,
+                Some("path"),
+                message.clone(),
+                crate::build::diagnostics::Cause::io(format!(
+                    "no hvolt.toml at {}",
+                    dep_dir.display()
+                )),
+            );
+            errors.push(message);
             continue;
         }
         // Read raw toml to check type first
         let raw = match std::fs::read_to_string(&toml) {
             Ok(c) => c,
             Err(e) => {
-                errors.push(format!("cannot read {}: {}", toml.display(), e));
+                let message = format!("cannot read {}: {}", toml.display(), e);
+                crate::build::diagnostics::dependency_failure(
+                    root,
+                    dep_name,
+                    None,
+                    message.clone(),
+                    crate::build::diagnostics::Cause::io(e.to_string()),
+                );
+                errors.push(message);
                 continue;
             }
         };

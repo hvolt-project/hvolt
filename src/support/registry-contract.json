@@ -1,0 +1,2101 @@
+{
+  "schema": "hvolt.registry-contract/v1",
+  "command_count": 174,
+  "capability_count": 64,
+  "shape_count": 135,
+  "event_count": 6,
+  "commands": [
+    {
+      "path": "abc-records",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "agc",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "agc.cert",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.certs",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.certs.delete",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.device",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.device.add",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.device.delete",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.devices",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "agc.login",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.logout",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.profile",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.sign",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "agc.whoami",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-07"
+      ]
+    },
+    {
+      "path": "analyze",
+      "support": "supported",
+      "data": "analyze.data",
+      "events": [],
+      "capabilities": [
+        "ANA-01",
+        "ANA-06",
+        "ANA-11",
+        "ANA-12",
+        "BLD-02",
+        "PKG-08"
+      ]
+    },
+    {
+      "path": "analyze.disasm",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "analyze.dwarf",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "analyze.elf-sign",
+      "support": "supported",
+      "data": "analyze.elf-sign.data",
+      "events": [],
+      "capabilities": [
+        "SIG-05"
+      ]
+    },
+    {
+      "path": "analyze.idl",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "analyze.lint",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "analyze.rawheap",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "analyze.rawheap-json",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "analyze.symbolize",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "analyze.syscap",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "analyze.taihe",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "assemble-ets",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "assemble-hap",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "build",
+      "support": "supported",
+      "data": "build.data",
+      "events": [],
+      "capabilities": [
+        "ANA-10",
+        "BLD-01",
+        "BLD-03",
+        "BLD-05",
+        "BLD-08",
+        "PKG-07"
+      ]
+    },
+    {
+      "path": "build-native",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "check",
+      "support": "supported",
+      "data": "check.fmt.data",
+      "events": [],
+      "capabilities": [
+        "BLD-06",
+        "BLD-09",
+        "BLD-12",
+        "NAT-03",
+        "NAT-05"
+      ]
+    },
+    {
+      "path": "check.filecheck",
+      "support": "supported",
+      "data": "check.filecheck.data",
+      "events": [],
+      "capabilities": [
+        "NAT-03"
+      ]
+    },
+    {
+      "path": "clean",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "compile-abc",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "compile-ets",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "config",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "config.get",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "config.set",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "config.unset",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "dep",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "dep.fetch",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "dep.sync",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "deps",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "deps.add",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.check",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.info",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.install",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.list",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.prune",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.publish",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.remove",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.root",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.script",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.update",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "deps.verify",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "deps.version",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "BLD-11"
+      ]
+    },
+    {
+      "path": "device",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "device.admin",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-11"
+      ]
+    },
+    {
+      "path": "device.app",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-05",
+        "DEV-18",
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.appdebug",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-18"
+      ]
+    },
+    {
+      "path": "device.app.attach",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-18"
+      ]
+    },
+    {
+      "path": "device.app.clear",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.compile",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.copy-ap",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.detach",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-18"
+      ]
+    },
+    {
+      "path": "device.app.disable",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.dump-dependencies",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.dump-overlay",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.dump-shared",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.dump-target-overlay",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.enable",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.force-stop",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-18"
+      ]
+    },
+    {
+      "path": "device.app.info",
+      "support": "supported",
+      "data": "device.app.info.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.install",
+      "support": "supported",
+      "data": "push.data",
+      "events": [],
+      "capabilities": [
+        "DEV-05",
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.list",
+      "support": "supported",
+      "data": "device.app.list.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.quickfix",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.app.send-memory-level",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-18"
+      ]
+    },
+    {
+      "path": "device.app.start",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-18"
+      ]
+    },
+    {
+      "path": "device.app.stop",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-18"
+      ]
+    },
+    {
+      "path": "device.app.uninstall",
+      "support": "supported",
+      "data": "device.app.lifecycle.data",
+      "events": [],
+      "capabilities": [
+        "DEV-05",
+        "DEV-19"
+      ]
+    },
+    {
+      "path": "device.bugreport",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-08"
+      ]
+    },
+    {
+      "path": "device.capture",
+      "support": "supported",
+      "data": "device.capture.data",
+      "events": [],
+      "capabilities": [
+        "DEV-16"
+      ]
+    },
+    {
+      "path": "device.checkserver",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "device.connect",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-02"
+      ]
+    },
+    {
+      "path": "device.devicedebug",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-28"
+      ]
+    },
+    {
+      "path": "device.diag",
+      "support": "tested",
+      "data": "device.diag.data",
+      "events": [],
+      "capabilities": [
+        "DEV-08"
+      ]
+    },
+    {
+      "path": "device.disconnect",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-02"
+      ]
+    },
+    {
+      "path": "device.discover",
+      "support": "tested",
+      "data": "device.discover.data",
+      "events": [],
+      "capabilities": [
+        "DEV-01"
+      ]
+    },
+    {
+      "path": "device.event",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-22"
+      ]
+    },
+    {
+      "path": "device.fault",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-13F"
+      ]
+    },
+    {
+      "path": "device.fault.export",
+      "support": "supported",
+      "data": "device.fault.data",
+      "events": [],
+      "capabilities": [
+        "DEV-13F"
+      ]
+    },
+    {
+      "path": "device.fault.list",
+      "support": "supported",
+      "data": "device.fault.data",
+      "events": [],
+      "capabilities": [
+        "DEV-13F"
+      ]
+    },
+    {
+      "path": "device.fault.show",
+      "support": "supported",
+      "data": "device.fault.data",
+      "events": [],
+      "capabilities": [
+        "DEV-13F"
+      ]
+    },
+    {
+      "path": "device.file",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "device.file.pull",
+      "support": "supported",
+      "data": "device.file.pull.data",
+      "events": [],
+      "capabilities": [
+        "DEV-04"
+      ]
+    },
+    {
+      "path": "device.file.push",
+      "support": "supported",
+      "data": "device.file.push.data",
+      "events": [],
+      "capabilities": [
+        "DEV-04"
+      ]
+    },
+    {
+      "path": "device.fport",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-07"
+      ]
+    },
+    {
+      "path": "device.hiprofiler",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-16"
+      ]
+    },
+    {
+      "path": "device.info",
+      "support": "tested",
+      "data": "device.info.data",
+      "events": [],
+      "capabilities": [
+        "DEV-13"
+      ]
+    },
+    {
+      "path": "device.jpid",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-09"
+      ]
+    },
+    {
+      "path": "device.keygen",
+      "support": "supported",
+      "data": "device.keygen.data",
+      "events": [],
+      "capabilities": [
+        "DEV-10"
+      ]
+    },
+    {
+      "path": "device.killall-sub",
+      "support": "tested",
+      "data": "device.killallsub.data",
+      "events": [],
+      "capabilities": [
+        "DEV-02"
+      ]
+    },
+    {
+      "path": "device.list",
+      "support": "supported",
+      "data": "device.list.data",
+      "events": [],
+      "capabilities": [
+        "DEV-01"
+      ]
+    },
+    {
+      "path": "device.log",
+      "support": "supported",
+      "data": "device.log.data",
+      "events": [],
+      "capabilities": [
+        "DEV-06/12"
+      ]
+    },
+    {
+      "path": "device.media",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-26"
+      ]
+    },
+    {
+      "path": "device.media.delete",
+      "support": "supported",
+      "data": "device.media.delete.data",
+      "events": [],
+      "capabilities": [
+        "DEV-26"
+      ]
+    },
+    {
+      "path": "device.media.export",
+      "support": "supported",
+      "data": "device.media.export.data",
+      "events": [],
+      "capabilities": [
+        "DEV-26"
+      ]
+    },
+    {
+      "path": "device.media.import",
+      "support": "supported",
+      "data": "device.media.import.data",
+      "events": [],
+      "capabilities": [
+        "DEV-26"
+      ]
+    },
+    {
+      "path": "device.media.ls",
+      "support": "supported",
+      "data": "device.media.ls.data",
+      "events": [],
+      "capabilities": [
+        "DEV-26"
+      ]
+    },
+    {
+      "path": "device.media.query",
+      "support": "supported",
+      "data": "device.media.query.data",
+      "events": [],
+      "capabilities": [
+        "DEV-26"
+      ]
+    },
+    {
+      "path": "device.monkey",
+      "support": "supported",
+      "data": "device.monkey.data",
+      "events": [],
+      "capabilities": [
+        "DEV-30"
+      ]
+    },
+    {
+      "path": "device.notification",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-23"
+      ]
+    },
+    {
+      "path": "device.param",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-20"
+      ]
+    },
+    {
+      "path": "device.perf",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-15"
+      ]
+    },
+    {
+      "path": "device.perf.hlist",
+      "support": "supported",
+      "data": "device.perf.hlist.data",
+      "events": [],
+      "capabilities": [
+        "DEV-15"
+      ]
+    },
+    {
+      "path": "device.perf.sample",
+      "support": "tested",
+      "data": "device.perf.data",
+      "events": [],
+      "capabilities": [
+        "DEV-15"
+      ]
+    },
+    {
+      "path": "device.perf.sp",
+      "support": "supported",
+      "data": "device.perf.sp.data",
+      "events": [],
+      "capabilities": [
+        "DEV-30"
+      ]
+    },
+    {
+      "path": "device.permission",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-24"
+      ]
+    },
+    {
+      "path": "device.power",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-21"
+      ]
+    },
+    {
+      "path": "device.process",
+      "support": "tested",
+      "data": "device.process.data",
+      "events": [],
+      "capabilities": [
+        "DEV-18",
+        "DEV-28"
+      ]
+    },
+    {
+      "path": "device.rport",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-07"
+      ]
+    },
+    {
+      "path": "device.shell",
+      "support": "supported",
+      "data": "device.shell.data",
+      "events": [],
+      "capabilities": [
+        "DEV-03",
+        "DEV-27"
+      ]
+    },
+    {
+      "path": "device.spawn-sub",
+      "support": "tested",
+      "data": "device.subserver.data",
+      "events": [],
+      "capabilities": [
+        "DEV-02"
+      ]
+    },
+    {
+      "path": "device.status",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-02"
+      ]
+    },
+    {
+      "path": "device.subserver-run",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "device.tconn",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "device.toybox",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-27"
+      ]
+    },
+    {
+      "path": "device.trace",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-14"
+      ]
+    },
+    {
+      "path": "device.trace.list",
+      "support": "supported",
+      "data": "device.trace.list.data",
+      "events": [],
+      "capabilities": [
+        "DEV-14"
+      ]
+    },
+    {
+      "path": "device.trace.record",
+      "support": "tested",
+      "data": "device.trace.data",
+      "events": [],
+      "capabilities": [
+        "DEV-14"
+      ]
+    },
+    {
+      "path": "device.ui",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-29"
+      ]
+    },
+    {
+      "path": "device.ui.dump",
+      "support": "tested",
+      "data": "device.ui.data",
+      "events": [],
+      "capabilities": [
+        "DEV-29"
+      ]
+    },
+    {
+      "path": "device.ui.test",
+      "support": "tested",
+      "data": "device.ui.test.data",
+      "events": [],
+      "capabilities": [
+        "DEV-29"
+      ]
+    },
+    {
+      "path": "device.uinput",
+      "support": "supported",
+      "data": "device.tool.data",
+      "events": [],
+      "capabilities": [
+        "DEV-17"
+      ]
+    },
+    {
+      "path": "device.wait",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "DEV-02"
+      ]
+    },
+    {
+      "path": "doctor",
+      "support": "supported",
+      "data": "doctor.data",
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "export-report",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "index-dump",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "init",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "migrate",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "pack",
+      "support": "supported",
+      "data": "pack.data",
+      "events": [],
+      "capabilities": [
+        "PKG-01",
+        "PKG-02",
+        "PKG-03",
+        "PKG-04",
+        "PKG-05",
+        "PKG-10"
+      ]
+    },
+    {
+      "path": "pack-hap",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "parse-report",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "push",
+      "support": "supported",
+      "data": "push.data",
+      "events": [],
+      "capabilities": [
+        "DEV-05"
+      ]
+    },
+    {
+      "path": "render-module-json",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "res-compile",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "run",
+      "support": "supported",
+      "data": "run.data",
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sdk",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sdk.check",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-08"
+      ]
+    },
+    {
+      "path": "sdk.download",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sdk.import",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sdk.info",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sdk.install",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sdk.list",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sdk.list-remote",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sdk.native",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "NAT-01",
+        "NAT-02",
+        "NAT-04"
+      ]
+    },
+    {
+      "path": "sdk.remove",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sdk.set",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sdk.sign",
+      "support": "blocked",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-08"
+      ]
+    },
+    {
+      "path": "sdk.use",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "sign",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": [
+        "SIG-01",
+        "SIG-02",
+        "SIG-03",
+        "SIG-04",
+        "SIG-06"
+      ]
+    },
+    {
+      "path": "sign.elf",
+      "support": "supported",
+      "data": "sign.elf.data",
+      "events": [],
+      "capabilities": [
+        "SIG-05"
+      ]
+    },
+    {
+      "path": "sign.materials",
+      "support": "supported",
+      "data": "sign.materials.data",
+      "events": [],
+      "capabilities": [
+        "SIG-01",
+        "SIG-02"
+      ]
+    },
+    {
+      "path": "sign.verify",
+      "support": "supported",
+      "data": "sign.verify.data",
+      "events": [],
+      "capabilities": [
+        "SIG-04"
+      ]
+    },
+    {
+      "path": "sign.verify-profile",
+      "support": "supported",
+      "data": "sign.verify-profile.data",
+      "events": [],
+      "capabilities": [
+        "SIG-03"
+      ]
+    },
+    {
+      "path": "skill",
+      "support": "container",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "skill.capabilities",
+      "support": "supported",
+      "data": "skill.capabilities.data",
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "skill.check",
+      "support": "supported",
+      "data": "skill.check.data",
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "skill.list",
+      "support": "supported",
+      "data": "skill.list.data",
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "skill.schema",
+      "support": "supported",
+      "data": "skill.schema.data",
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "skill.show",
+      "support": "supported",
+      "data": "skill.show.data",
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "start",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "test",
+      "support": "tested",
+      "data": "test.data",
+      "events": [],
+      "capabilities": [
+        "DEV-17",
+        "DEV-29",
+        "DEV-30"
+      ]
+    },
+    {
+      "path": "transpile-ets",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    },
+    {
+      "path": "uninstall",
+      "support": "untested",
+      "data": null,
+      "events": [],
+      "capabilities": []
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "ANA-01",
+      "commands": [
+        "analyze"
+      ]
+    },
+    {
+      "id": "ANA-06",
+      "commands": [
+        "analyze"
+      ]
+    },
+    {
+      "id": "ANA-10",
+      "commands": [
+        "build"
+      ]
+    },
+    {
+      "id": "ANA-11",
+      "commands": [
+        "analyze"
+      ]
+    },
+    {
+      "id": "ANA-12",
+      "commands": [
+        "analyze"
+      ]
+    },
+    {
+      "id": "BLD-01",
+      "commands": [
+        "build"
+      ]
+    },
+    {
+      "id": "BLD-02",
+      "commands": [
+        "analyze"
+      ]
+    },
+    {
+      "id": "BLD-03",
+      "commands": [
+        "build"
+      ]
+    },
+    {
+      "id": "BLD-05",
+      "commands": [
+        "build"
+      ]
+    },
+    {
+      "id": "BLD-06",
+      "commands": [
+        "check"
+      ]
+    },
+    {
+      "id": "BLD-08",
+      "commands": [
+        "build"
+      ]
+    },
+    {
+      "id": "BLD-09",
+      "commands": [
+        "check"
+      ]
+    },
+    {
+      "id": "BLD-11",
+      "commands": [
+        "deps.add",
+        "deps.check",
+        "deps.info",
+        "deps.install",
+        "deps.list",
+        "deps.prune",
+        "deps.publish",
+        "deps.remove",
+        "deps.root",
+        "deps.script",
+        "deps.update",
+        "deps.version"
+      ]
+    },
+    {
+      "id": "BLD-12",
+      "commands": [
+        "check"
+      ]
+    },
+    {
+      "id": "DEV-01",
+      "commands": [
+        "device.discover",
+        "device.list"
+      ]
+    },
+    {
+      "id": "DEV-02",
+      "commands": [
+        "device.connect",
+        "device.disconnect",
+        "device.killall-sub",
+        "device.spawn-sub",
+        "device.status",
+        "device.wait"
+      ]
+    },
+    {
+      "id": "DEV-03",
+      "commands": [
+        "device.shell"
+      ]
+    },
+    {
+      "id": "DEV-04",
+      "commands": [
+        "device.file.pull",
+        "device.file.push"
+      ]
+    },
+    {
+      "id": "DEV-05",
+      "commands": [
+        "device.app",
+        "device.app.install",
+        "device.app.uninstall",
+        "push"
+      ]
+    },
+    {
+      "id": "DEV-06/12",
+      "commands": [
+        "device.log"
+      ]
+    },
+    {
+      "id": "DEV-07",
+      "commands": [
+        "device.fport",
+        "device.rport"
+      ]
+    },
+    {
+      "id": "DEV-08",
+      "commands": [
+        "device.bugreport",
+        "device.diag"
+      ]
+    },
+    {
+      "id": "DEV-09",
+      "commands": [
+        "device.jpid"
+      ]
+    },
+    {
+      "id": "DEV-10",
+      "commands": [
+        "device.keygen"
+      ]
+    },
+    {
+      "id": "DEV-11",
+      "commands": [
+        "device.admin"
+      ]
+    },
+    {
+      "id": "DEV-13",
+      "commands": [
+        "device.info"
+      ]
+    },
+    {
+      "id": "DEV-13F",
+      "commands": [
+        "device.fault",
+        "device.fault.export",
+        "device.fault.list",
+        "device.fault.show"
+      ]
+    },
+    {
+      "id": "DEV-14",
+      "commands": [
+        "device.trace",
+        "device.trace.list",
+        "device.trace.record"
+      ]
+    },
+    {
+      "id": "DEV-15",
+      "commands": [
+        "device.perf",
+        "device.perf.hlist",
+        "device.perf.sample"
+      ]
+    },
+    {
+      "id": "DEV-16",
+      "commands": [
+        "device.capture",
+        "device.hiprofiler"
+      ]
+    },
+    {
+      "id": "DEV-17",
+      "commands": [
+        "device.uinput",
+        "test"
+      ]
+    },
+    {
+      "id": "DEV-18",
+      "commands": [
+        "device.app",
+        "device.app.appdebug",
+        "device.app.attach",
+        "device.app.detach",
+        "device.app.force-stop",
+        "device.app.send-memory-level",
+        "device.app.start",
+        "device.app.stop",
+        "device.process"
+      ]
+    },
+    {
+      "id": "DEV-19",
+      "commands": [
+        "device.app",
+        "device.app.clear",
+        "device.app.compile",
+        "device.app.copy-ap",
+        "device.app.disable",
+        "device.app.dump-dependencies",
+        "device.app.dump-overlay",
+        "device.app.dump-shared",
+        "device.app.dump-target-overlay",
+        "device.app.enable",
+        "device.app.info",
+        "device.app.install",
+        "device.app.list",
+        "device.app.quickfix",
+        "device.app.uninstall"
+      ]
+    },
+    {
+      "id": "DEV-20",
+      "commands": [
+        "device.param"
+      ]
+    },
+    {
+      "id": "DEV-21",
+      "commands": [
+        "device.power"
+      ]
+    },
+    {
+      "id": "DEV-22",
+      "commands": [
+        "device.event"
+      ]
+    },
+    {
+      "id": "DEV-23",
+      "commands": [
+        "device.notification"
+      ]
+    },
+    {
+      "id": "DEV-24",
+      "commands": [
+        "device.permission"
+      ]
+    },
+    {
+      "id": "DEV-26",
+      "commands": [
+        "device.media",
+        "device.media.delete",
+        "device.media.export",
+        "device.media.import",
+        "device.media.ls",
+        "device.media.query"
+      ]
+    },
+    {
+      "id": "DEV-27",
+      "commands": [
+        "device.shell",
+        "device.toybox"
+      ]
+    },
+    {
+      "id": "DEV-28",
+      "commands": [
+        "device.devicedebug",
+        "device.process"
+      ]
+    },
+    {
+      "id": "DEV-29",
+      "commands": [
+        "device.ui",
+        "device.ui.dump",
+        "device.ui.test",
+        "test"
+      ]
+    },
+    {
+      "id": "DEV-30",
+      "commands": [
+        "device.monkey",
+        "device.perf.sp",
+        "test"
+      ]
+    },
+    {
+      "id": "NAT-01",
+      "commands": [
+        "sdk.native"
+      ]
+    },
+    {
+      "id": "NAT-02",
+      "commands": [
+        "sdk.native"
+      ]
+    },
+    {
+      "id": "NAT-03",
+      "commands": [
+        "check",
+        "check.filecheck"
+      ]
+    },
+    {
+      "id": "NAT-04",
+      "commands": [
+        "sdk.native"
+      ]
+    },
+    {
+      "id": "NAT-05",
+      "commands": [
+        "check"
+      ]
+    },
+    {
+      "id": "PKG-01",
+      "commands": [
+        "pack"
+      ]
+    },
+    {
+      "id": "PKG-02",
+      "commands": [
+        "pack"
+      ]
+    },
+    {
+      "id": "PKG-03",
+      "commands": [
+        "pack"
+      ]
+    },
+    {
+      "id": "PKG-04",
+      "commands": [
+        "pack"
+      ]
+    },
+    {
+      "id": "PKG-05",
+      "commands": [
+        "pack"
+      ]
+    },
+    {
+      "id": "PKG-07",
+      "commands": [
+        "build"
+      ]
+    },
+    {
+      "id": "PKG-08",
+      "commands": [
+        "analyze"
+      ]
+    },
+    {
+      "id": "PKG-10",
+      "commands": [
+        "pack"
+      ]
+    },
+    {
+      "id": "SIG-01",
+      "commands": [
+        "sign",
+        "sign.materials"
+      ]
+    },
+    {
+      "id": "SIG-02",
+      "commands": [
+        "sign",
+        "sign.materials"
+      ]
+    },
+    {
+      "id": "SIG-03",
+      "commands": [
+        "sign",
+        "sign.verify-profile"
+      ]
+    },
+    {
+      "id": "SIG-04",
+      "commands": [
+        "sign",
+        "sign.verify"
+      ]
+    },
+    {
+      "id": "SIG-05",
+      "commands": [
+        "analyze.elf-sign",
+        "sign.elf"
+      ]
+    },
+    {
+      "id": "SIG-06",
+      "commands": [
+        "sign"
+      ]
+    },
+    {
+      "id": "SIG-07",
+      "commands": [
+        "agc.cert",
+        "agc.certs",
+        "agc.certs.delete",
+        "agc.device",
+        "agc.device.add",
+        "agc.device.delete",
+        "agc.login",
+        "agc.logout",
+        "agc.profile",
+        "agc.sign",
+        "agc.whoami"
+      ]
+    },
+    {
+      "id": "SIG-08",
+      "commands": [
+        "sdk.check",
+        "sdk.sign"
+      ]
+    }
+  ],
+  "shapes": [
+    "analyze.abc",
+    "analyze.count",
+    "analyze.cpu",
+    "analyze.data",
+    "analyze.diag",
+    "analyze.elf",
+    "analyze.elf-sign.data",
+    "analyze.elf.section",
+    "analyze.input",
+    "analyze.package",
+    "analyze.package.module",
+    "analyze.package.pack",
+    "analyze.perf",
+    "analyze.range",
+    "analyze.series",
+    "analyze.task",
+    "analyze.trace",
+    "build.data",
+    "capability.state.entry",
+    "check.filecheck.data",
+    "check.filecheck.failure",
+    "check.fmt.data",
+    "check.fmt.diagnostic",
+    "check.syscap.data",
+    "check.syscap.stats",
+    "check.teekit.data",
+    "check.teekit.dir",
+    "check.tidy.data",
+    "check.tidy.diagnostic",
+    "command.schema.entry",
+    "command.state.entry",
+    "device.app.ability",
+    "device.app.bundle",
+    "device.app.info.data",
+    "device.app.lifecycle.data",
+    "device.app.list.data",
+    "device.capture.data",
+    "device.diag.data",
+    "device.diag.failure",
+    "device.diag.section",
+    "device.discover.data",
+    "device.entry",
+    "device.fault.data",
+    "device.fault.record",
+    "device.file.entry",
+    "device.file.pull.data",
+    "device.file.push.data",
+    "device.info.data",
+    "device.info.field",
+    "device.info.missing",
+    "device.info.section",
+    "device.keygen.data",
+    "device.killallsub.data",
+    "device.list.data",
+    "device.log.data",
+    "device.log.event",
+    "device.log.line",
+    "device.media.delete.data",
+    "device.media.export.data",
+    "device.media.import.data",
+    "device.media.ls.data",
+    "device.media.ls.entry",
+    "device.media.query.data",
+    "device.monkey.data",
+    "device.perf.core",
+    "device.perf.data",
+    "device.perf.hlist.category",
+    "device.perf.hlist.data",
+    "device.perf.sample",
+    "device.perf.sp.core",
+    "device.perf.sp.data",
+    "device.perf.sp.sample",
+    "device.process.data",
+    "device.process.entry",
+    "device.scan.data",
+    "device.scan.device",
+    "device.shell.data",
+    "device.subserver.data",
+    "device.tool.data",
+    "device.trace.category",
+    "device.trace.data",
+    "device.trace.list.data",
+    "device.ui.data",
+    "device.ui.node",
+    "device.ui.step",
+    "device.ui.test.data",
+    "device.ui.type",
+    "doctor.data",
+    "doctor.finding",
+    "event.schema.entry",
+    "pack.data",
+    "push.data",
+    "push.package",
+    "run.data",
+    "sign.elf.data",
+    "sign.materials.basic_constraints",
+    "sign.materials.certificate",
+    "sign.materials.certificate_chain",
+    "sign.materials.data",
+    "sign.materials.diagnostic",
+    "sign.materials.input",
+    "sign.materials.key",
+    "sign.materials.verdict",
+    "sign.verify-profile.application_certificate",
+    "sign.verify-profile.certificate",
+    "sign.verify-profile.certificate_chain",
+    "sign.verify-profile.data",
+    "sign.verify-profile.device",
+    "sign.verify-profile.diagnostic",
+    "sign.verify-profile.input",
+    "sign.verify-profile.profile",
+    "sign.verify-profile.validity",
+    "sign.verify.cert_chain",
+    "sign.verify.data",
+    "sign.verify.diagnostic",
+    "sign.verify.profile",
+    "skill.capabilities.data",
+    "skill.check.data",
+    "skill.entry",
+    "skill.list.data",
+    "skill.schema.data",
+    "skill.show.data",
+    "stage.record",
+    "test.artifact",
+    "test.counts",
+    "test.data",
+    "test.error",
+    "test.input",
+    "test.license",
+    "test.match",
+    "test.monkey",
+    "test.selector",
+    "test.step",
+    "test.stop",
+    "test.suite"
+  ],
+  "events": [
+    "artifact",
+    "diagnostic",
+    "progress",
+    "run",
+    "stage",
+    "summary"
+  ]
+}

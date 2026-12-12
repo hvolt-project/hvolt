@@ -13,8 +13,7 @@
   },
   "files": [
     "bin/hvolt.js",
-    "LICENSE",
-    "lsp/dist/server.cjs"
+    "LICENSE"
   ],
   "engines": {
     "node": ">=18"

@@ -17,8 +17,7 @@ pub(crate) fn agc(action: AgcAction) {
                         return;
                     }
                     Err(e) => {
-                        eprintln!("✗ Login failed: {}", e);
-                        crate::support::cli_exit(1);
+                        crate::support::cli::fail("AGC.BACKEND", format!("Login failed: {e}"))
                     }
                 }
             }
@@ -31,10 +30,7 @@ pub(crate) fn agc(action: AgcAction) {
             };
             match result {
                 Ok(()) => println!("✓ Login successful."),
-                Err(e) => {
-                    eprintln!("✗ Login failed: {}", e);
-                    crate::support::cli_exit(1);
-                }
+                Err(e) => crate::support::cli::fail("AGC.BACKEND", format!("Login failed: {e}")),
             }
         }
         crate::support::cli::AgcAction::Certs { action: None } => {
@@ -44,12 +40,12 @@ pub(crate) fn agc(action: AgcAction) {
             action: Some(crate::support::cli::CertAction::Delete { id, yes }),
         } => {
             if !yes {
-                eprintln!(
-                    "✗ refusing to delete certificate {} without --yes (server-side, irreversible)",
-                    id
+                crate::support::cli::fail(
+                    "CLI.USAGE",
+                    format!(
+                        "refusing to delete certificate {id} without --yes (server-side, irreversible) — confirm with: hvolt agc certs delete {id} --yes"
+                    ),
                 );
-                eprintln!("  confirm with: hvolt agc certs delete {} --yes", id);
-                crate::support::cli_exit(2);
             }
             agc_failed(crate::sign::backend::delete_cert(&id))
         }
@@ -67,9 +63,24 @@ pub(crate) fn agc(action: AgcAction) {
 }
 
 /// Report an AGC command that this build cannot serve.
+///
+/// The backend is a compile-time choice (`agc-local`), so its absence is a precondition of this
+/// build, and the embedded skill documents — the only documentation shipped inside the binary —
+/// are the repair path.
 fn agc_failed(r: Result<(), String>) {
     if let Err(e) = r {
-        eprintln!("✗ {}", e);
-        crate::support::cli_exit(2);
+        let error =
+            crate::support::result::Error::new(agc_code(), e)
+                .hint(crate::support::result::Hint::suggestion(
+                "this build has no AppGallery Connect backend; the docs shipped with the binary \
+                 are `hvolt skill show harmony-device-flow` (and `hvolt skill list`)",
+            ));
+        crate::support::cli::report_and_exit(error);
     }
+}
+
+/// The one code every AGC failure answers with.
+fn agc_code() -> crate::support::result::Code {
+    crate::support::result::Code::new("AGC.BACKEND")
+        .unwrap_or_else(|_| crate::support::result::Code::internal())
 }

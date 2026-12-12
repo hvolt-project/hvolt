@@ -91,19 +91,33 @@ pub(crate) fn assign(
 /// present in the map gets its recorded id and consumes no counter slot, and a new entry is
 /// numbered from the highest low-24 value the map already holds. That is why
 /// `ResourceTable.txt` accumulates across builds instead of being renumbered.
+///
+/// `high_byte` is the compile's id base: `module_id << 24` for restool's default
+/// `-e 0x01000000` (`assign` passes exactly that), and `start_id + (module_id - 1) << 24` when a
+/// caller passes another `-e` value. Measured 2026-12-11 on `restool -v` = `RestoolV2 6.1.0.003`
+/// against the paintboard inputs: the default starts every id at 0x01000000, `startId =
+/// 0x02000000` starts them at 0x02000000, and `-e` may not be combined with `--defined-ids`
+/// (restool reports `Options '-e' and '--defined-ids' cannot be used together`).
 pub(crate) fn assign_with(
     module_id: u32,
     groups: &[(GroupKind, Vec<(ResourceType, String)>)],
     preset: &BTreeSet<(u32, String, u32)>,
-    _high_byte: u32,
+    high_byte: u32,
 ) -> Vec<(ResourceType, String, u32)> {
     let existing: std::collections::BTreeMap<(u32, String), u32> = preset
         .iter()
         .map(|(code, name, id)| ((*code, name.clone()), *id))
         .collect();
+    // The base mask carries the module's high byte; the low 24 bits are the counter's range and
+    // are zero on entry. An unset base keeps the default allocation (`module_id << 24`).
+    let base = if high_byte == 0 {
+        module_id << 24
+    } else {
+        high_byte & 0xFF00_0000
+    };
     let start = preset
         .iter()
-        .filter(|(_, _, id)| id >> 24 == module_id)
+        .filter(|(_, _, id)| id & 0xFF00_0000 == base)
         .map(|(_, _, id)| (id & 0x00FF_FFFF) + 1)
         .max()
         .unwrap_or(0);
@@ -112,6 +126,10 @@ pub(crate) fn assign_with(
         (1..=6).contains(&module_id),
         "module id {module_id} is outside restool's 0x01..=0x06 high byte"
     );
+    assert!(
+        base >> 24 != 0,
+        "id base {base:#010x} has no high byte; restool ids start at 0x01000000"
+    );
 
     // restool numbers directories in `applicationResource -> moduleResources -> dependencies`
     // order and sorts each directory by (type code, name); one counter runs through them all
@@ -119,7 +137,6 @@ pub(crate) fn assign_with(
     let mut ordered: Vec<&(GroupKind, Vec<(ResourceType, String)>)> = groups.iter().collect();
     ordered.sort_by_key(|(kind, _)| kind.rank());
 
-    let base = module_id << 24;
     let mut counter: u32 = start;
     let mut seen: BTreeSet<(u32, String)> = BTreeSet::new();
     let mut ids = Vec::new();
@@ -443,6 +460,59 @@ mod tests {
             vec![
                 (ResourceType::String, "app_name".into(), 0x0100_0000),
                 (ResourceType::String, "other".into(), 0x0100_0001),
+            ]
+        );
+    }
+
+    /// A caller that starts at another `-e` mask gets that base, and the default is unchanged.
+    ///
+    /// Measured 2026-12-11 with `restool -v` = `RestoolV2 6.1.0.003` on the paintboard resource
+    /// inputs: `startId = 0x02000000` produced `0x02000000..0x0200000b` where the default
+    /// produced `0x01000000..0x0100000b`, one-for-one in the same order.
+    #[test]
+    fn a_start_id_shifts_the_high_byte_of_every_id() {
+        let groups = vec![(
+            GroupKind::ModuleResources,
+            vec![
+                item(ResourceType::String, "app_name"),
+                item(ResourceType::Media, "startIcon"),
+            ],
+        )];
+        assert_eq!(
+            assign_with(1, &groups, &BTreeSet::new(), 0x0200_0000),
+            vec![
+                (ResourceType::String, "app_name".into(), 0x0200_0000),
+                (ResourceType::Media, "startIcon".into(), 0x0200_0001),
+            ]
+        );
+        // Module rank 2 of a compile started at 0x02000000.
+        assert_eq!(
+            assign_with(2, &groups, &BTreeSet::new(), 0x0300_0000),
+            vec![
+                (ResourceType::String, "app_name".into(), 0x0300_0000),
+                (ResourceType::Media, "startIcon".into(), 0x0300_0001),
+            ]
+        );
+    }
+
+    /// A preset from a compile at the default base still counts from its own high byte after a
+    /// start-id move: the map is keyed by the base the compile writes under.
+    #[test]
+    fn a_preset_under_another_base_does_not_restart_the_counter() {
+        let mut preset = BTreeSet::new();
+        preset.insert((9u32, "app_name".to_string(), 0x0200_0004));
+        let groups = vec![(
+            GroupKind::ModuleResources,
+            vec![
+                item(ResourceType::String, "app_name"),
+                item(ResourceType::String, "new_name"),
+            ],
+        )];
+        assert_eq!(
+            assign_with(1, &groups, &preset, 0x0200_0000),
+            vec![
+                (ResourceType::String, "app_name".into(), 0x0200_0004),
+                (ResourceType::String, "new_name".into(), 0x0200_0005),
             ]
         );
     }

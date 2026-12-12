@@ -50,9 +50,30 @@ pub(crate) fn algorithm_from_flag(flag: &str) -> Result<hapsigner::SigningAlgori
         "SHA384withECDSA" => Ok(A::EcdsaSha384),
         "SHA512withECDSA" => Ok(A::EcdsaSha512),
         other => Err(format!(
-            "unsupported --sign-alg {other} (SHA256withECDSA|SHA384withECDSA|SHA512withECDSA)"
+            "unsupported --sign-alg {other} ({})",
+            SUPPORTED_SIGN_ALGORITHMS.join("|")
         )),
     }
+}
+
+/// The `-signAlg` spellings the in-process signer implements.
+///
+/// The list is the option surface (`sign --help`, `[app.signing].sign_alg`) and the error
+/// message for an unmapped name, so a caller reads one list, not two.
+pub(crate) const SUPPORTED_SIGN_ALGORITHMS: &[&str] =
+    &["SHA256withECDSA", "SHA384withECDSA", "SHA512withECDSA"];
+
+/// Whether a p12 opens with this alias and password, without using the key it holds.
+///
+/// The material inspector proves the store half of the option surface with it; the key itself
+/// is dropped immediately, so a report never keeps a secret alive longer than the probe.
+pub(crate) fn probe_key(
+    store: &[u8],
+    store_password: &str,
+    key_alias: &str,
+    key_password: &str,
+) -> Result<(), String> {
+    load_key(store, store_password, key_alias, key_password).map(|_| ())
 }
 
 /// Pick the stored alias that names `wanted`, ignoring case.
@@ -128,27 +149,61 @@ fn read_cert_chain(path: &Path) -> Result<Vec<Vec<u8>>, String> {
         .map_err(|e| format!("load certificate chain {}: {e}", path.display()))
 }
 
+/// The materials a signing run uses, together with what the policy pass established about the
+/// certificate that will sign.
+///
+/// The policy travels with the material because both the signer and the report need it: the
+/// signer to refuse a contradiction before a byte is touched, the report to name the identity
+/// (SIG-01) and state the purpose it was judged on (SIG-02).
+pub(crate) struct LoadedMaterial {
+    pub(crate) material: hapsigner::SigningMaterial,
+    pub(crate) policy: crate::sign::cert_policy::ChainPolicy,
+}
+
 /// Load the materials into the signer's immutable form.
 ///
 /// Everything that can fail on the caller's input (missing file, wrong password,
-/// alias mismatch) fails here, before any package byte is touched.
-fn load_material(m: &LocalSign<'_>) -> Result<hapsigner::SigningMaterial, String> {
+/// alias mismatch) fails here, before any package byte is touched; so does a certificate whose
+/// `keyUsage`/`extendedKeyUsage` contradict code signing (SIG-02).
+pub(crate) fn load_material(m: &LocalSign<'_>) -> Result<LoadedMaterial, String> {
     let store =
         fs::read(m.store_file).map_err(|e| format!("read {}: {}", m.store_file.display(), e))?;
     let algorithm = algorithm_from_flag(m.sign_alg)?;
     let mut key = load_key(&store, m.store_password, m.key_alias, m.key_password)?;
-    key.cert_chain = read_cert_chain(m.cert_chain)?;
+    let chain = read_cert_chain(m.cert_chain)?;
+    let policy = certify_chain(&chain, crate::sign::cert_policy::Purpose::CodeSigning)?;
+    key.cert_chain = chain;
     let profile =
         fs::read(m.profile).map_err(|e| format!("read {}: {}", m.profile.display(), e))?;
     // `SigningKey` zeroizes on drop, so its fields are copied into the material rather
     // than moved: the key is dropped at the end of this function either way.
-    hapsigner::SigningMaterial::from_der(
+    let material = hapsigner::SigningMaterial::from_der(
         key.private_key_der.clone(),
         key.cert_chain.clone(),
         profile,
         algorithm,
     )
-    .map_err(|e| format!("load signing material: {e}"))
+    .map_err(|e| format!("load signing material: {e}"))?;
+    Ok(LoadedMaterial { material, policy })
+}
+
+/// Run the explicit certificate-purpose check a signing path must not skip (SIG-02).
+///
+/// `hapsigner`'s chain verification proves signatures and dates; it does not read
+/// `keyUsage`/`extendedKeyUsage`. A certificate issued for another purpose must not sign, so the
+/// refusal happens here — before the signer sees a byte of the input.
+pub(crate) fn certify_chain(
+    chain: &[Vec<u8>],
+    purpose: crate::sign::cert_policy::Purpose,
+) -> Result<crate::sign::cert_policy::ChainPolicy, String> {
+    crate::sign::cert_policy::check_chain(chain, purpose, crate::sign::cert_facts::now_seconds())
+        .map_err(|violation| {
+            format!(
+                "refusing to sign {}: {}",
+                purpose.label(),
+                violation.message
+            )
+        })
 }
 
 /// Sign `in_path` into `out_path` with the materials the caller named.
@@ -160,8 +215,8 @@ pub(crate) fn sign_package(
     if !in_path.exists() {
         return Err(format!("{} not found", in_path.display()));
     }
-    let material = load_material(m)?;
-    let signer = hapsigner::HapSigner::new(material, hapsigner::SignOptions::default());
+    let loaded = load_material(m)?;
+    let signer = hapsigner::HapSigner::new(loaded.material, hapsigner::SignOptions::default());
     signer
         .sign_file(in_path, out_path)
         .map_err(|e| format!("sign {}: {e}", in_path.display()))
@@ -177,7 +232,9 @@ pub(crate) fn sign_profile(
         fs::read(m.store_file).map_err(|e| format!("read {}: {}", m.store_file.display(), e))?;
     let algorithm = algorithm_from_flag(m.sign_alg)?;
     let mut key = load_key(&store, m.store_password, m.key_alias, m.key_password)?;
-    key.cert_chain = read_cert_chain(m.profile_cert)?;
+    let chain = read_cert_chain(m.profile_cert)?;
+    certify_chain(&chain, crate::sign::cert_policy::Purpose::ProfileSigning)?;
+    key.cert_chain = chain;
     let unsigned = fs::read(unsigned_profile)
         .map_err(|e| format!("read {}: {}", unsigned_profile.display(), e))?;
     let signed = hapsigner::ProfileSigner::new(key, algorithm)
@@ -300,5 +357,98 @@ mod tests {
     fn verifying_a_missing_package_reports_the_path() {
         let err = verify_application(Path::new("/nonexistent/out.hap")).unwrap_err();
         assert!(err.contains("/nonexistent/out.hap"), "{}", err);
+    }
+
+    /// SIG-02 at the door the signing paths use: a certificate issued for another purpose is
+    /// refused before the signer sees the material, with the purpose named.
+    #[test]
+    fn certify_chain_refuses_a_certificate_that_may_not_sign_code() {
+        use rcgen::{
+            BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+            KeyUsagePurpose,
+        };
+        let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).expect("ca key");
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "Native Sign Test CA");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        let ca_der = ca_params
+            .self_signed(&ca_key)
+            .expect("ca cert")
+            .der()
+            .to_vec();
+        let issuer = rcgen::Issuer::from_params(&ca_params, ca_key);
+        let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("leaf key");
+        let mut leaf_params = CertificateParams::new(Vec::<String>::new()).expect("leaf params");
+        leaf_params
+            .distinguished_name
+            .push(DnType::CommonName, "TLS Only Identity");
+        leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let leaf = leaf_params
+            .signed_by(&leaf_key, &issuer)
+            .expect("leaf cert");
+        let chain = vec![leaf.der().to_vec(), ca_der];
+        let err = certify_chain(&chain, crate::sign::cert_policy::Purpose::CodeSigning)
+            .expect_err("a TLS identity must not sign a package");
+        assert!(
+            err.contains("refusing to sign the application package"),
+            "{err}"
+        );
+        assert!(err.contains("serverAuthentication"), "{err}");
+        assert!(err.contains("codeSignature"), "{err}");
+    }
+
+    /// The same door with the material the OpenHarmony public test chain carries (no
+    /// `extendedKeyUsage`), so the check does not over-reach: absence is accepted.
+    #[test]
+    fn certify_chain_accepts_a_chain_whose_leaf_states_no_purpose() {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose};
+        let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).expect("ca key");
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "Silent Purpose CA");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        let ca_der = ca_params
+            .self_signed(&ca_key)
+            .expect("ca cert")
+            .der()
+            .to_vec();
+        let issuer = rcgen::Issuer::from_params(&ca_params, ca_key);
+        let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("leaf key");
+        let mut leaf_params = CertificateParams::new(Vec::<String>::new()).expect("leaf params");
+        leaf_params
+            .distinguished_name
+            .push(DnType::CommonName, "OpenHarmony Application Release");
+        leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        let leaf = leaf_params
+            .signed_by(&leaf_key, &issuer)
+            .expect("leaf cert");
+        let chain = vec![ca_der, leaf.der().to_vec()];
+        let policy = certify_chain(&chain, crate::sign::cert_policy::Purpose::CodeSigning)
+            .expect("absence of a purpose restriction is accepted");
+        assert_eq!(
+            policy.leaf().common_name.as_deref(),
+            Some("OpenHarmony Application Release")
+        );
+        assert!(policy
+            .findings
+            .iter()
+            .any(|finding| finding.code == "sign.cert.purpose.absent"));
+    }
+
+    /// A profile-signing chain is judged by the same rule with the profile's own wording.
+    #[test]
+    fn certify_chain_names_the_profile_when_refusing() {
+        let err = certify_chain(&[], crate::sign::cert_policy::Purpose::ProfileSigning)
+            .expect_err("nothing to sign a profile with");
+        assert!(
+            err.contains("refusing to sign the provisioning profile"),
+            "{err}"
+        );
     }
 }

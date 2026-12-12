@@ -10,6 +10,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::device::devtools::{self, LogOpts};
 
+/// The follower's own keyword rule: every term must appear in the line.
+fn keywords_kept(line: &str, keywords: &[String]) -> bool {
+    keywords
+        .iter()
+        .all(|keyword| line.contains(keyword.as_str()))
+}
+
 const RING: usize = 2000;
 
 struct RingState {
@@ -64,7 +71,6 @@ pub fn start(params_json: &str) -> Result<u64, String> {
         domain: clean(&params.domain),
         bundle: params.bundle.clone(),
         keyword: params.keywords.clone(),
-        follow: true,
         crash: false,
         tail: None,
     };
@@ -101,7 +107,7 @@ pub fn start(params_json: &str) -> Result<u64, String> {
                     if line.is_empty() {
                         continue;
                     }
-                    if bundle.is_some() && !devtools::line_kept(&line, &keywords) {
+                    if bundle.is_some() && !keywords_kept(&line, &keywords) {
                         continue;
                     }
                     let mut hasher = std::collections::hash_map::DefaultHasher::new();

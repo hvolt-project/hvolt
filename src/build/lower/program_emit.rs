@@ -438,6 +438,7 @@ pub(crate) fn emit_sources(
 /// A staged text the front end cannot parse is an error, not a silently missing record: the abc
 /// would lose a module another record's import names, and that failure would surface on the
 /// device as an unresolvable module instead of here.
+#[allow(dead_code)] // 产品链未接：产品路线一律经 emit_package_with 传 direct AIM（ets_assemble.rs），无 direct 的入口仅本模块用例使用
 pub(crate) fn emit_package(
     ts_root: &Path,
     scope: &Scope<'_>,

@@ -6,6 +6,10 @@ use std::path::Path;
 
 /// Root hvolt.toml: [app] + optional [dependencies] + optional [app.signing] +
 /// optional product variants (`[products.<name>]`).
+///
+/// `[[app.hnp]]`, `[[app.patch]]` and `[[app.appqf]]` are pack-level packaging inputs read
+/// straight from the document by `pack`; they are not part of this typed model because no
+/// other command consumes them.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
 pub struct AppConfig {
     pub app: AppFields,
@@ -547,10 +551,177 @@ impl From<DependencyRepr> for Dependency {
     }
 }
 
+/// `[native]` — one native target built by hvolt.
+///
+/// Direct mode (`sources`) is the default. `cmake` is the explicit escape hatch and is
+/// mutually exclusive with every direct-mode field. All paths are relative to the module
+/// root; the SDK supplies the compiler, sysroot, flags and strip tool (see
+/// `sdk::native_profile`).
+#[derive(Debug, Serialize, Deserialize, PartialEq, Clone, Default)]
+pub struct NativeOptions {
+    /// Artifact / NAPI module name. Defaults to the module name. The `lib` prefix is
+    /// implicit: the artifact is always `lib<name>.so`, and `nm_modname` is `<name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Source files or directories, relative to the module root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// Project include directories, relative to the module root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_dirs: Vec<String>,
+    /// Link libraries. A bare name becomes `-l<name>`; a path is passed as a file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libs: Vec<String>,
+    /// C++ standard, e.g. "c++17". Defaults to c++17.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cxx_std: Option<String>,
+    /// User flags for both C and C++. Applied last, so they win over build-type flags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
+    /// User flags only for C sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cflags: Vec<String>,
+    /// User flags only for C++ sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cxxflags: Vec<String>,
+    /// Preprocessor defines, written as `-D<name>` (with or without a value).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defines: Vec<String>,
+    /// Target ABIs. Defaults to ["arm64-v8a"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abi: Vec<String>,
+    /// C++ runtime: "c++_shared" (default), "c++_static", or "none".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stl: Option<String>,
+    /// Strip the built `.so` before packaging. Defaults to true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip: Option<bool>,
+    /// Extra library search directories, relative to the module root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lib_dirs: Vec<String>,
+    /// Prebuilt `.so`/`.a` files linked into the target; `.so` files are also packaged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prebuilt: Vec<String>,
+    /// Explicit CMake escape hatch. Mutually exclusive with direct-mode fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cmake: Option<String>,
+}
+
+impl NativeOptions {
+    /// The target name, defaulting to the module name. The artifact is `lib<name>.so`.
+    pub fn target_name(&self, module: &str) -> String {
+        self.name.as_deref().unwrap_or(module).to_string()
+    }
+
+    pub fn is_cmake(&self) -> bool {
+        self.cmake.is_some()
+    }
+
+    /// ABIs to build; the default is the reference's default.
+    pub fn abis(&self) -> Vec<String> {
+        if self.abi.is_empty() {
+            vec!["arm64-v8a".to_string()]
+        } else {
+            self.abi.clone()
+        }
+    }
+
+    pub fn cxx_std_or_default(&self) -> String {
+        self.cxx_std.clone().unwrap_or_else(|| "c++17".to_string())
+    }
+
+    pub fn stl_or_default(&self) -> String {
+        self.stl.clone().unwrap_or_else(|| "c++_shared".to_string())
+    }
+
+    pub fn strip_or_default(&self) -> bool {
+        self.strip.unwrap_or(true)
+    }
+
+    pub fn uses_shared_stl(&self) -> bool {
+        self.stl_or_default() == "c++_shared"
+    }
+
+    /// Check the declaration before any compiler runs. `module` is the owning module name,
+    /// used for the default target name.
+    pub fn validate(&self, module: &str, context: &str) -> Result<(), String> {
+        if let Some(cmake) = &self.cmake {
+            if cmake.trim().is_empty() {
+                return Err(format!("{context}: [native].cmake is empty"));
+            }
+            let direct = [
+                ("sources", !self.sources.is_empty()),
+                ("include_dirs", !self.include_dirs.is_empty()),
+                ("libs", !self.libs.is_empty()),
+                ("cxx_std", self.cxx_std.is_some()),
+                ("flags", !self.flags.is_empty()),
+                ("cflags", !self.cflags.is_empty()),
+                ("cxxflags", !self.cxxflags.is_empty()),
+                ("defines", !self.defines.is_empty()),
+                ("stl", self.stl.is_some()),
+                ("lib_dirs", !self.lib_dirs.is_empty()),
+                ("prebuilt", !self.prebuilt.is_empty()),
+            ];
+            if let Some((field, _)) = direct.iter().find(|(_, set)| *set) {
+                return Err(format!(
+                    "{context}: [native].{field} cannot be combined with [native].cmake"
+                ));
+            }
+        } else if self.sources.is_empty() {
+            return Err(format!(
+                "{context}: [native] needs `sources` (or an explicit `cmake`)"
+            ));
+        }
+
+        let target = self.target_name(module);
+        if target.trim().is_empty()
+            || target.contains('/')
+            || target.contains('\\')
+            || target.starts_with("lib")
+        {
+            return Err(format!(
+                "{context}: native target name `{target}` must be a bare name (no `lib` prefix, no path)"
+            ));
+        }
+
+        match self.stl_or_default().as_str() {
+            "c++_shared" | "c++_static" | "none" => {}
+            other => {
+                return Err(format!(
+                    "{context}: [native].stl must be c++_shared, c++_static or none (got `{other}`)"
+                ));
+            }
+        }
+        for abi in self.abis() {
+            if !matches!(abi.as_str(), "arm64-v8a" | "armeabi-v7a" | "x86_64") {
+                return Err(format!("{context}: unknown ABI `{abi}`"));
+            }
+        }
+        for (field, values) in [
+            ("sources", &self.sources),
+            ("include_dirs", &self.include_dirs),
+            ("libs", &self.libs),
+            ("lib_dirs", &self.lib_dirs),
+            ("prebuilt", &self.prebuilt),
+        ] {
+            if values.iter().any(|v| v.trim().is_empty()) {
+                return Err(format!(
+                    "{context}: [native].{field} contains an empty entry"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Module hvolt.toml (in subdirectory): [module]
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct ModuleConfig {
     pub module: ModuleInfo,
+    /// Optional `[native]` target owned by this module. Absent = the legacy
+    /// `<module>/cpp/CMakeLists.txt` convention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeOptions>,
     /// Module-scoped `[dependencies]`: what this module itself imports. Declaring them here
     /// keeps `oh-package.json5` honest for shared modules, which used to inherit nothing.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1031,6 +1202,9 @@ pub struct NativeModuleConfig {
     /// Always "native".
     #[serde(rename = "type")]
     pub module_type: String,
+    /// Optional `[native]` target. Absent = the legacy root `CMakeLists.txt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeOptions>,
     /// Path to the Index.d.ts type declaration file, relative to native module directory.
     pub types: String,
     pub version: String,
@@ -1075,7 +1249,7 @@ impl AppConfig {
                 sdk_version: default_sdk_version(),
                 compile_sdk_version: default_sdk_version(),
                 target_sdk_version: String::new(),
-                compatible_sdk_version: String::new(),
+                compatible_sdk_version: default_sdk_version(),
                 signing: BTreeMap::new(),
                 bundle_type: default_bundle_type(),
                 products: default_products(),
@@ -1194,10 +1368,46 @@ impl AppConfig {
         Ok(Some(merged))
     }
 
+    /// Resolve the documented "empty compatible = same as sdk_version" rule to a real pin.
+    ///
+    /// The empty string is a toml spelling, not a version: leaving it in the field made
+    /// `compatible_api("")` return `None`, `SdkFacts` warn about API level 0, and
+    /// `module.json` carry `minAPIVersion: 0`. Resolve it once at the read boundary so every
+    /// consumer sees the same non-empty value.
+    fn resolve_compatible_sdk_version(&mut self) {
+        if !self.app.compatible_sdk_version.trim().is_empty() {
+            return;
+        }
+        self.app.compatible_sdk_version = if self.app.sdk_version.trim().is_empty() {
+            default_sdk_version()
+        } else {
+            self.app.sdk_version.clone()
+        };
+    }
+
     pub fn from_file(path: &Path) -> Result<Self, String> {
-        let content =
-            std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
-        toml::from_str(&content).map_err(|e| format!("parse {}: {}", path.display(), e))
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) => {
+                crate::build::diagnostics::record_config_read_error(path, &error);
+                return Err(format!("read {}: {}", path.display(), error));
+            }
+        };
+        match toml::from_str::<Self>(&content) {
+            Ok(mut config) => {
+                config.resolve_compatible_sdk_version();
+                Ok(config)
+            }
+            Err(error) => {
+                crate::build::diagnostics::record_toml_invalid(
+                    path,
+                    &content,
+                    &error,
+                    error.message().to_string(),
+                );
+                Err(format!("parse {}: {}", path.display(), error))
+            }
+        }
     }
 }
 
@@ -1362,6 +1572,7 @@ fn default_entry_ets() -> String {
 impl ModuleConfig {
     pub fn default_entry() -> Self {
         ModuleConfig {
+            native: None,
             dependencies: BTreeMap::new(),
             module: ModuleInfo {
                 extra: Default::default(),
@@ -1401,9 +1612,25 @@ impl ModuleConfig {
     }
 
     pub fn from_file(path: &Path) -> Result<Self, String> {
-        let content =
-            std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
-        toml::from_str(&content).map_err(|e| format!("parse {}: {}", path.display(), e))
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) => {
+                crate::build::diagnostics::record_config_read_error(path, &error);
+                return Err(format!("read {}: {}", path.display(), error));
+            }
+        };
+        match toml::from_str(&content) {
+            Ok(config) => Ok(config),
+            Err(error) => {
+                crate::build::diagnostics::record_toml_invalid(
+                    path,
+                    &content,
+                    &error,
+                    error.message().to_string(),
+                );
+                Err(format!("parse {}: {}", path.display(), error))
+            }
+        }
     }
 }
 
@@ -1855,6 +2082,50 @@ directories = ["res/release"]
 }
 
 #[cfg(test)]
+mod init_defaults_tests {
+    use super::*;
+
+    /// `hvolt init` writes a real compatible pin, not an empty string that later reads as API 0.
+    #[test]
+    fn default_for_pins_compatible_to_sdk_version() {
+        let cfg = AppConfig::default_for("demo");
+        assert_eq!(cfg.app.compatible_sdk_version, cfg.app.sdk_version);
+        assert_eq!(cfg.app.compatible_sdk_version, SDK_PLATFORM_VERSION);
+        let text = toml::to_string(&cfg).expect("serialize hvolt.toml");
+        assert!(
+            text.contains("compatible_sdk_version = \"26.0.0\""),
+            "{text}"
+        );
+        assert!(!text.contains("compatible_sdk_version = \"\""), "{text}");
+    }
+
+    /// The documented "empty = same as sdk_version" spelling still works at the read boundary.
+    #[test]
+    fn explicit_empty_compatible_resolves_to_sdk_version() {
+        let root = std::env::temp_dir().join(format!("hvolt-compatible-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("hvolt.toml");
+        std::fs::write(
+            &path,
+            r#"[app]
+bundle = "com.example.empty"
+name = "empty"
+version = "1.0.0"
+sdk_version = "26.0.0"
+compatible_sdk_version = ""
+"#,
+        )
+        .unwrap();
+        let cfg = AppConfig::from_file(&path).expect("parse hvolt.toml");
+        assert_eq!(cfg.app.compatible_sdk_version, "26.0.0");
+        assert_eq!(cfg.app.compatible_api_level(), Some(26));
+        let text = toml::to_string(&cfg).expect("serialize hvolt.toml");
+        assert!(!text.contains("compatible_sdk_version = \"\""), "{text}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
 mod compiler_api_version_tests {
     use super::*;
 
@@ -1918,5 +2189,151 @@ mod compiler_api_version_tests {
             app("5.0.5(17)", "6.0.0(20)").compiler_bc_version(),
             [24, 0, 0, 0]
         );
+    }
+}
+
+#[cfg(test)]
+mod native_options_tests {
+    use super::*;
+
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        native: NativeOptions,
+    }
+
+    fn parse(toml_text: &str) -> NativeOptions {
+        toml::from_str::<Doc>(toml_text)
+            .expect("parse [native]")
+            .native
+    }
+
+    #[test]
+    fn minimal_direct_target_keeps_the_declared_fields() {
+        let options = parse(
+            r#"
+[native]
+sources = ["cpp/napi_init.cpp", "cpp/src"]
+include_dirs = ["cpp", "cpp/include"]
+libs = ["ace_napi.z", "hilog_ndk.z"]
+cxx_std = "c++17"
+flags = ["-fvisibility=hidden"]
+cflags = ["-std=c11"]
+cxxflags = ["-fno-exceptions"]
+defines = ["FOO=1"]
+abi = ["arm64-v8a"]
+stl = "c++_shared"
+strip = true
+lib_dirs = ["prebuilt/lib"]
+prebuilt = ["prebuilt/libfoo.a"]
+"#,
+        );
+        assert_eq!(options.target_name("mylib"), "mylib");
+        assert_eq!(options.sources, vec!["cpp/napi_init.cpp", "cpp/src"]);
+        assert_eq!(options.include_dirs, vec!["cpp", "cpp/include"]);
+        assert_eq!(options.libs.len(), 2);
+        assert_eq!(options.cxx_std_or_default(), "c++17");
+        assert_eq!(options.abis(), vec!["arm64-v8a"]);
+        assert_eq!(options.stl_or_default(), "c++_shared");
+        assert!(options.strip_or_default());
+        assert!(options.uses_shared_stl());
+        options.validate("mylib", "test").expect("valid");
+    }
+
+    #[test]
+    fn omitted_fields_take_the_reference_defaults() {
+        let options = parse(
+            r#"
+[native]
+sources = ["napi_init.cpp"]
+"#,
+        );
+        assert_eq!(options.target_name("entry"), "entry");
+        assert_eq!(options.abis(), vec!["arm64-v8a"]);
+        assert_eq!(options.cxx_std_or_default(), "c++17");
+        assert_eq!(options.stl_or_default(), "c++_shared");
+        assert!(options.strip_or_default());
+        options.validate("entry", "test").expect("valid");
+    }
+
+    #[test]
+    fn cmake_and_direct_fields_are_mutually_exclusive() {
+        let options = parse(
+            r#"
+[native]
+cmake = "CMakeLists.txt"
+sources = ["napi_init.cpp"]
+"#,
+        );
+        let err = options.validate("entry", "test").unwrap_err();
+        assert!(err.contains("cannot be combined"), "{err}");
+    }
+
+    #[test]
+    fn cmake_alone_is_valid_and_needs_no_sources() {
+        let options = parse(
+            r#"
+[native]
+cmake = "cpp/CMakeLists.txt"
+"#,
+        );
+        assert!(options.is_cmake());
+        options.validate("entry", "test").expect("valid");
+    }
+
+    #[test]
+    fn direct_mode_requires_sources_or_cmake() {
+        let options = parse(
+            r#"
+[native]
+libs = ["z"]
+"#,
+        );
+        let err = options.validate("entry", "test").unwrap_err();
+        assert!(err.contains("needs `sources`"), "{err}");
+    }
+
+    #[test]
+    fn target_name_must_not_carry_the_lib_prefix_or_a_path() {
+        let options = parse(
+            r#"
+[native]
+name = "libfoo"
+sources = ["napi_init.cpp"]
+"#,
+        );
+        let err = options.validate("foo", "test").unwrap_err();
+        assert!(err.contains("bare name"), "{err}");
+
+        let options = parse(
+            r#"
+[native]
+name = "a/b"
+sources = ["napi_init.cpp"]
+"#,
+        );
+        assert!(options.validate("foo", "test").is_err());
+    }
+
+    #[test]
+    fn stl_and_abi_values_are_checked() {
+        let options = parse(
+            r#"
+[native]
+sources = ["napi_init.cpp"]
+stl = "shared"
+"#,
+        );
+        let err = options.validate("entry", "test").unwrap_err();
+        assert!(err.contains("c++_shared"), "{err}");
+
+        let options = parse(
+            r#"
+[native]
+sources = ["napi_init.cpp"]
+abi = ["mips"]
+"#,
+        );
+        let err = options.validate("entry", "test").unwrap_err();
+        assert!(err.contains("unknown ABI"), "{err}");
     }
 }

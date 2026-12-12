@@ -4,6 +4,21 @@ use crate::support::cli::SdkAction;
 pub(crate) fn sdk(action: SdkAction) {
     match action {
         crate::support::cli::SdkAction::Info => crate::sdk::manage::show_info(),
+        crate::support::cli::SdkAction::Check { path } => {
+            // A named path that is not there is a missing input (3), not a failed check: the
+            // check never ran, and the status says which of the two happened.
+            if let Some(path) = path.as_deref() {
+                if !std::path::Path::new(path).exists() {
+                    crate::support::cli::fail(
+                        "IO.NOT_FOUND",
+                        format!("SDK path does not exist: {}", path.display()),
+                    );
+                }
+            }
+            if let Err(e) = crate::sdk::check::run(path.as_deref()) {
+                crate::support::cli::fail("IO", e);
+            }
+        }
         crate::support::cli::SdkAction::Set { path, global } => {
             crate::sdk::manage::set_sdk(&path, global)
         }
@@ -34,7 +49,7 @@ pub(crate) fn sdk(action: SdkAction) {
                     }
                 }
             }
-            Err(e) => eprintln!("✗ {}", e),
+            Err(e) => crate::support::cli::fail("IO", e),
         },
         crate::support::cli::SdkAction::Download {
             version,
@@ -42,34 +57,30 @@ pub(crate) fn sdk(action: SdkAction) {
             dry_run,
         } => {
             crate::sdk::manage::download_sdk(&version, &components, dry_run).unwrap_or_else(|e| {
-                eprintln!("✗ Failed to download SDK: {}", e);
-                crate::support::cli_exit(1);
+                crate::support::cli::fail("IO", format!("Failed to download SDK: {e}"));
             });
         }
         crate::support::cli::SdkAction::Import { path } => {
             crate::sdk::manage::import_sdk(&path).unwrap_or_else(|e| {
-                eprintln!("✗ Failed to import SDK: {}", e);
-                crate::support::cli_exit(1);
+                crate::support::cli::fail("IO", format!("Failed to import SDK: {e}"));
             });
         }
         crate::support::cli::SdkAction::Use { version } => {
             crate::sdk::manage::use_version(&version).unwrap_or_else(|e| {
-                eprintln!("✗ Failed to switch SDK version: {}", e);
-                crate::support::cli_exit(1);
+                crate::support::cli::fail("IO", format!("Failed to switch SDK version: {e}"));
             });
         }
         crate::support::cli::SdkAction::Remove { version, yes } => {
             if !yes {
-                eprintln!(
-                    "✗ refusing to delete SDK {} without --yes (irreversible: re-download is ~1GB)",
-                    version
+                crate::support::cli::fail(
+                    "CLI.USAGE",
+                    format!(
+                        "refusing to delete SDK {version} without --yes (irreversible: re-download is ~1GB) — confirm with: hvolt sdk remove {version} --yes"
+                    ),
                 );
-                eprintln!("  confirm with: hvolt sdk remove {} --yes", version);
-                crate::support::cli_exit(2);
             }
             crate::sdk::manage::remove_version(&version).unwrap_or_else(|e| {
-                eprintln!("✗ Failed to remove SDK version: {}", e);
-                crate::support::cli_exit(1);
+                crate::support::cli::fail("IO", format!("Failed to remove SDK version: {e}"));
             });
         }
     }
