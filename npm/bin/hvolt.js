@@ -5,7 +5,7 @@
 
 const { spawn } = require("node:child_process");
 
-const SUPPORTED = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64"];
+const SUPPORTED = ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"];
 
 function platformKey() {
   const key = `${process.platform}-${process.arch}`;

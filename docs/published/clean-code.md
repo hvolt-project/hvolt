@@ -165,11 +165,11 @@ grep -rn 'pub(crate) fn ' src/*.rs | grep -vE '&Path|Command|SdkEnv'
 |---|---|
 | `Cargo.toml` | `[package] version` |
 | `npm/package.json` | `version` |
-| `npm/package.json` | `optionalDependencies` 里五个平台的版本 |
-| `npm/platforms/*/package.json`（5 个） | `version` |
+| `npm/package.json` | `optionalDependencies` 里四个平台的版本 |
+| `npm/platforms/*/package.json`（4 个） | `version` |
 
 `optionalDependencies` 必须覆盖 `npm/stage.mjs` 的 `TARGETS` 全部平台（darwin-arm64、
-darwin-x64、linux-arm64、linux-x64、win32-x64）；少列一个，该平台的用户装到的就是空壳包。
+linux-arm64、linux-x64、win32-x64）；少列一个，该平台的用户装到的就是空壳包。
 
 ```bash
 # 六处版本号一致：输出应只有一种值
