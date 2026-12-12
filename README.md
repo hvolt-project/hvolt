@@ -35,26 +35,13 @@ no external build tool, package manager, JDK, or device binary is invoked.
 - **Package gate and introspection** — `hvolt check` (reads the archive itself), `hvolt hap info` (reads the package itself)
 - **Signing** — OpenHarmony localSign (public test chain) in this tree; AppGallery Connect remote signing through an optional backend that is not published here
 - **Devices** — native device protocol (USB + TCP), cross-machine install targets, hilog, screenshot, UI tree dump, file transfer both ways, uninstall
-- **Editor support sources** — the language server in [`lsp/`](lsp/DESIGN.md) implements ArkTS
-  completion, hover, signature help, definition, references, outline, rename, semantic
-  highlighting, inlay hints and call hierarchy out of the TypeScript build inside the installed
-  SDK, rewrites ArkUI blocks so the service has scope inside `build()`, and publishes diagnostics
-  from type checking, unsaved buffers included. This CLI does not ship the launcher.
 - **Few dependencies** — Rust to build; the SDK compilers (`es2abc`, `restool`) at runtime. No JDK, no external build tool, no package manager, no device binary
 
 ## Editors
 
-The language-server sources live in [`lsp/`](lsp/DESIGN.md); the `hvolt lsp` command and its
-Node.js launcher are no longer part of this CLI. The VS Code client lives in its own repository,
+The `hvolt lsp` command and its Node.js launcher are not part of this CLI. The VS Code client
+lives in its own repository,
 [hvolt-project/hvolt-vscode](https://github.com/hvolt-project/hvolt-vscode).
-
-What the server provides: ArkTS syntax highlighting (TypeScript grammar + ArkTS rules), completion, hover,
-signature help, definition, references, outline, rename, semantic highlighting, inlay hints,
-call hierarchy, folding, workspace symbols and quick fixes from the SDK's own TypeScript build
-(ArkUI blocks are rewritten first, so `build()` has scope); diagnostics from
-type checking, unsaved buffers included, mapped onto the flat sources;
-`hvolt.toml` key completion, route completion, validation and dependency navigation; commands for
-build, sign, install, screenshot and log. Design and measurements: [lsp/DESIGN.md](lsp/DESIGN.md).
 
 ## Install
 

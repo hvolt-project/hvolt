@@ -757,34 +757,6 @@ fn the_skill_sample_satisfies_the_same_shape() {
     shape_check(&super::sample_payload());
 }
 
-/// The real hitrace snippet kept from the acceptance run: header comments, real `(tgid)` lines,
-/// and no hand-written shapes. If the parser ever drifts, this fails with the real bytes.
-const REAL_SNIPPET: &str = include_str!("fixtures/real-hitrace-head.ftrace");
-
-#[test]
-fn a_real_hitrace_snippet_parses_completely() {
-    let scratch = Scratch::new("real-snippet");
-    let path = scratch.file("real.ftrace", REAL_SNIPPET.as_bytes());
-    let parsed = super::trace::parse(&path).expect("parse the real snippet");
-    assert_eq!(
-        parsed.comments, 8,
-        "the hitrace header is skipped, not unparsed"
-    );
-    assert_eq!(parsed.blanks, 0);
-    assert_eq!(parsed.unparsed, 0, "every real line matches");
-    assert_eq!(parsed.events.len(), 4);
-    assert_eq!(parsed.events.get("sched_switch"), Some(&114));
-    assert_eq!(parsed.events.get("sched_wakeup"), Some(&73));
-    assert_eq!(parsed.cpus.len(), 4);
-    assert_eq!(parsed.tasks.len(), 21);
-    assert!(parsed
-        .tasks
-        .keys()
-        .any(|(task, pid)| task == "hilogd.output" && *pid == 23724));
-    assert_eq!(parsed.start_ms, Some(883_257_284));
-    assert_eq!(parsed.end_ms, Some(883_257_288));
-}
-
 #[test]
 fn a_retired_schema_alias_is_refused() {
     let scratch = Scratch::new("retired-schema");

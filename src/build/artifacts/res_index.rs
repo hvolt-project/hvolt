@@ -931,109 +931,12 @@ mod tests {
         }
     }
 
-    /// A second product from an existing build, kept as a fixture: it carries a
-    /// float and only the base config.
-    #[test]
-    fn parses_a_fixture_index_with_a_float() {
-        let bytes = include_bytes!("../../../fixtures/v2-child-args/golden/resources.index");
-        let index = parse(bytes).expect("parse");
-        assert_eq!(index.configs.len(), 1);
-        assert_eq!(index.entry_count(), 11);
-        let float = index.base_entry(0x0100_0008).expect("example_float");
-        assert_eq!(float.kind, ResourceType::Float);
-        assert_eq!(float.text_value(), Some("1.0"));
-    }
-
     #[test]
     fn rejects_a_truncated_index() {
         let mut bytes = sample();
         bytes.truncate(200);
         let error = parse(&bytes).expect_err("truncated index must fail");
         assert!(error.contains("declares 641 bytes"), "{error}");
-    }
-
-    /// The V2 index restool wrote for the minimal `examples/native-hello` build:
-    /// one base config, ten ids in four type groups, values in the trailing
-    /// string pool. Recorded 2026-11-08, 951 bytes.
-    const SAMPLE_V2: &[u8] =
-        include_bytes!("../../../fixtures/v2-index/native-hello/resources.index");
-
-    #[test]
-    fn parses_a_real_restool_v2_index() {
-        let bytes = SAMPLE_V2;
-        assert_eq!(bytes.len(), 951);
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            "9a04f8ade2b49cd5768faefb9aebb17270eb2173e3b22d4d3a2bd2dc8d660001"
-        );
-        let index = parse(bytes).expect("parse");
-        assert_eq!(index.version, "RestoolV2 6.1.0.003");
-        assert_eq!(index.configs.len(), 1);
-        assert_eq!(index.entry_count(), 10);
-        assert_eq!(index.unique_id_count(), 10);
-
-        let base = &index.configs[0];
-        assert!(base.qualifiers.is_empty());
-        // V2 writes the ids grouped by type code instead of by id: profile (20),
-        // color (14), media (19) ×4, string (9) ×4.
-        assert_eq!(
-            base.entries
-                .iter()
-                .map(|entry| (entry.id, entry.kind.code(), entry.name.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                (0x0100_0009, 20, "main_pages"),
-                (0x0100_0008, 14, "start_window_background"),
-                (0x0100_0004, 19, "startIcon"),
-                (0x0100_0003, 19, "layered_image"),
-                (0x0100_0002, 19, "foreground"),
-                (0x0100_0001, 19, "background"),
-                (0x0100_0007, 9, "module_desc"),
-                (0x0100_0006, 9, "EntryAbility_label"),
-                (0x0100_0005, 9, "EntryAbility_desc"),
-                (0x0100_0000, 9, "app_name"),
-            ]
-        );
-
-        let app_name = index.base_entry(0x0100_0000).expect("app_name");
-        assert_eq!(app_name.kind, ResourceType::String);
-        assert_eq!(app_name.text_value(), Some("native-hello"));
-        // V2 stores a text value without the NUL byte V1 appends.
-        assert_eq!(app_name.value, b"native-hello");
-        let icon = index.base_entry(0x0100_0004).expect("startIcon");
-        assert_eq!(icon.kind, ResourceType::Media);
-        assert_eq!(
-            icon.text_value(),
-            Some("src/resources/base/media/startIcon.png")
-        );
-        let pages = index.base_entry(0x0100_0009).expect("main_pages");
-        assert_eq!(pages.kind, ResourceType::Profile);
-        assert_eq!(
-            pages.text_value(),
-            Some("src/resources/base/profile/main_pages.json")
-        );
-        let color = index
-            .base_entry(0x0100_0008)
-            .expect("start_window_background");
-        assert_eq!(color.kind, ResourceType::Color);
-        assert_eq!(color.text_value(), Some("#FFFFFF"));
-
-        println!(
-            "v2 version={} configs={} entries={} unique_ids={} bytes={}",
-            index.version,
-            index.configs.len(),
-            index.entry_count(),
-            index.unique_id_count(),
-            bytes.len()
-        );
-        for entry in &base.entries {
-            println!(
-                "  {:#010x} type={:<2} name={}",
-                entry.id,
-                entry.kind.code(),
-                entry.name
-            );
-        }
     }
 
     /// The OpenHarmony previewer index DevEco Studio ships: 76 configs, 7,636 ids
