@@ -109,16 +109,19 @@ pub(crate) fn analyze(path: &Path) -> Result<Report, Error> {
     Ok(Report::new(data))
 }
 
-struct CentralEntry {
-    name: String,
-    bytes: u64,
-    compressed_bytes: u64,
+/// One central-directory record, reduced to the fields the report reads
+/// (`APPNOTE` 4.3.12: `crc-32`, `compressed size`, `uncompressed size`, `file name`).
+pub(crate) struct CentralEntry {
+    pub(crate) name: String,
+    pub(crate) bytes: u64,
+    pub(crate) compressed_bytes: u64,
+    pub(crate) crc: u32,
 }
 
 const MAX_CENTRAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Read the central directory without decompressing or extracting any entry.
-fn central_directory(path: &Path) -> Result<Vec<CentralEntry>, Error> {
+pub(crate) fn central_directory(path: &Path) -> Result<Vec<CentralEntry>, Error> {
     let mut file = File::open(path)
         .map_err(|error| input_error(format!("cannot read `{}`: {error}", path.display())))?;
     let file_len = file
@@ -210,6 +213,7 @@ fn central_directory(path: &Path) -> Result<Vec<CentralEntry>, Error> {
                 path.display()
             )));
         }
+        let crc = le_u32(&directory, offset + 16);
         let compressed = u64::from(le_u32(&directory, offset + 20));
         let bytes = u64::from(le_u32(&directory, offset + 24));
         let name_len = usize::from(le_u16(&directory, offset + 28));
@@ -228,6 +232,7 @@ fn central_directory(path: &Path) -> Result<Vec<CentralEntry>, Error> {
             name,
             bytes,
             compressed_bytes: compressed,
+            crc,
         });
         offset = name_end + extra_len + comment_len;
     }

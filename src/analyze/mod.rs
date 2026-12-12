@@ -21,10 +21,21 @@ use sha2::{Digest, Sha256};
 use crate::support::result::Error;
 
 mod abc;
+pub(crate) mod arkts;
 mod diag;
+pub(crate) mod disasm;
+pub(crate) mod dwarf;
 mod elf;
+/// FileCheck engine. The only production caller is `check --filecheck`, through
+/// `cli::project::run_filecheck`; the module is compiled into the production binary.
+pub(crate) mod filecheck;
+pub(crate) mod idl;
 mod package;
 mod perf;
+pub(crate) mod rawheap;
+pub(crate) mod report;
+pub(crate) mod syscap;
+pub(crate) mod taihe;
 mod trace;
 
 #[cfg(test)]
