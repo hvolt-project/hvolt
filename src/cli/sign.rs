@@ -69,6 +69,13 @@ pub(crate) fn sign(
         }
         return;
     }
+    if debug {
+        if let Err(e) = crate::sign::backend::sign_remote(project, false) {
+            eprintln!("✗ {}", e);
+            crate::support::cli_exit(1);
+        }
+        return;
+    }
     if let Err(e) = crate::sign::backend::sign_remote(project, release) {
         crate::support::cli::fail("AGC.BACKEND", e);
     }
