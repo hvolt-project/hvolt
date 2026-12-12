@@ -1,67 +1,18 @@
-# hvolt — a HarmonyOS build tool with a flat project layout
+# hvolt
 
-[![ci](https://github.com/hvolt-project/hvolt/actions/workflows/ci.yml/badge.svg)](https://github.com/hvolt-project/hvolt/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/@hvolt/cli.svg)](https://www.npmjs.com/package/@hvolt/cli)
-[![release](https://img.shields.io/github/v/release/hvolt-project/hvolt.svg)](https://github.com/hvolt-project/hvolt/releases/latest)
+**All-in-one HarmonyOS development in a modern flavor.**
 
-**H**arm**O**S **V**olt. hvolt defines its own project layout — one `hvolt.toml` per module over a
-flat source tree — and builds it with its own toolchain: ArkTS compilation, HAP packing, signing
-and the device protocol are all implemented in this repository. No
-`build-profile.json5`, `module.json5`, `oh-package.json5` or `build/` tree is written by hand, and
-no external build tool, package manager, JDK, or device binary is invoked.
-
-## Contents
-
-- [Features](#features)
-- [Install](#install)
-- [Quick start](#quick-start)
-- [Example projects](#example-projects)
-- [Project layout](#project-layout)
-- [Commands](#commands)
-- [Requirements](#requirements)
-- [Signing and AGC](#signing-and-agc)
-- [DevEco Studio (optional)](#deveco-studio-optional)
-- [Development](#development)
-- [Project status](#project-status)
-- [Contributing](#contributing)
-- [Acknowledgements](#acknowledgements)
-
-## Features
-
-- **Flat project layout** — one `hvolt.toml` per module over `src/` and `resources/`; no hand-written build files, no generated standard project
-- **Build chain** — compile ArkTS → pack HAP → sign → install → launch, all from one CLI
-- **SDK management** — list remote versions, download, import, switch, remove
-- **Native (C++/NAPI)** — declare a native module as a dependency; CMake and the types bridge are wired automatically
-- **Package gate and introspection** — `hvolt check` (reads the archive itself), `hvolt hap info` (reads the package itself)
-- **Signing** — OpenHarmony localSign (public test chain) in this tree; AppGallery Connect remote signing through an optional backend that is not published here
-- **Devices** — native device protocol (USB + TCP), cross-machine install targets, hilog, screenshot, UI tree dump, file transfer both ways, uninstall
-- **Few dependencies** — Rust to build; the SDK compilers (`es2abc`, `restool`) at runtime. No JDK, no external build tool, no package manager, no device binary
-
-## Editors
-
-The `hvolt lsp` command and its Node.js launcher are not part of this CLI. The VS Code client
-lives in its own repository,
-[hvolt-project/hvolt-vscode](https://github.com/hvolt-project/hvolt-vscode).
+hvolt is a HarmonyOS build tool written in Rust, with the whole toolchain inside one binary. It compiles ArkTS to .abc bytecode itself through its own AIM intermediate layer, separating source syntax from bytecode generation instead of wrapping DevEco Studio or hvigor. Projects are described and organized by plain-text hvolt.toml files, and build, sign, deploy and test the same way on any platform Rust runs on.
 
 ## Install
 
-Version numbers are `SDK version` + a release counter: **`26.0.0-0`** is the first release for SDK
-26.0.0, `26.0.0-1` the next, and an SDK bump moves the whole number (`26.1.0-0`, `27.0.0-0`).
-`hvolt --version` prints the same number with the SDK it defaults to:
-
-```
-$ hvolt --version
-hvolt 26.0.0-0 (SDK 26.0.0)
-```
-
-A project pins its own SDK in `hvolt.toml` (`sdk_version = "26.0.0"`), so upgrading the tool never
-changes what an existing project targets.
+Through npm, which needs Node.js 18+ on the machine:
 
 ```bash
 npm install -g @hvolt/cli
 ```
 
-macOS arm64 and Linux x86-64 without Node.js:
+As a prebuilt binary — macOS arm64 and Linux x86-64 / aarch64:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/hvolt-project/hvolt/main/install.sh | sh
@@ -73,69 +24,82 @@ Windows PowerShell:
 irm https://raw.githubusercontent.com/hvolt-project/hvolt/main/install.ps1 | iex
 ```
 
-Both scripts download the release archive for the current platform, verify it against the release's
-`SHA256SUMS.txt`, and install `hvolt` into `~/.local/bin` (`%LOCALAPPDATA%\hvolt\bin` on Windows);
-override with `HVOLT_PREFIX` / `-Prefix`, or pin a version with `HVOLT_VERSION` / `-Version`.
+The scripts fetch the release archive for the current platform, verify it against the release's
+`SHA256SUMS.txt`, and install `hvolt` into `~/.local/bin` (`%LOCALAPPDATA%\hvolt\bin` on
+Windows); `HVOLT_PREFIX` / `-Prefix` changes the directory, `HVOLT_VERSION` / `-Version` pins a
+version.
 
 From source:
 
 ```bash
-cargo install --path .      # needs Rust 1.85+
+cargo install --path .      # Rust 1.85+
 ```
 
-Archives are also published as release assets (`hvolt-<version>-<platform>.tar.gz|.zip`) for packaging.
+Archives are also published as release assets (`hvolt-<version>-<platform>.tar.gz|.zip`).
 
-## Quick start
+## Five minutes
 
 ```bash
-
-# Create a project (this is the format hvolt defines)
 hvolt init my-app
 cd my-app
 
-# Provide an SDK and the build tools once
-hvolt sdk download 26.0.0.38      # or: hvolt sdk set /path/to/an/existing/sdk
-
-# Build, sign, push, launch
-hvolt run
+hvolt sdk download 26.0.0.38     # or: hvolt sdk set /path/to/an/existing/sdk
+hvolt build                      # compile and pack; signed when [app.signing] is set
+hvolt sign --local               # development boards and emulators
+hvolt push                       # install; `hvolt run` builds, signs, installs and launches
 ```
 
-## Example projects
+`hvolt doctor` reports what it detects and what is missing.
 
-Both are the canonical reference for the format — each has a `README.md` next to its sources.
+## What it covers
 
-| Project | What it shows |
-|---|---|
-| [`examples/hello-world`](examples/hello-world) | The smallest project: one module, one UIAbility, one page |
-| [`examples/hello-native`](examples/hello-native) | The same app plus a C++/NAPI native module (`mylib/`): `CMakeLists.txt`, `napi_init.cpp`, `Index.d.ts`, called from ArkTS |
+**Project.** `init` writes a buildable project. `migrate` brings a project created in DevEco Studio
+into this layout, carrying over the `hvolt.toml`, sources and resources it cannot derive. `dep` and
+`deps` place registry packages that are already on disk into `deps/` and `vendor/`.
 
-```bash
-cd examples/hello-world  && hvolt build
-cd examples/hello-native && hvolt build   # C++ compiled through CMake + NDK
-```
+**Build and package.** `build` compiles, packs and signs in one pass; with `--json` it answers with
+the artifact bytes, its sha256, and the record and unit counts. `pack` exposes the packing and
+unpacking surface, `check` is the package-side gate (duplicate files, oversized files, per-suffix
+totals, and C/C++ formatting with `--fmt`), and `clean` removes build output.
+
+**Sign and identity.** `sign` generates signing materials and configures the project, or signs a
+single package file with your own p12, certificate and profile. `agc` manages AppGallery Connect
+certificates and device registration.
+
+**Device.** `device` is the device surface: connection, system information, process table,
+screenshot, performance series, media library, diagnostic archives, app lifecycle, monkey suites,
+the UI tree, traces, shell, file transfer and logs. `push`, `run`, `start` and `uninstall` cover
+installing and launching.
+
+**Test and analysis.** `test` runs the suites declared under `[test]`: assertions, UI input and
+monkey. `analyze` reads one artifact back — trace, perf, diagnostics, package, ABC or ELF — and
+prints what it contains. `parse-report` lists the `.ets` files the component parser rejects.
+
+**Environment.** `doctor` checks SDK, tools, device, auth and project consistency. `sdk` lists,
+downloads, imports and switches SDK versions. `config` reads and writes the global keys. `skill`
+prints the documents embedded in the binary: usage, clean-code and the device flow.
+
+Every command accepts `--json`: a machine payload where it has one, the empty contract envelope
+where it does not, and the same envelope on every failure.
 
 ## Project layout
 
-One application root, one directory per module:
-
 ```
 my-app/
-├── hvolt.toml              # application config (bundle, version, members, dependencies)
+├── hvolt.toml              # application: bundle, version, members, dependencies
 ├── src/                    # a module
-│   ├── hvolt.toml          # module config (entry ability, routes, device types)
+│   ├── hvolt.toml          # module: entry ability, routes, device types
 │   ├── EntryAbility.ets
 │   └── pages/Index.ets
-├── resources/base/         # element/{string,color,float}.json + media/
-└── mylib/                  # optional native module (see hello-native)
-    ├── hvolt.toml          # name / type = "native" / types / version
+├── resources/base/         # element/{string,color,float}.json and media/
+└── mylib/                  # optional native module
+    ├── hvolt.toml          # name, type = "native", types, version
     ├── CMakeLists.txt
     ├── napi_init.cpp
     └── Index.d.ts
 ```
 
-`hvolt build` compiles that tree directly: the ArkTS sources are transpiled and turned into
-`modules.abc`, the resources are compiled by the SDK's `restool`, and the parts are packed into a
-HAP under `build/hvolt-out`. The flat tree is the source of truth; `build/` is generated output.
+`build/` is generated output.
 
 ### Application config (`hvolt.toml`)
 
@@ -176,131 +140,34 @@ device_types = ["phone", "tablet", "2in1", "car"]
 ### Native modules
 
 A native module is a directory with its own `hvolt.toml` (`type = "native"`), a `CMakeLists.txt`,
-C++ sources and an `Index.d.ts` type declaration. It is declared **only** in `[dependencies]` —
-never in `members`. The module `name` fixes the artifact: `name = "hello"` → `libhello.so`.
+C++ sources and an `Index.d.ts`. It is declared in `[dependencies]`, and its `name` fixes the
+artifact: `name = "hello"` produces `libhello.so`.
 
-Two different strings follow from it, because the runtime strips the first three characters of an
-imported `.so` name (assuming a `lib` prefix): `import 'libhello.so'` resolves to `hello`, while
-`import 'hello.so'` would resolve to `lo`. So the ArkTS `import` says `lib<name>.so`, the CMake
-target says `<name>`, and `nm_modname` says `<name>` — **not** `lib<name>`. The build compiles the
-sources with the SDK toolchain, generates `types/<dependency>/`, and wires the resulting `.so`
-into the packed package.
-
-## Commands
-
-### Project lifecycle
-
-| Command | Description |
-|---|---|
-| `hvolt init <name>` | Scaffold a new project (this layout) |
-| `hvolt migrate [--from <dir>] [--out <dir>] [--dry-run]` | Turn a DevEco project into this layout: only `hvolt.toml`, sources and resources survive |
-| `hvolt build` | Compile ArkTS, pack the HAP and sign it (own toolchain) |
-| `hvolt run [device] [-d <device>]` | Build + sign + push + launch in one shot |
-| `hvolt clean` | Remove build artifacts |
-
-### Code and package checks
-
-| Command | Description |
-|---|---|
-| `hvolt check [--size-limit 50K]` | Package quality gate (duplicates, big files, suffix sizes, read from the archive) |
-| `hvolt hap info [path]` | bundle / version / abilities / permissions, read from the package itself |
-
-### SDK
-
-| Command | Description |
-|---|---|
-| `hvolt sdk info` | Show SDK configuration and detected paths |
-| `hvolt sdk list-remote` | List available SDK versions (per-component sizes) |
-| `hvolt sdk download <version>` | Download and install an SDK version |
-| `hvolt sdk import <path>` | Import an existing SDK directory into `~/.hvolt/sdk/` |
-| `hvolt sdk list` | List installed versions |
-| `hvolt sdk use <version>` | Switch the active version |
-| `hvolt sdk remove <version> --yes` | Remove an installed version (irreversible; `--yes` required) |
-| `hvolt sdk set <path> [--global]` | Use the SDK at `<path>` for this project (or for all projects) |
-
-### Configuration
-
-| Command | Description |
-|---|---|
-| `hvolt config get` | Show all configuration values |
-| `hvolt config set <key> <value>` | Keys: `sdk_path`, `node_home`, `sdk_support_version`, `device_target`, `device_host` |
-| `hvolt config unset <key>` | Remove a configuration value |
-
-### Signing
-
-| Command | Description |
-|---|---|
-| `hvolt sign [HAP]` | Remote signing via AppGallery Connect — needs the optional backend (see [Signing and AGC](#signing-and-agc)). With `HAP`, signs that bare package with the localSign test chain and writes `<name>-signed.hap` in the package's own directory (an input ending in `-unsigned` becomes `-signed`); an already-signed package is refused. Pass `--p12/--profile/--cert` to sign it with your own materials instead |
-| `hvolt sign --local [HAP] [--apl normal\|system_basic\|system_core] [--flavor debug\|release]` | OpenHarmony localSign with the official public test chain (dev boards / emulators / source-built ROMs; **not** retail devices). With `HAP`, binds the profile to that package's own bundleName |
-| `hvolt agc login\|whoami\|certs [delete <id> --yes]\|devices` | AppGallery Connect resources — needs the optional backend; cert delete is irreversible |
-
-### Deploy and inspect on the device
-
-| Command | Description |
-|---|---|
-| `hvolt push [device] [-d <device>] [--hap <FILE>]` | Push the newest `output/*-signed.hap` to the device; `--hap` installs the package at that path instead and refuses an unsigned one |
-| `hvolt uninstall [bundle] [-d <device>]` | Uninstall an app (default bundle: from `hvolt.toml`) |
-| `hvolt log [-T tag] [-D domain] [-k keyword] [--level D,I,W,E,F] [--bundle <b>] [--crash] [-f] [--tail <n>]` | Stream or dump hilog with filters |
-| `hvolt screenshot [-o out.jpeg] [-d <device>]` | Device screenshot |
-| `hvolt ui dump [-o layout.json] [-d <device>]` | ArkUI layout tree |
-| `hvolt file send\|recv <a> <b> [-d <device>]` | File transfer with the device |
-
-### Device management
-
-| Command | Description |
-|---|---|
-| `hvolt device list` | List connected devices |
-| `hvolt device connect <addr>` | Connect to a device over TCP |
-| `hvolt device remote <host> <serial>` | Register a device attached to another host (cross-machine install) |
-
-### Diagnostics
-
-| Command | Description |
-|---|---|
-| `hvolt doctor` | Environment / SDK / tools / device / auth / project consistency, with a fix hint per failed check |
+The runtime strips the first three characters of an imported `.so` name, assuming a `lib` prefix:
+`import 'libhello.so'` resolves to `hello`, and `import 'hello.so'` would resolve to `lo`. The
+ArkTS `import` therefore says `lib<name>.so`, the CMake target says `<name>`, and `nm_modname`
+says `<name>`.
 
 ## Requirements
 
 | Dependency | Version | Notes |
 |---|---|---|
-| Rust | 1.85+ | Build-time only (clap 4.6 MSRV) |
-| HarmonyOS SDK | 26.x recommended | `hvolt sdk download <version>`; the remote list covers API 10–26, and anything below 26 is flagged as deprecated |
+| Rust | 1.85+ | for `cargo install` |
+| HarmonyOS SDK | 26.x recommended | `hvolt sdk download <version>`; versions below 26 are flagged as deprecated |
+| Node.js | 18+ | for the npm package; the release archives run without it |
 
-## Signing and AGC
+## Signing
 
-**Local signing (in this tree).** `hvolt sign --local` uses OpenHarmony's public test certificate
-chain, fetched from the OpenHarmony repository (Apache-2.0) and pinned by SHA-256. That identity is
-pre-trusted only by development boards, emulators and source-built ROMs; a retail HarmonyOS device
-needs a certificate and provisioning profile issued to a Huawei developer account.
+`hvolt sign --local` signs with OpenHarmony's public test certificate chain, fetched from the
+OpenHarmony repository (Apache-2.0) and pinned by SHA-256. Development boards, emulators and
+source-built ROMs trust that identity; a retail device needs a certificate and provisioning profile
+issued to a Huawei developer account.
 
-**Remote signing through AppGallery Connect (not in this tree).** `hvolt sign` without `--local` and
-the `hvolt agc` commands need a backend that talks to AppGallery Connect — the login flow, token
-handling and the certificate / device / provisioning requests that humans otherwise perform in
-DevEco Studio. That backend is **not published here**: this repository contains no AGC endpoints, no
-login flow and no request/response handling for those services.
-
-Release binaries do carry it. The overlay sits outside the repository and reaches the release runner
-as a repository secret (`AGC_OVERLAY_B64`); the workflow decodes it next to the crate and builds with
-`--features agc-local`. Without that secret the same workflow produces the public build, whose
-`hvolt agc` commands report that the backend is absent — scripts fail loudly instead of silently
-doing nothing. Source never enters the repository, so a build from a clone has no AGC backend.
-
-If you maintain your own AppGallery Connect integration, it can be compiled in as an overlay: place
-it in `agc-local/` next to the crate and build with `cargo build --features agc-local`. The overlay
-is a private artefact; it is not part of this repository and not accepted as a contribution. Overlay
-builds additionally mask their string constants at compile time and ship stripped symbols, so the
-protocol details do not show up in `strings` output — that raises the cost of inspection, it is not
-a security boundary, and no one should rely on it as one.
-
-Whatever path you use, the terms of the Huawei developer services you authenticate against apply, and
-signing material you generate stays under `~/.hvolt/` and in your project directory.
-
-## DevEco Studio (optional)
-
-hvolt downloads its own SDK, so **no DevEco Studio install is needed** for any command:
-`init`, `build`, `sign`, `push`, `run`, `check`, `hap`, `log`, `screenshot`, `ui`,
-`file`, `uninstall`, `device`, `sdk`, `config`, `doctor` or `agc`.
-From the SDK it only takes the official compilers (`es2abc`, `restool`).
+Remote signing through AppGallery Connect — `hvolt sign` without `--local`, and `hvolt agc` —
+runs against a backend that settles the terms of the Huawei developer services it authenticates
+against, so its source stays outside this repository. Release binaries carry it, built from an
+overlay that reaches the release runner as a repository secret; a build from a clone reports the
+backend as absent instead of failing silently.
 
 ## Development
 
@@ -311,7 +178,7 @@ cargo build
 cargo test
 ```
 
-Three checks gate every change; all must pass before a pull request:
+Three checks gate every change:
 
 ```bash
 cargo fmt --all --check                      # empty output
@@ -319,31 +186,28 @@ cargo clippy --all-targets -- -D warnings    # "Finished"
 cargo test                                   # all passing
 ```
 
-Conventions this codebase relies on: no compatibility shells (a binary crate has no downstream
-API), no swallowed `Result` (`let _ = …` needs a stated reason), a comment that names a CLI command
-must match `hvolt --help`, and a comment claiming a mechanism carries the measurement that produced
-it. Details and examples in [CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) covers what a pull request must pass and what cannot be merged;
+`hvolt skill show clean-code` holds the full style rules.
 
 ## Project status
 
-`0.1.0` — usable end to end (translate, build, sign, deploy, lint, device tooling), but pre-1.0:
-the CLI surface may still change between minor versions. hvolt is an independent community project,
-not affiliated with or endorsed by Huawei; "HarmonyOS", "DevEco Studio" and "Huawei" are trademarks
-of Huawei Technologies and are used here only to describe compatibility.
+`26.0.0-10` — usable end to end for building, signing, deploying, device tooling and artifact
+analysis, and still pre-1.0: the CLI surface can change between minor versions. hvolt is an
+independent community project, not affiliated with or endorsed by Huawei; "HarmonyOS" and "Huawei"
+are trademarks of Huawei Technologies, used here to describe compatibility.
 
 ## Contributing
 
-Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) lists the checks a
-change must pass; report vulnerabilities privately as described in [SECURITY.md](SECURITY.md);
-release notes live in [CHANGELOG.md](CHANGELOG.md). By participating you agree to the
+Bug reports and pull requests are welcome. Report vulnerabilities privately as described in
+[SECURITY.md](SECURITY.md); release notes live in [CHANGELOG.md](CHANGELOG.md) and the release
+procedure in [RELEASING.md](RELEASING.md). By participating you agree to the
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Acknowledgements
 
-Built in pair-programming sessions with the **deepseek-flash** model (DeepSeek). Those sessions set
-the working habit this codebase keeps: a claim about how something behaves comes with the
-measurement behind it, and a wrong assumption gets settled by running the code, not by arguing
-about it.
+Built in pair-programming sessions with the **deepseek-flash** model (DeepSeek): a claim about how
+something behaves comes with the measurement behind it, and a wrong assumption gets settled by
+running the code.
 
 ## License
 
