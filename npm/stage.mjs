@@ -11,7 +11,6 @@ const root = join(here, "..");
 
 const TARGETS = {
   "darwin-arm64": { triple: "aarch64-apple-darwin", bin: "hvolt" },
-  "darwin-x64": { triple: "x86_64-apple-darwin", bin: "hvolt" },
   "linux-x64": { triple: "x86_64-unknown-linux-gnu", bin: "hvolt" },
   "linux-arm64": { triple: "aarch64-unknown-linux-gnu", bin: "hvolt" },
   "win32-x64": { triple: "x86_64-pc-windows-gnu", bin: "hvolt.exe" },
