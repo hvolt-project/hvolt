@@ -1,0 +1,36 @@
+name: sdk-release-watch
+
+# Daily check of HarmonyOS SDK Manager (the same getSdkList endpoint hvolt's own
+# `hvolt sdk list-remote` uses) for an API Release newer than the SDK line the
+# repository is on. For every new API version it opens one issue asking for a hvolt
+# version bump with the full release checklist. It never edits files, opens pull
+# requests, pushes, tags or publishes; any failure fails the job.
+on:
+  schedule:
+    - cron: "17 2 * * *" # 02:17 UTC daily
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: sdk-release-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: detect new SDK API Release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run SDK release watch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/sdk_release_watch.py
